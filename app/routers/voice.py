@@ -34,13 +34,10 @@ Deux correctifs P0 appliqués pendant ce portage (cf. contexte de mission) :
 
 Note d'infrastructure : les rafraîchissements en arrière-plan
 (score_clusters.py / compute_candidates.py / group_clusters.py) invoquent
-`python /app/scripts/voice/<script>.py` en subprocess. Ceci suppose que
-`scripts/voice/` soit monté dans le container à `/app/scripts/voice` (pas
-encore le cas dans docker-compose.yaml au moment de ce portage — seul `app/`
-y est monté ; docker-compose.yaml n'est pas un fichier de mon périmètre).
-Tant que ce montage n'existe pas, ces rafraîchissements en tâche de fond
-échoueront silencieusement (thread daemon, aucune erreur remontée à l'appelant
-HTTP) et devront être lancés manuellement.
+`python /scripts/voice/<script>.py` en subprocess. `scripts/voice/` est monté
+dans le container à `/scripts/voice` (docker-compose.yaml, volume dédié à la
+racine — pas sous `/app`, qui est lui-même en lecture seule : Docker ne peut
+pas créer un point de montage imbriqué dans un point de montage déjà :ro).
 
 Couture (recollage post-portage par domaines) — ajoutés en fin de fichier :
   - `GET /persons/detail` — personnes + leurs clusters vocaux (validated/
@@ -751,7 +748,7 @@ async def recompute_cluster_groups():
     """Relance group_clusters.py pour recalculer tous les groupes depuis zéro.
     Bloquant côté serveur (~10-30s), appeler depuis l'UI avec un spinner.
     """
-    script = Path("/app/scripts/voice/group_clusters.py")
+    script = Path("/scripts/voice/group_clusters.py")
     if not script.exists():
         raise HTTPException(status_code=500, detail="Script group_clusters.py introuvable")
 
@@ -821,8 +818,8 @@ def consolidate_all_persons():
     # best_match_person_id/best_match_score, à valider humainement via /clusters.
     import threading
     def _refresh_all():
-        subprocess.run(["python", "/app/scripts/voice/score_clusters.py"], capture_output=True)
-        subprocess.run(["python", "/app/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
+        subprocess.run(["python", "/scripts/voice/score_clusters.py"], capture_output=True)
+        subprocess.run(["python", "/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
     threading.Thread(target=_refresh_all, daemon=True).start()
 
     return {
@@ -849,8 +846,8 @@ def consolidate_one_person(person_id: int):
 
     import threading
     def _refresh_one():
-        subprocess.run(["python", "/app/scripts/voice/score_clusters.py"], capture_output=True)
-        subprocess.run(["python", "/app/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
+        subprocess.run(["python", "/scripts/voice/score_clusters.py"], capture_output=True)
+        subprocess.run(["python", "/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
     threading.Thread(target=_refresh_one, daemon=True).start()
 
     return {
@@ -1865,7 +1862,7 @@ def voice_id_recompute(payload: dict = Body(...)):
     """
     try:
         result = subprocess.run(
-            ["python", "/app/scripts/voice/compute_candidates.py"],
+            ["python", "/scripts/voice/compute_candidates.py"],
             capture_output=True, text=True, timeout=300
         )
         return {

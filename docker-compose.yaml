@@ -11,8 +11,10 @@ services:
       # Code applicatif — lecture seule, le déploiement se fait par rebuild/pull, pas par édition live.
       - /mnt/system/appdata/EditMind/app:/app:ro
       # Scripts batch — lecture seule ; requis par les endpoints voix qui relancent
-      # score_clusters/compute_candidates/group_clusters en sous-processus (/app/scripts/voice/*).
-      - /mnt/system/appdata/EditMind/scripts:/app/scripts:ro
+      # score_clusters/compute_candidates/group_clusters en sous-processus (/scripts/voice/*).
+      # Monté à la racine (pas sous /app) : /app est lui-même en :ro, Docker ne peut pas
+      # créer de point de montage imbriqué dans un point de montage déjà en lecture seule.
+      - /mnt/system/appdata/EditMind/scripts:/scripts:ro
       - /mnt/system/appdata/EditMind/config:/config:rw
       - /mnt/system/appdata/EditMind/data:/data:rw
       # Rushes et sons bruts : irremplaçables, JAMAIS en écriture depuis ce container.
