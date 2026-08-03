@@ -66,54 +66,27 @@ Tous les 136 endpoints du monolithe `api.py` (6 285 lignes) ont été répartis,
 
 ---
 
-## 🔄 EN COURS — Jalon 3 (Socle interface v2 et pages)
+## ✅ FAIT — Jalon 3 (interface v2 complète, 2026-08-02/03)
 
-### Jalon 3a — Primitives et pages simples (5-8 sessions estimées)
-- [ ] **3a.1 Socle interface complété**
-  - [ ] Ajouter modale de confirmation (primitives manquantes)
-  - [ ] Généraliser toasts (aujourd'hui alert() natif 7 pages vs 1 toast)
-  - [ ] États chargement/vide/erreur systématiques
-  - [ ] Formulaires avec labels + validations
-  - [ ] Échelles z-index + line-height documentées
-  - [ ] Polices auto-hébergées (retirer CDN Google)
-  - [ ] Règle « zéro `<style>` par page »
-- [ ] **3a.2 Page /styleguide** — toutes les primitives vivantes, contrat pour futures pages
-- [ ] **3a.3 Porter 8 pages simples** (valide le système) : stats, indexer, validate, preparation, analyze, corpus, export, transcribe_search
-  - [ ] stats
-  - [ ] indexer
-  - [ ] validate
-  - [ ] preparation
-  - [ ] analyze
-  - [ ] corpus
-  - [ ] export
-  - [ ] transcribe_search
+Socle complété (modale de confirmation, toasts, états chargement/vide/erreur, formulaires accessibles, échelles z-index/line-height, règle « zéro `<style>` par page »), page `/styleguide` vivante, et **22 pages portées/refondues** en v2 : les 8 pages simples (stats, indexer, validate, preparation, analyze, corpus, export, transcribe_search) + les pages lourdes (transcribe, voice_clusters, famille voice_id/errors/discovery/candidates, gps_map avec Leaflet auto-hébergé, gps_proximity, gps_trackers, timeline, persons, extract, narratif, dashboard). Widget « Pipeline Selfies » intégré à la page Personnes sur demande de Rémi. Bug connu « J0 Bivouac invisible » porté tel quel et documenté (correction = décision future, pas un effet de bord de la migration). Extinction de la v1 : les templates v1 ne sont simplement pas repris dans le nouveau projet (pas de suppression à faire, ils n'ont jamais été copiés).
 
-### Jalon 3b — Pages lourdes (refonte, pas portage)
-- [ ] **3b.1 transcribe** — refonte de l'interface de transcription
-- [ ] **3b.2 voice_clusters** — refonte de la gestion des clusters vocaux
-- [ ] **3b.3 Famille voice_id/validation** — pages de validation
-- [ ] **3b.4 gps_map** — intégration Leaflet pour géolocalisation
-- [ ] **3b.5 timeline** — canvas pour la timeline montage
+## ✅ FAIT — Jalon 4 (déploiement GitHub + unRAID, 2026-08-03)
 
-### J3 — Extinction de la v1
-- [ ] Vérification page par page (Rémi + Étienne)
-- [ ] Suppression des ~24 500 lignes v1
+- [x] Documentation finale (ARCHITECTURE.md, GUIDE_SIMPLE.md, HISTORIQUE.md, DECISIONS/, ce fichier)
+- [x] Dépôt GitHub `remichapeaublanc/EditMind` réutilisé : ancien historique archivé sous le tag `pre-refonte-2026-08-02` (et les 4 anciennes branches, inchangées), nouveau `main` propre poussé
+- [x] Transfert vers `/mnt/system/appdata/EditMind/`, `.env`/`config.yaml` réels générés côté serveur (clé Gladia et mot de passe jamais transmis en clair dans une commande)
+- [x] Migrations appliquées sur la base réelle (`editmind_legacy`, conservée telle quelle) : baseline enregistrée sans exécution, contraintes d'unicité posées, tables mortes supprimées après vérification qu'elles étaient vides
+- [x] Image construite, container `editmind` démarré et en bonne santé sur le port 9010, réseau `editmind_net` déjà correctement attaché à la base
+- [x] **Bug de déploiement trouvé et corrigé** : le montage `scripts/` ne peut pas être imbriqué sous `/app` (lui-même en lecture seule) — déplacé à la racine du container (`/scripts`), 8 références corrigées dans `routers/voice.py`, correctif commité et poussé sur GitHub
+- [x] **Données applicatives migrées** (oubli initial rattrapé grâce au test de round-trip) : `data/narrative/` (archives XML du montage réel, 32 Mo) et `data/thumbnails/` (42 Mo) copiés depuis l'ancien projet — sans ça, l'export XMEML et les vignettes étaient cassés. Les fichiers de debug/scratch de l'ancien `data/` (backups, scripts ponctuels, logs) n'ont volontairement pas été repris.
+- [x] Recette complète en conditions réelles : 22 pages en 200, API stats avec vraies données (6 568 fichiers), recherche transcriptions fonctionnelle, round-trip export XMEML réussi sur une vraie séquence (« Sequence Example 01 »), ancien container `editmind_legacy` confirmé arrêté
+- [x] Accès SSH/Docker temporaires re-verrouillés dans `.claude/settings.local.json` en fin de mission
 
----
+## 🎯 PROCHAINE ÉTAPE — Jalon 5 : MOTEUR DE RECHERCHE MONTAGE ⭐ **PRIORITÉ PRODUIT N°1**
 
-## 🎯 APRÈS DÉPLOIEMENT — Jalons 4 & 5
+**Contexte** : C'est LA raison d'être du projet (« qui, quand, où, quoi ») et n'existe pas encore. Les données sont prêtes (~61 400 segments consolidés avec embeddings 1024D sémantiques) mais aucune page dédiée ne les exploite pleinement — la recherche texte simple existe (`/api/transcriptions/search`), pas la recherche sémantique ni les filtres croisés personne/date/lieu.
 
-### Jalon 4 — Déploiement (GitHub + unRAID)
-- [ ] Documentation finale (ARCHITECTURE.md, DECISIONS/)
-- [ ] Migration vers GitHub (publique ou privée)
-- [ ] Conteneurisation unRAID
-- [ ] Extinction du container `editmind_legacy`
-
-### Jalon 5 — MOTEUR DE RECHERCHE MONTAGE ⭐ **PRIORITÉ PRODUIT N°1**
-
-**Contexte** : C'est LA raison d'être du projet (« qui, quand, où, quoi ») et n'existe pas encore. Les données sont prêtes (~61 400 segments consolidés avec embeddings 1024D sémantiques) mais aucune page, aucun endpoint ne les consomme. La table `transcription.consolidated_segment` n'a zéro lecteur.
-
-- [ ] **Décision D1 finale** : pipeline canonique Gemma vs Haiku ? → détermine les requirements
+- [x] ~~Décision D1~~ : pipeline canonique = Gemma via API Google (tranché, cf. plus haut)
 - [ ] **Recherche texte + sémantique** : endpoint `POST /search` avec requête libre
 - [ ] **Filtres** :
   - [ ] Personne (par voice_id)
