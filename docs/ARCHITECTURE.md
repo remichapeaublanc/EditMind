@@ -1,8 +1,10 @@
 # ARCHITECTURE — EditMind
 
-> Document technique. Décrit ce qui EST dans le code au Jalon 2 (portage backend terminé,
-> couture en cours), pas ce qui était prévu. Toute affirmation ci-dessous est vérifiable dans
-> le code référencé ; les points non tranchés sont signalés comme tels plutôt qu'inventés.
+> Document technique. Décrit ce qui EST dans le code au **2026-08-03** (Jalons 1 à 4 terminés :
+> fondation, backend porté, interface v2 généralisée aux 22 pages, déployé et vérifié en
+> production sur le serveur unRAID). Toute affirmation ci-dessous est vérifiable dans le code
+> référencé ; les points non tranchés sont signalés comme tels plutôt qu'inventés. Seul le
+> Chantier 4 du plan (moteur de recherche) reste à construire — voir §7.
 
 ## 1. Vue d'ensemble
 
@@ -49,9 +51,11 @@ monolithe.
   un éventuel renommage — voir `docs/DECISIONS/0002-*.md`).
 - **Volumes**, avec une logique lecture-seule / lecture-écriture stricte (`docker-compose.yaml`) :
   - `app/` et `scripts/` : `:ro` — le déploiement se fait par rebuild/pull, pas par édition live
-    du code en place. `scripts/` est monté séparément car les endpoints voix relancent
-    `score_clusters.py` / `compute_candidates.py` / `group_clusters.py` en sous-processus
-    (`/app/scripts/voice/*.py`, voir §5 et la note d'infrastructure de `routers/voice.py`).
+    du code en place. `scripts/` est monté **à la racine du container, `/scripts`** (pas sous
+    `/app/scripts`) — trouvé au premier déploiement réel : Docker ne peut pas créer un point de
+    montage imbriqué dans un point de montage déjà `:ro`. Requis par les endpoints voix qui
+    relancent `score_clusters.py` / `compute_candidates.py` / `group_clusters.py` en
+    sous-processus (voir §5 et la note d'infrastructure de `routers/voice.py`).
   - `config/` et `data/` : `:rw` (config applicative, vignettes générées, etc.).
   - `/lrt/RUSHES` et `/lrt/SOUNDS` : **`:ro`** — les rushes sont irremplaçables, le code n'y
     écrit jamais (correction du bug hérité où l'ancien projet montait `/lrt` entièrement en
@@ -169,7 +173,7 @@ par router (compté par `grep -c '@router\.'`) :
 | `gps.py` | 10 | Traces GPS, trackers, co-présence, points trophy |
 | `transcription.py` | 3 | Consultation des transcriptions (résumé, détail, usage) — lecture seule |
 | `search.py` | 1 | Recherche plein texte dans `transcript_preview` (filtres portés par `files.py`) |
-| `pages.py` | 0 | Stub — accueillera les pages HTML Jinja2 v2 (front-end pas encore généralisé, voir §7) |
+| `pages.py` | 3 | Sert les 22 pages HTML v2 (`/`, `/styleguide`, `/v2/{slug}` générique) — voir §8 |
 
 **Réconciliation des comptages** (question laissée ouverte lors de la rédaction, tranchée
 depuis) : le total de 135 endpoints ne se compare pas directement aux 121 endpoints du
@@ -351,19 +355,48 @@ aligner.py`). Un writer legacy dormant de l'ancien projet
 (`scripts/ingest_llm_analysis.py`, qui pouvait réécrire `speaker_identity` par un chemin
 différent) n'a pas été porté, précisément pour éviter qu'il soit un jour rebranché par erreur.
 
+## 8. Interface (front-end)
+
+Design system v2 unique (`app/static/css/v2/tokens.css` + `primitives.css`, `app/static/js/v2/
+shell.js`), généralisé à **22 pages réelles** (`app/templates/v2/*.html`) — plus une page
+`/styleguide` qui sert de contrat vivant (toutes les primitives visibles et démontrables).
+Règles imposées à chaque page portée : zéro `<style>` embarqué (le style va dans
+`static/css/v2/pages/<page>.css`), zéro `alert()`/`confirm()` natif (`window.v2.toast()` /
+`window.v2.confirm()`), état de chargement/vide/erreur systématique sur chaque appel réseau,
+label sur chaque champ de filtre, pagination via l'unique `window.v2.pagination()` (l'ancien
+projet en dupliquait 6 implémentations). Carte auto-hébergée (Leaflet 1.9.4 vendoré dans
+`static/vendor/leaflet/`, plus de dépendance CDN pour la carte GPS).
+
+L'ancienne interface v1 (27 pages Jinja2 sans système de design commun, deux implémentations
+CSS/JS parallèles) n'a pas été portée : elle n'a simplement jamais été copiée dans ce projet.
+Une page legacy n'a volontairement pas d'équivalent v2 — `voice_validation` (ancien workflow de
+validation vocale « fichier par fichier ») — voir `docs/DECISIONS/0003-*.md`, décision D6 :
+table de travail vide en base, fonction intégralement couverte par le workflow actuel par
+clusters.
+
 ## 7. Ce qui n'existe pas encore
 
-- **Le moteur de recherche montage** — le produit final du projet. `transcription.
-  consolidated_segment` contient déjà ~61 000 segments consolidés avec embeddings 1024D, mais
-  **aucun endpoint, template ou script ne les lit** (vérifié par grep exhaustif au portage,
-  cf. `routers/transcription.py`, docstring). `routers/search.py` n'expose aujourd'hui qu'une
-  recherche plein texte simple sur `files.transcript_preview` (page `transcribe_search` de
-  l'ancien projet) — pas de recherche sémantique, pas de filtres croisés personne/date/lieu.
-  C'est le Chantier 4 du plan de refonte (`audit_archive/3_PLAN_REFONTE_EDITMIND.md`).
+- **Le moteur de recherche montage** — le produit final du projet, le seul chantier produit qui
+  reste entièrement à faire. `transcription.consolidated_segment` contient déjà ~61 000
+  segments consolidés avec embeddings 1024D, mais **aucun endpoint, template ou script ne les
+  lit** (vérifié par grep exhaustif au portage, cf. `routers/transcription.py`, docstring).
+  `routers/search.py` n'expose aujourd'hui qu'une recherche plein texte simple sur
+  `files.transcript_preview` (page `transcribe_search`) — pas de recherche sémantique, pas de
+  filtres croisés personne/date/lieu/note narrative. C'est le Chantier 4 du plan de refonte
+  (`audit_archive/3_PLAN_REFONTE_EDITMIND.md`), voir `docs/TODO.md` pour le détail.
 - **Le module vision** — reconnaissance faciale/plaques sur les rushes muets. Rien n'existe,
   ni dans l'ancien projet ni ici ; explicitement hors de l'enveloppe budgétaire du plan de
   refonte (Chantier 7, à traiter comme un projet à part).
-- **Le front-end** — `routers/pages.py` est un stub à 0 endpoint (`app/main.py` le monte quand
-  même, comme les 7 autres routers, mais il n'y a encore aucune page HTML servie). La
-  généralisation du design system v2 (Jinja2 + tokens CSS + `shell.js`) aux pages du produit
-  est le Chantier 3 du plan de refonte, pas encore commencé au moment de ce document.
+
+### Dette connue, sciemment reportée (pas un oubli)
+
+- **~100 clusters vocaux « fantômes »** (statut `validated`, zéro membre) toujours présents en
+  base au 2026-08-03 — séquelle du bug P0-1 (§6), qui ne s'aggrave plus depuis le correctif mais
+  dont l'historique n'a jamais été nettoyé. La requête de requalification est écrite
+  (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`), jamais exécutée.
+- **Couverture de tests quasi nulle** : 2 fichiers de test dans tout le projet
+  (`app/modules/narrative/tests/`). Pas de CI configurée.
+- **Décisions D2, D4, D5, D7 du plan de refonte encore ouvertes** — voir `docs/TODO.md` et
+  `docs/DECISIONS/0002-*.md` pour le détail de chacune (respectivement : que faire des 15
+  fichiers `.otio` historiques orphelins, le périmètre exact d'Étienne dans le nouveau produit,
+  un éventuel renommage de la base `editmind_legacy`, l'avenir de la console Claude intégrée).

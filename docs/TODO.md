@@ -111,9 +111,9 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
   - [ ] Archiver dans dossier `_archived_otio/` du NAS
   - [ ] Ou : extraire contenu lisible avant archivage (coût : 1 session)
 
-- **Ghost clusters** — clusters historiques de l'ancien workflow qu'on n'utilise plus
-  - [ ] Requalifier en base avec les requêtes SQL du 09/07 (`corrections_proposees_20260711.md`)
-  - [ ] Cette opération rend `ingest_diar.py` inutile après (démon arrêtable)
+- **~100 clusters vocaux « fantômes »** — séquelle du bug P0-1 (corrigé, ne s'aggrave plus depuis le 2026-08-02, mais l'historique n'a jamais été nettoyé). **Compté en base le 2026-08-03 : 100 clusters `status='validated'` sans aucun membre.**
+  - [ ] Requalifier en base avec les requêtes SQL du 09/07 (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`)
+  - [ ] Faire un backup avant (règle absolue du projet), puis exécuter
 
 ### Couverture de tests
 
@@ -140,27 +140,28 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 
 | Décision | Périmètre | Recommandation | Statut |
 |----------|-----------|---|---|
-| **D1 : Pipeline consolidation** | Chantier 2 | Gemma 27B local (coût nul, qualité suffisante 2026-04) vs Haiku API ($75/60k segments) | ⏳ Rémi |
+| **D1 : Pipeline consolidation** | Chantier 2 | **Tranché 2026-08-02 : Gemma via l'API Google** (palier gratuit du compte de Rémi, pas de version locale) — Haiku et les prototypes non portés | ✅ Tranché |
 | **D2 : Fichiers .otio historiques** | Archivage | Simple archivage (recommandé) vs extraction clips/TC ($1 session) | ⏳ Rémi |
-| **D3 : Restart policy** | Infrastructure | `on-failure:5` (recommandé, évite boucles) vs `unless-stopped` (boucle infinie) | ⏳ Rémi |
+| **D3 : Restart policy** | Infrastructure | **Tranché de fait 2026-08-03** : `on-failure:5` en production (`docker-compose.yaml`) | ✅ Tranché |
 | **D4 : Périmètre Étienne** | Produit | Cloisonnement « tout sauf code » toujours d'actualité ? Impact UI/rôles. | ⏳ Rémi |
-| **D5 : Nom BDD** | Cosmétique | Garder `editmind_legacy` (zéro risque) vs renommer `editmind` ($1 session) | ⏳ Rémi |
+| **D5 : Nom BDD** | Cosmétique | Garder `editmind_legacy` (zéro risque, actuellement en place) vs renommer `editmind` ($1 session) | ⏳ Rémi |
 | **D6 : Famille `/voice/*` legacy** | Endpoints | Abandon **validé par Rémi le 2026-08-02** — page `voice_validation` non migrée, trace de débogage complète dans `DECISIONS/0003` | ✅ Tranché |
-| **D7 : Console Claude intégrée** | Feature | Abandonner legacy `/claude/*` (3 endpoints) ou réimplémenter proprement après déploiement ? | ⏳ Rémi |
+| **D7 : Console Claude intégrée** | Feature | Abandonner legacy `/claude/*` (3 endpoints, jamais fonctionnel) ou réimplémenter proprement plus tard ? Rémi veut la garder en tête pour une réimplémentation future mieux pensée — **ne pas la ressusciter telle quelle**. | ⏳ Rémi (mais orientation déjà donnée, voir ci-dessus) |
 
 ---
 
 ## 📊 Récapitulatif par phase
 
-| Phase | Tâches | État | Coût estimé |
-|---|---|---|---|
-| **Chantier 0 — Sécurisation** | 7 | 6/7 ✅ (0.7 attend appli) | 8-15 € |
-| **Chantier 1 — Fondation** | 3 | 3/3 ✅ | 10-18 € |
-| **Chantier 2 — Backend** | 136 endpoints | 5 lots ✅ + couture en cours | 25-40 € |
-| **Chantier 3 — Interface** | 13 pages | 0/13 (J3a 8, J3b 5) | 30-45 € |
-| **Chantier 4 — Recherche** | Moteur complet | Après J2 ✅ | 15-25 € |
-| **Chantier 5 — Docs & extinction** | 5 docs | Après J4 | 5-10 € |
-| **Hors enveloppe — Vision** | Module complet | À chiffrer pour M5 Max | TBD |
+| Phase | État | Réalité au 2026-08-03 |
+|---|---|---|
+| **Chantier 0 — Sécurisation** | ✅ 7/7 | Sauvegarde BDD (pg_dump), data/narrative sauvegardé, rushes en `:ro`, bugs P0-1/P0-2 corrigés |
+| **Chantier 1 — Fondation** | ✅ 3/3 | Repo, `editmind_client`, structure du projet |
+| **Chantier 2 — Backend** | ✅ | 135 endpoints réels sur 8 routers, correctifs P0-1/P0-2 prouvés dans le code déployé |
+| **Chantier 3 — Interface** | ✅ 22 pages | Design system v2 unique, styleguide, zéro `<style>` embarqué, Leaflet auto-hébergé |
+| **Chantier 4 — Recherche** | ❌ **non commencé** | Seul chantier produit qui reste — voir Jalon 5 ci-dessous, priorité n°1 |
+| **Chantier 5 — Docs & extinction** | ✅ | ARCHITECTURE/GUIDE_SIMPLE/HISTORIQUE/DECISIONS/TODO à jour, `editmind_legacy` éteint (pas supprimé) |
+| **Hors enveloppe — Vision** | ❌ non commencé | Normal, explicitement hors budget de cette mission |
+| **Déploiement unRAID** | ✅ | Container `editmind` en production, port 9010, healthy, recette vérifiée (22 pages 200, round-trip XMEML réel, API avec vraies données) |
 
 ---
 
