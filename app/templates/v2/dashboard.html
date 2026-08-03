@@ -1,0 +1,206 @@
+{#
+  v2/dashboard.html — page d'accueil.
+
+  Portage EditMind_v0 -> EditMind (Jalon 2, 2026-08-02). Différence structurelle
+  majeure avec la source : la source rendait "Avancement par module" avec des
+  données factices codées en dur côté serveur (modules_progress/recent_items/
+  next_steps). Le nouveau backend expose GET /api/dashboard (stats + phases) —
+  cette page charge donc les phases côté client et les affiche dans la même UI.
+
+  "Activité récente" et "Prochaines étapes" n'ont pas d'équivalent dans
+  GET /api/dashboard (pas d'historique d'activité, pas de moteur de
+  recommandation d'étapes côté backend) : plutôt que d'inventer ces données,
+  ces deux blocs affichent un état vide explicite (v2.empty()).
+#}
+{% extends "v2/base.html" %}
+
+{% block title %}Accueil{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/dashboard.css">
+{% endblock %}
+
+{% block content %}
+<div class="dash-root">
+
+  {# ==================== 1. PAGE TITLE ==================== #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">
+        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.5"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.5"/>
+          <rect x="2.5" y="11" width="6.5" height="6.5" rx="1.5"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.5"/>
+        </svg>
+        Accueil
+      </div>
+      <h1 class="v2-page-heading">Documentary Project</h1>
+      <p class="v2-page-subtitle">
+        Vue d&rsquo;ensemble du projet &mdash; avancement par module et progression g&eacute;n&eacute;rale.
+      </p>
+    </div>
+    <div class="v2-page-actions">
+      <button type="button" class="v2-btn ghost v2-btn-md" aria-label="Rapport">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 2.5h7l5 5v10H4V2.5z"/><path d="M11 2.5V8h5"/></svg>
+        Rapport
+      </button>
+      <button type="button" class="v2-btn primary v2-btn-md" aria-label="Reprendre où j&rsquo;en étais">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3"/><path d="m5 5 1.8 1.8M13.2 13.2l1.8 1.8M15 5l-1.8 1.8M6.8 13.2 5 15"/></svg>
+        Reprendre o&ugrave; j&rsquo;en &eacute;tais
+      </button>
+    </div>
+  </div>
+
+  {# ==================== 2. STATS BAR (preset production) ==================== #}
+  {% with storage_key='em2:stats:dashboard', default_preset='production' %}
+    {% include "v2/_stats_bar.html" %}
+  {% endwith %}
+
+  {# ==================== 3. AVANCEMENT PAR MODULE (chargé depuis GET /api/dashboard) ==================== #}
+  <section>
+    <div class="dash-section-head">
+      <h2>Avancement par module</h2>
+      <span class="dash-section-head-hint">Cliquez pour ouvrir</span>
+    </div>
+    <div class="dash-modules" id="dash-modules-grid" role="list">
+      {# Rempli en JS depuis GET /api/dashboard (data.phases) — voir bloc scripts. #}
+    </div>
+  </section>
+
+  {# ==================== 4. ACTIVITÉ RÉCENTE + PROCHAINES ÉTAPES ==================== #}
+  <section class="dash-two-col">
+
+    {# -------- Activité récente -------- #}
+    <article class="v2-card dash-activity-card">
+      <header class="dash-activity-head">
+        <h3>Activit&eacute; r&eacute;cente</h3>
+      </header>
+      <div class="dash-activity-list" id="dash-activity-list">
+        {# GET /api/dashboard n'expose pas d'historique d'activité : état vide explicite. #}
+      </div>
+    </article>
+
+    {# -------- Prochaines étapes -------- #}
+    <article class="v2-card dash-next-card">
+      <h3>Prochaines &eacute;tapes</h3>
+      <div class="dash-next-list" id="dash-next-list">
+        {# GET /api/dashboard n'expose pas de recommandation d'étapes : état vide explicite. #}
+      </div>
+    </article>
+
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  (function () {
+    'use strict';
+
+    // Correspondance nom de phase (retourné par GET /api/dashboard) -> slug de page v2,
+    // pour rendre la carte cliquable quand une page existe déjà pour ce module.
+    // Absent de la table = carte non cliquable (pas de page correspondante aujourd'hui).
+    var PHASE_TO_SLUG = {
+      'Préparation': 'preparation',
+      'Transcription': 'transcribe',
+      'Empreinte vocale': 'voice-persons',
+      'GPS Owaka': 'gps',
+      'Timeline Premiere': 'timeline',
+      'Narratif': 'narratif',
+      'Export': 'export',
+    };
+
+    function renderModules(phases) {
+      var grid = document.getElementById('dash-modules-grid');
+      if (!grid) return;
+      if (!phases || !phases.length) {
+        window.v2.empty(grid, 'Aucune donnée de progression disponible.');
+        return;
+      }
+      grid.innerHTML = '';
+      phases.forEach(function (p) {
+        var slug = PHASE_TO_SLUG[p.name] || '';
+        var hasProgress = typeof p.percent === 'number' && p.percent >= 0;
+        var pct = hasProgress ? Math.max(0, Math.min(100, p.percent)) : 0;
+
+        var card = document.createElement('button');
+        card.type = 'button';
+        card.className = 'dash-module-card';
+        card.style.setProperty('--mod-c', p.color || 'var(--text-3)');
+        card.setAttribute('role', 'listitem');
+        card.setAttribute('aria-label', p.name + (hasProgress ? ' — ' + pct + '%' : ''));
+        if (slug) {
+          card.setAttribute('data-nav-to', slug);
+        } else {
+          card.setAttribute('aria-disabled', 'true');
+        }
+
+        card.innerHTML =
+          '<div class="dash-module-row">' +
+            '<span class="dash-module-icon" aria-hidden="true">' + (p.icon || '') + '</span>' +
+            '<div class="dash-module-meta">' +
+              '<div class="dash-module-label"></div>' +
+              '<div class="dash-module-note"></div>' +
+            '</div>' +
+            '<span class="dash-module-pct">' + (hasProgress ? pct + '%' : '—') + '</span>' +
+          '</div>' +
+          '<div class="dash-module-bar">' +
+            '<div class="dash-module-bar-fill" data-progress="' + pct + '"></div>' +
+          '</div>';
+        card.querySelector('.dash-module-label').textContent = p.name || '';
+        card.querySelector('.dash-module-note').textContent = p.detail || '';
+
+        if (slug) {
+          card.addEventListener('click', function () {
+            window.location.href = '/v2/' + slug;
+          });
+        }
+
+        grid.appendChild(card);
+      });
+
+      // Animer les barres de progression après layout
+      requestAnimationFrame(function () {
+        grid.querySelectorAll('.dash-module-bar-fill[data-progress]').forEach(function (el) {
+          var v = parseFloat(el.getAttribute('data-progress')) || 0;
+          el.style.width = v + '%';
+        });
+      });
+    }
+
+    function ready(fn) {
+      if (document.readyState === 'loading') {
+        document.addEventListener('DOMContentLoaded', fn);
+      } else {
+        fn();
+      }
+    }
+
+    ready(function () {
+      var grid = document.getElementById('dash-modules-grid');
+      var activityList = document.getElementById('dash-activity-list');
+      var nextList = document.getElementById('dash-next-list');
+
+      if (grid) window.v2.loading(grid, 'Chargement de la progression…');
+      if (activityList) window.v2.empty(activityList, "Historique d'activité indisponible : GET /api/dashboard ne l'expose pas encore.");
+      if (nextList) window.v2.empty(nextList, "Suggestions d'étapes indisponibles : GET /api/dashboard ne les expose pas encore.");
+
+      fetch('/api/dashboard')
+        .then(function (res) {
+          if (!res.ok) throw new Error('HTTP ' + res.status);
+          return res.json();
+        })
+        .then(function (data) {
+          renderModules(data && data.phases);
+        })
+        .catch(function (err) {
+          if (grid) window.v2.error(grid, 'Impossible de charger la progression du projet.');
+          console.error('GET /api/dashboard a échoué', err);
+        });
+
+      // La StatsBar s'initialise automatiquement via shell.js (auto-init sur [data-v2-statsbar]).
+      // Le preset par défaut est passé via les variables du template _stats_bar.html.
+    });
+  })();
+</script>
+{% endblock %}

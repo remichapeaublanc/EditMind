@@ -1,0 +1,1463 @@
+{% extends "v2/base.html" %}
+{% block title %}Personnes à compléter — Vocale{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/voice_persons.css">
+{% endblock %}
+
+{% block content %}
+<div class="vp-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-voice">
+        <span class="vp-eyebrow-icon">
+          <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="2.5" width="5" height="10" rx="2.5"/><path d="M4 10a6 6 0 0 0 12 0"/><path d="M10 16v2"/></svg>
+        </span>
+        Module Vocale
+      </div>
+      <h1 class="v2-page-heading">Personnes à compléter</h1>
+      <p class="v2-page-subtitle">Validez les candidats vocaux pour rattacher chaque speaker à une personne connue. Concentrez-vous sur un candidat à la fois.</p>
+    </div>
+  </div>
+
+  {#
+    TODO v2.1 — FilterPanel (opérateurs, caméras, jours, score min)
+    À implémenter quand les filtres avancés seront câblés côté API.
+    Ref visuelle : /tmp/editmind_design_new/editmind/project/v2/page-persons.jsx lignes 37-273
+  #}
+
+  {#
+    TODO v2.1 — Bouton Auto-valider ≥ X%
+    À ajouter dans v2-page-actions quand l'endpoint bulk-validate existera.
+    Ref : /tmp/editmind_design_new/editmind/project/v2/page-persons.jsx lignes 219-241
+  #}
+
+  {# --- Stats bar --- #}
+  {% include "v2/_stats_bar.html" with context %}
+
+  {# --- Main layout 2 cols --- #}
+  <div class="vp-layout">
+
+    {# ----- LEFT: persons list ----- #}
+    <div class="vp-left">
+      <div class="v2-card" style="padding:0;">
+        <div class="vp-controls">
+          <label class="vp-search" style="margin-bottom:8px;">
+            <span class="vp-search-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h8l4 4V17H4V3.5z"/><path d="M12 3.5v4h4"/></svg>
+            </span>
+            <input type="text" id="vp-file-search" placeholder="Rechercher un fichier…" aria-label="Rechercher un fichier">
+          </label>
+          <label class="vp-search">
+            <span class="vp-search-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 4 4"/></svg>
+            </span>
+            <input type="text" id="vp-search" placeholder="Rechercher un nom ou dossard…" aria-label="Rechercher une personne">
+          </label>
+
+          <div class="vp-threshold-row">
+            <span class="vp-threshold-label">Seuil</span>
+            <input id="vp-threshold" class="vp-threshold-input" type="range" min="0" max="100" step="1" value="50" aria-label="Seuil de score">
+            <span class="vp-threshold-value v2-mono v2-tnum" id="vp-threshold-val">50%</span>
+          </div>
+
+          <div class="vp-threshold-row" title="Filtre par pureté temporelle : pourcentage de temps où le speaker parle SEUL (sans chevauchement avec d'autres voix). 100% = voix isolée, 0% = aucune contrainte.">
+            <span class="vp-threshold-label">Pureté</span>
+            <input id="vp-purity" class="vp-threshold-input" type="range" min="0" max="100" step="1" value="100" aria-label="Seuil de pureté temporelle">
+            <span class="vp-threshold-value v2-mono v2-tnum" id="vp-purity-val">100%</span>
+          </div>
+
+          <div class="vp-sort-row">
+            <span class="vp-sort-label">Trier par</span>
+            <div class="vp-sort-toggle" role="tablist" aria-label="Trier les personnes et candidats">
+              <button class="vp-sort-btn" data-sort="composite" role="tab" aria-selected="false">
+                <svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5 12 8l5.5.5-4.25 3.8L14.5 18 10 15l-4.5 3L6.75 12.3 2.5 8.5 8 8z"/></svg>
+                Composite
+              </button>
+              <button class="vp-sort-btn is-active" data-sort="vocal" role="tab" aria-selected="true">
+                <svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="10" rx="2.5"/><path d="M4 10a6 6 0 0 0 12 0"/><path d="M10 16v2"/></svg>
+                Vocal
+              </button>
+            </div>
+          </div>
+        </div>
+
+        <div class="vp-list-head">
+          <span id="vp-list-count">– personne</span>
+          <span id="vp-list-hidden" class="vp-hidden" hidden></span>
+        </div>
+        <div class="vp-persons-scroll" id="vp-persons-list" role="list">
+          <div class="vp-empty">Chargement…</div>
+        </div>
+      </div>
+    </div>
+
+    {# ----- RIGHT: header + focus + queue ----- #}
+    <div class="vp-right" id="vp-right">
+      <div class="v2-card" style="padding:40px; text-align:center;">
+        <div style="font-size:15px; color: var(--text-2);">Sélectionnez une personne pour commencer</div>
+        <div style="font-size:13px; color: var(--text-3); margin-top:6px;">La liste à gauche affiche toutes les personnes avec au moins un candidat.</div>
+      </div>
+    </div>
+
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/voice_id_common.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ===================================================================
+  // STATE — un objet, tout en mémoire (pas de localStorage)
+  // ===================================================================
+  const state = {
+    persons: [],          // toutes les personnes (summary)
+    selectedId: null,     // id de la personne sélectionnée
+    personData: null,     // objet summary de la personne sélectionnée
+    candidates: [],       // candidats filtrés/triés pour la personne courante
+    rawCandidates: [],    // candidats bruts récupérés de l'API
+    currentIdx: 0,        // index du candidat en focus
+    threshold: 50,        // 0..100 (%) — défaut modifié session 19
+    purity: 100,          // 0..100 (%) — filtre pureté temporelle (défaut 100% : segments solo stricts)
+    sortBy: 'vocal',      // 'composite' | 'vocal' — défaut modifié session 19
+    decisions: {},        // { speaker_id: 'yes' | 'no' | 'noise' | 'reassign' }
+    reassignOpen: null,   // speaker_id en cours de reassign, ou null
+    // Feature 1 — mode fichier
+    mode: 'person',           // 'person' | 'file'
+    fileSearchQuery: '',      // texte brut du champ #vp-file-search
+    fileSpeakers: [],         // résultats /api/voice-id/unknown-speakers
+    selectedSpeakerId: null,  // speaker sélectionné en mode fichier
+    speakerData: null,        // payload /api/voice-id/speaker/{id}/candidates
+  };
+
+  let fileSearchDebounce = null;
+
+  const el = (id) => document.getElementById(id);
+
+  // ===================================================================
+  // API helpers
+  // ===================================================================
+  async function apiGet(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r.json();
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) {
+      const msg = (data && data.detail) || `POST ${url} -> ${r.status}`;
+      throw new Error(msg);
+    }
+    return data;
+  }
+
+  // ===================================================================
+  // Stats bar (existing /api/voice-id/stats)
+  // ===================================================================
+  async function loadStatsBar() {
+    try {
+      const data = await apiGet('/api/voice-id/stats');
+      syncStatCard('persons_total',   `${data.identified_persons || 0}/${data.total_persons || state.persons.length || 114}`, null);
+      syncStatCard('speakers_total',  String(data.identified_speakers || 0),
+                   `/ ${(data.identified_speakers || 0) + (data.unidentified_speakers || 0)}`);
+      syncStatCard('candidates',      String(data.pending_candidates || 0), null);
+      syncStatCard('best_score',      String(Math.round((data.best_score || 0) * 100)), null);
+      // Session 19 : la carte 'avg_score' (clé conservée) affiche désormais "Durée identifiée"
+      // = somme speech identifiée / somme totale, en %. Sub-line : "Xh / Yh"
+      const idSec   = Number(data.identified_speech_s || 0);
+      const totSec  = Number(data.total_speech_s      || 0);
+      const pct     = data.pct_identified_speech != null ? data.pct_identified_speech : 0;
+      const toH     = s => (s / 3600).toFixed(1) + 'h';
+      syncStatCard('avg_score',
+                   String(pct),
+                   totSec > 0 ? `${toH(idSec)} / ${toH(totSec)}` : null);
+      syncStatCard('validated_today', String(data.validated_today != null ? data.validated_today : '—'), null);
+      syncStatCard('rejected_today',  String(data.rejected_today  != null ? data.rejected_today  : '—'), null);
+    } catch (e) {
+      console.error('loadStatsBar failed', e);
+      window.v2.toast('Impossible de charger les statistiques', 'danger');
+    }
+  }
+
+  function syncStatCard(id, value, sub) {
+    const card = document.querySelector(`.v2-stat-card[data-id="${id}"]`);
+    if (!card) return;
+    const valEl = card.querySelector('.v2-stat-value');
+    if (valEl && value != null) valEl.textContent = value;
+    if (sub != null) {
+      const subEl = card.querySelector('.v2-stat-sub');
+      if (subEl) subEl.textContent = sub;
+    }
+  }
+
+  // ===================================================================
+  // Load persons summary
+  // ===================================================================
+  async function loadPersons() {
+    window.v2.loading(el('vp-persons-list'), 'Chargement des personnes…');
+    try {
+      const data = await apiGet('/api/voice-id/persons-summary?limit=500&offset=0');
+      state.persons = (data.persons || []).map(p => ({
+        ...p,
+        best_composite: p.best_composite || 0,
+        best_vocal:     p.best_vocal || 0,
+        best_purity:    p.best_purity || 0,   // % pureté max parmi les candidats (migration 016)
+        n_candidates:   p.n_candidates || 0,
+        n_validated:    p.n_validated  || 0,
+        total_speech_s: p.total_speech_s || 0,
+      }));
+      renderPersonsList();
+    } catch (e) {
+      console.error('loadPersons failed', e);
+      window.v2.error(el('vp-persons-list'), 'Impossible de charger les personnes.');
+    }
+  }
+
+  // ===================================================================
+  // Load candidates for selected person
+  // ===================================================================
+  async function loadCandidates(personId) {
+    window.v2.loading(el('vp-right'), 'Chargement des candidats…');
+    try {
+      const data = await apiGet(`/api/voice-id/person/${personId}/candidates?min_score=0&limit=500`);
+      state.rawCandidates = data.candidates || [];
+      applySortAndFilter();
+      state.currentIdx = 0;
+      state.decisions = {};
+      renderRightPanel();
+    } catch (e) {
+      console.error('loadCandidates failed', e);
+      window.v2.error(el('vp-right'), 'Impossible de charger les candidats de cette personne.');
+    }
+  }
+
+  // ===================================================================
+  // Sort + filter client-side by threshold + sortBy
+  // ===================================================================
+  function applySortAndFilter() {
+    const thr = state.threshold / 100;
+    const purMin = state.purity;  // déjà en % (0..100)
+    const metric = state.sortBy === 'vocal'
+      ? (c => c.s_vocal || 0)
+      : (c => c.s_composite || 0);
+    state.candidates = state.rawCandidates
+      .filter(c => metric(c) >= thr)
+      // Filtre pureté : purity_pct NULL traité comme 0 (masqué dès que purMin > 0)
+      .filter(c => (Number(c.purity_pct) || 0) >= purMin)
+      .slice()
+      .sort((a, b) => metric(b) - metric(a));
+  }
+
+  function personMetric(p) {
+    return state.sortBy === 'vocal' ? (p.best_vocal || 0) : (p.best_composite || 0);
+  }
+
+  // ===================================================================
+  // RENDER : persons list (left panel)
+  // ===================================================================
+  function renderPersonsList() {
+    const listEl = el('vp-persons-list');
+    const countEl = el('vp-list-count');
+    const hiddenEl = el('vp-list-hidden');
+    if (!state.persons.length) {
+      listEl.innerHTML = '<div class="vp-empty">Aucune personne</div>';
+      countEl.textContent = '0 personne';
+      hiddenEl.hidden = true;
+      return;
+    }
+
+    const searchRaw = el('vp-search').value.trim().toLowerCase();
+    const thr = state.threshold / 100;
+    const purMin = state.purity;   // 0..100
+    const all = state.persons;
+    let filtered = all;
+
+    if (searchRaw.length > 0) {
+      filtered = all.filter(p => {
+        const name = (p.name || '').toLowerCase();
+        const dossard = p.dossard != null ? String(p.dossard) : '';
+        return name.includes(searchRaw) || dossard.includes(searchRaw);
+      });
+    } else {
+      // Filtre score + filtre pureté : la personne doit avoir AU MOINS un candidat à best_purity >= purMin
+      filtered = all.filter(p =>
+        personMetric(p) >= thr &&
+        (Number(p.best_purity) || 0) >= purMin
+      );
+    }
+
+    filtered = filtered.slice().sort((a, b) => personMetric(b) - personMetric(a));
+
+    const hidden = all.length - filtered.length;
+    countEl.textContent = `${filtered.length} personne${filtered.length > 1 ? 's' : ''}`;
+    if (hidden > 0 && searchRaw.length === 0) {
+      hiddenEl.hidden = false;
+      hiddenEl.textContent = `${hidden} masquée${hidden > 1 ? 's' : ''}`;
+    } else {
+      hiddenEl.hidden = true;
+    }
+
+    if (filtered.length === 0) {
+      const msg = searchRaw.length > 0
+        ? `Aucune personne pour « ${escapeHtml(searchRaw)} »`
+        : `Aucune personne au-dessus de ${state.threshold}%`;
+      const reset = searchRaw.length === 0
+        ? `<button class="vp-empty-btn" id="vp-reset-threshold">Réinitialiser le seuil</button>`
+        : '';
+      listEl.innerHTML = `<div class="vp-empty">${msg}<br>${reset}</div>`;
+      const btn = el('vp-reset-threshold');
+      if (btn) btn.addEventListener('click', () => {
+        state.threshold = 0;
+        el('vp-threshold').value = 0;
+        el('vp-threshold-val').textContent = '0%';
+        renderPersonsList();
+      });
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(p => {
+      // Avatar : bib (dossard blanc) si participant, sinon cercle initiales coloré (staff)
+      const avatar = p.dossard != null
+        ? `<span class="v2-avatar bib v2-avatar-sm${String(p.dossard).length >= 3 ? ' is-long' : ''}" aria-hidden="true">${escapeHtml(String(p.dossard))}</span>`
+        : `<span class="v2-avatar initials v2-avatar-sm" data-name="${escapeAttr(p.name || '')}" aria-hidden="true">${escapeHtml(initialsOf(p.name))}</span>`;
+      return `
+      <button class="vp-person-row ${p.id === state.selectedId ? 'is-active' : ''}"
+              data-person-id="${p.id}" role="listitem">
+        ${avatar}
+        <span class="vp-person-row-main">
+          <span class="vp-person-row-name">${escapeHtml(p.name || '—')}</span>
+          <span class="vp-person-row-meta">
+            <span class="v2-mono v2-tnum">${p.n_validated}</span> validés ·
+            <span class="v2-mono v2-tnum">${p.n_candidates}</span> cand.
+          </span>
+        </span>
+        <span class="vp-person-row-scores" data-dual
+              data-composite="${Math.round((p.best_composite || 0) * 100)}"
+              data-vocal="${Math.round((p.best_vocal || 0) * 100)}"></span>
+      </button>
+    `;
+    }).join('');
+
+    listEl.querySelectorAll('.v2-avatar.initials[data-name]').forEach(av => {
+      av.style.setProperty('--av-hue', String(window.v2.avatarHue(av.getAttribute('data-name'))));
+    });
+    listEl.querySelectorAll('[data-dual]').forEach(wrap => {
+      const c = parseInt(wrap.getAttribute('data-composite'), 10) || 0;
+      const v = parseInt(wrap.getAttribute('data-vocal'), 10) || 0;
+      const r1 = document.createElement('span'); wrap.appendChild(r1);
+      const r2 = document.createElement('span'); wrap.appendChild(r2);
+      window.v2.renderScoreRing(r1, c, { size: 30, stroke: 3, label: true });
+      window.v2.renderScoreRing(r2, v, { size: 30, stroke: 3, label: true });
+    });
+
+    listEl.querySelectorAll('.vp-person-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const id = parseInt(row.getAttribute('data-person-id'), 10);
+        selectPerson(id);
+      });
+    });
+  }
+
+  function selectPerson(personId) {
+    state.selectedId = personId;
+    state.personData = state.persons.find(p => p.id === personId) || null;
+    document.querySelectorAll('.vp-person-row').forEach(r => r.classList.remove('is-active'));
+    const row = document.querySelector(`.vp-person-row[data-person-id="${personId}"]`);
+    if (row) row.classList.add('is-active');
+    loadCandidates(personId);
+  }
+
+  // ===================================================================
+  // RENDER : right panel skeleton
+  // ===================================================================
+  function renderRightPanel() {
+    if (state.mode === 'file') {
+      renderFileRightPanel();
+      return;
+    }
+    const right = el('vp-right');
+    const p = state.personData;
+    if (!p) {
+      right.innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;">Sélectionnez une personne</div>';
+      return;
+    }
+
+    const cands = state.candidates;
+    if (state.currentIdx >= cands.length) state.currentIdx = 0;
+
+    right.innerHTML = `
+      <div class="v2-card vp-header-card" id="vp-header-card"></div>
+      <div class="v2-card" id="vp-action-bar-wrap" style="padding:14px 16px; ${cands.length ? '' : 'display:none;'}"></div>
+      <div class="v2-card vp-focus" id="vp-focus" style="padding:0;"></div>
+      <div class="v2-card" id="vp-queue-card" style="padding:0; ${cands.length ? '' : 'display:none;'}"></div>
+    `;
+
+    renderHeaderCard();
+    renderFocusCard();
+    renderActionBar();
+    renderQueueCard();
+  }
+
+  // --- Header card ---
+  function renderHeaderCard() {
+    const p = state.personData;
+    const cands = state.candidates;
+    const container = el('vp-header-card');
+    if (!p || !container) return;
+
+    // Avatar : bib (dossard blanc) si participant, sinon cercle initiales coloré (staff)
+    const avatar = p.dossard != null
+      ? `<span class="v2-avatar bib v2-avatar-lg${String(p.dossard).length >= 3 ? ' is-long' : ''}" aria-hidden="true">${escapeHtml(String(p.dossard))}</span>`
+      : `<span class="v2-avatar initials v2-avatar-lg" data-name="${escapeAttr(p.name || '')}" aria-hidden="true">${escapeHtml(initialsOf(p.name))}</span>`;
+
+    container.innerHTML = `
+      ${avatar}
+      <div class="vp-header-main">
+        <h2 class="vp-header-title">
+          ${escapeHtml(p.name || '—')}
+        </h2>
+        <div class="vp-header-stats">
+          <span><span class="v2-mono v2-tnum vp-stat-ok">${p.n_validated}</span> validés</span>
+          <span><span class="v2-mono v2-tnum vp-stat-val">${cands.length}</span> à examiner</span>
+          <span><span class="v2-mono v2-tnum">${Math.round(p.total_speech_s || 0)}s</span> de speech</span>
+        </div>
+      </div>
+      <div class="vp-header-progress">
+        <div class="vp-header-progress-label">Progression</div>
+        <div id="vp-header-ring" aria-label="Progression"></div>
+      </div>
+    `;
+    const av = container.querySelector('.v2-avatar.initials');
+    if (av) av.style.setProperty('--av-hue', String(window.v2.avatarHue(av.getAttribute('data-name'))));
+
+    const ring = el('vp-header-ring');
+    if (cands.length > 0) {
+      const pct = Math.round(((state.currentIdx + 1) / cands.length) * 100);
+      window.v2.renderScoreRing(ring, pct, { size: 44, stroke: 4, label: false });
+      ring.insertAdjacentHTML('beforeend',
+        `<span class="v2-score-label v2-mono v2-tnum" style="font-size:11px; color:var(--accent);">${state.currentIdx + 1}/${cands.length}</span>`);
+    } else {
+      ring.innerHTML = '<span class="v2-mono v2-tnum" style="font-size:12px; color:var(--text-3);">0/0</span>';
+    }
+  }
+
+  // --- Focus candidate card ---
+  function renderFocusCard() {
+    const focus = el('vp-focus');
+    if (!focus) return;
+    const cands = state.candidates;
+    const c = cands[state.currentIdx];
+
+    if (!c) {
+      const rawTotal = state.rawCandidates.length;
+      focus.classList.remove('is-validated', 'is-rejected');
+      focus.innerHTML = `
+        <div style="padding:40px; text-align:center;">
+          <div style="font-size:15px; color:var(--text-2);">
+            ${rawTotal === 0
+              ? 'Aucun candidat pour cette personne'
+              : cands.length === 0
+                ? 'Aucun candidat au-dessus du seuil'
+                : 'Tous les candidats examinés'}
+          </div>
+          <div style="font-size:13px; color:var(--text-3); margin-top:6px;">
+            ${cands.length === 0 && rawTotal > 0
+              ? `Abaissez le seuil pour en voir plus (actuellement <span class="v2-mono v2-tnum">${state.threshold}%</span>)`
+              : ''}
+          </div>
+        </div>
+      `;
+      return;
+    }
+
+    const decision = state.decisions[c.speaker_id];
+    focus.classList.toggle('is-validated', decision === 'yes');
+    focus.classList.toggle('is-rejected',  decision === 'no');
+    focus.setAttribute('data-speaker-id', String(c.speaker_id));
+
+    const wc = formatWallClockTime(c.wall_clock_start);
+    const duration = c.total_speech_s != null ? Number(c.total_speech_s).toFixed(1) : '?';
+
+    focus.innerHTML = `
+      <div class="vp-filehead">
+        <div class="vp-file-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h8l4 4V17H4V3.5z"/><path d="M12 3.5v4h4"/></svg>
+        </div>
+        <div class="vp-file-main">
+          <div class="vp-file-name v2-mono" title="${escapeAttr(c.filename || '')}">${escapeHtml(c.filename || 'N/A')}</div>
+          <div class="vp-file-meta">
+            <span class="v2-mono">${escapeHtml(c.operator || '—')}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono">${escapeHtml(c.shoot_date || '—')}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono v2-tnum">${escapeHtml(wc)}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono">${escapeHtml(c.speaker_label || '—')}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono v2-tnum">${duration}s</span>
+          </div>
+        </div>
+        <div class="vp-signal-row" id="vp-focus-signals"></div>
+        <div class="vp-file-media-btns">
+          <button class="v2-btn v2-btn-md secondary" id="vp-btn-audio" aria-label="Lire audio">
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4M7 5v10M10 3v14M13 6v8M16 9v2"/></svg>
+            Audio
+          </button>
+          <button class="v2-btn v2-btn-md secondary" id="vp-btn-video" aria-label="Lire vidéo">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path d="M5 3.5v13l11-6.5z"/></svg>
+            Vidéo
+          </button>
+        </div>
+      </div>
+
+      <div class="vp-player-zone" id="vp-player-zone"></div>
+
+      <div class="vp-context" id="vp-context"></div>
+
+      <div class="vp-alternatives" id="vp-alternatives"></div>
+    `;
+
+    // Signal rings (28px, thickness 3, label visible)
+    const signals = [
+      { label: 'C', v: Math.round((c.s_composite || 0) * 100) },
+      { label: 'V', v: Math.round((c.s_vocal     || 0) * 100) },
+      { label: 'G', v: Math.round((c.s_gps       || 0) * 100) },
+      { label: 'T', v: Math.round((c.s_transcript|| 0) * 100) },
+      { label: 'O', v: Math.round((c.s_opwin     || 0) * 100) },
+    ];
+    const sigWrap = el('vp-focus-signals');
+    signals.forEach(s => {
+      const pill = document.createElement('div');
+      pill.className = 'vp-signal-pill';
+      const ringEl = document.createElement('span');
+      pill.appendChild(ringEl);
+      const lbl = document.createElement('span');
+      lbl.className = 'vp-signal-label';
+      lbl.textContent = s.label;
+      pill.appendChild(lbl);
+      sigWrap.appendChild(pill);
+      window.v2.renderScoreRing(ringEl, s.v, { size: 28, stroke: 3, label: true });
+    });
+
+    el('vp-btn-audio').addEventListener('click', () => {
+      playAudio(c.speaker_id, 'vp-player-zone');
+    });
+    el('vp-btn-video').addEventListener('click', () => {
+      playVideo(c.file_id, c.speaker_label, 'vp-player-zone');
+    });
+
+    renderContextBlock(c);
+    renderAlternatives(c);
+  }
+
+  function renderContextBlock(c) {
+    const ctx = el('vp-context');
+    if (!ctx) return;
+    let html = '';
+
+    if (c.cofile_persons && c.cofile_persons.length > 0) {
+      const chips = c.cofile_persons
+        .map(p => `<span class="v2-chip sm neutral">${escapeHtml(p.name)}</span>`)
+        .join('');
+      html += `
+        <div>
+          <div class="vp-context-block-label">Autres personnes dans ce fichier</div>
+          <div class="vp-cofile-chips">${chips}</div>
+        </div>`;
+    }
+
+    if (c.transcript_mentions && c.transcript_mentions.length > 0) {
+      const items = c.transcript_mentions.map(m => `
+        <div class="vp-mention-item">
+          <div class="vp-mention-head">
+            <span class="vp-mention-type">${escapeHtml(m.mention_type || '—')}</span>
+            <span class="vp-mention-count">${m.mention_count || 0}×</span>
+          </div>
+          <div class="vp-mention-snippet">« ${escapeHtml(m.context_snippet || '')} »</div>
+        </div>
+      `).join('');
+      html += `
+        <div>
+          <div class="vp-context-block-label">Mentions transcript</div>
+          <div class="vp-mention-list">${items}</div>
+        </div>`;
+    }
+
+    ctx.innerHTML = html;
+  }
+
+  // --- Alternatives pills (Feature 2) ---
+  function renderAlternatives(c) {
+    const wrap = el('vp-alternatives');
+    if (!wrap) return;
+    const alts = Array.isArray(c.alternatives) ? c.alternatives : [];
+    if (alts.length === 0) { wrap.innerHTML = ''; return; }
+
+    const currentDist = 1 - (Number(c.s_vocal) || 0);
+
+    const pills = alts.map((alt, i) => {
+      const dist = Number(alt.dist);
+      const isBetter = Number.isFinite(dist) && dist < currentDist;
+      const pct = Number.isFinite(dist) ? Math.round(dist * 100) : null;
+      const dossard = alt.dossard != null
+        ? `<span class="vp-alt-pill-dossard">#${escapeHtml(String(alt.dossard))}</span>`
+        : '';
+      const warn = alt.centroid_target_reached === false
+        ? `<span class="vp-alt-pill-warn" title="Centroïde peu fiable (peu de speakers validés)">⚠</span>`
+        : '';
+      const distStr = pct != null ? `<span class="vp-alt-pill-dist">(${pct}%)</span>` : '';
+      return `
+        <button type="button" class="vp-alt-pill ${isBetter ? 'is-better' : ''}" data-alt-idx="${i}" data-person-id="${alt.person_id}">
+          <span>→ ${escapeHtml(alt.name || '—')}</span>
+          ${dossard}
+          ${distStr}
+          ${warn}
+        </button>
+      `;
+    }).join('');
+
+    wrap.innerHTML = `
+      <div class="vp-alt-label">Suggéré — réassignation rapide</div>
+      <div class="vp-alt-pills">${pills}</div>
+    `;
+
+    wrap.querySelectorAll('.vp-alt-pill').forEach(btn => {
+      btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        const pid = parseInt(btn.getAttribute('data-person-id'), 10);
+        const idx = parseInt(btn.getAttribute('data-alt-idx'), 10);
+        const altName = (alts[idx] && alts[idx].name) || 'personne';
+        handleQuickReassign(c, pid, altName);
+      });
+    });
+  }
+
+  async function handleQuickReassign(c, newPersonId, newPersonName) {
+    try {
+      await apiPost('/api/voice-id/assign-speaker', {
+        speaker_id: c.speaker_id,
+        person_id: newPersonId,
+      });
+      if (state.mode === 'file') {
+        // en mode fichier : retire le speaker de la liste et revient au placeholder
+        state.fileSpeakers = state.fileSpeakers.filter(s => s.speaker_id !== c.speaker_id);
+        state.selectedSpeakerId = null;
+        state.speakerData = null;
+        renderFileSpeakersList();
+        renderRightPanel();
+      } else {
+        slideOutThen(() => {
+          removeCandidateLocal(c.speaker_id);
+          renderRightPanel();
+          loadStatsBar();
+        });
+      }
+      showToast(`Réassigné à ${newPersonName}`, 'ok');
+    } catch (e) {
+      console.error('quick reassign failed', e);
+      showToast(e.message || 'Erreur réassignation', 'err');
+    }
+  }
+
+  // --- Action bar ---
+  function renderActionBar() {
+    const wrap = el('vp-action-bar-wrap');
+    if (!wrap) return;
+    const c = state.candidates[state.currentIdx];
+    if (!c) { wrap.style.display = 'none'; return; }
+    wrap.style.display = '';
+
+    const firstname = (state.personData && state.personData.name || '').split(' ')[0] || 'cette personne';
+
+    wrap.innerHTML = `
+      <div class="vp-actions">
+        <button class="v2-btn v2-btn-md ghost" id="vp-btn-prev" aria-label="Candidat précédent" ${state.currentIdx === 0 ? 'disabled' : ''}>
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 4-6 6 6 6"/></svg>
+          Précédent
+        </button>
+        <div class="vp-actions-spacer"></div>
+        <button class="v2-btn v2-btn-md ghost" id="vp-btn-noise" style="color:var(--text-3);" aria-label="Marquer comme bruit" title="Ce segment n'est pas une voix (bruit, silence, musique)">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12"/></svg>
+          Bruit
+        </button>
+        <button class="v2-btn v2-btn-md danger-soft" id="vp-btn-no" aria-label="Rejeter candidat">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+          Non
+        </button>
+        <button class="v2-btn v2-btn-md secondary" id="vp-btn-reassign" aria-label="Réassigner à une autre personne">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M12 6l4 4-4 4"/></svg>
+          Autre personne
+        </button>
+        <button class="v2-btn v2-btn-md ok" id="vp-btn-yes" aria-label="Valider ce candidat">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10.5 4 4 8-8"/></svg>
+          Oui, c'est ${escapeHtml(firstname)}
+        </button>
+        <div class="vp-reassign" id="vp-reassign-panel" hidden>
+          <div class="vp-reassign-title">Réassigner à :</div>
+          <input type="text" id="vp-reassign-input" class="vp-reassign-input" placeholder="Nom ou dossard (2 caractères min)…" autocomplete="off">
+          <div class="vp-reassign-results" id="vp-reassign-results"></div>
+        </div>
+      </div>
+    `;
+
+    el('vp-btn-prev').addEventListener('click', () => {
+      if (state.currentIdx > 0) {
+        state.currentIdx -= 1;
+        renderRightPanel();
+      }
+    });
+    el('vp-btn-noise').addEventListener('click',    () => handleNoise(c));
+    el('vp-btn-no').addEventListener('click',       () => handleReject(c));
+    el('vp-btn-yes').addEventListener('click',      () => handleValidate(c));
+    el('vp-btn-reassign').addEventListener('click', () => toggleReassign(c));
+  }
+
+  // --- Queue card ---
+  function renderQueueCard() {
+    const card = el('vp-queue-card');
+    if (!card) return;
+    const cands = state.candidates;
+    if (cands.length === 0) { card.style.display = 'none'; return; }
+    card.style.display = '';
+
+    const sortLabel = state.sortBy === 'vocal' ? 'score vocal' : 'score composite';
+
+    const purityTag = state.purity > 0
+      ? ` · pureté ≥ <span class="v2-mono v2-tnum">${state.purity}%</span>`
+      : '';
+
+    card.innerHTML = `
+      <div class="vp-queue-head">
+        <span class="vp-queue-title">File de candidats</span>
+        <span class="vp-queue-sub">
+          <span class="v2-mono v2-tnum">${cands.length}</span> fichier${cands.length > 1 ? 's' : ''} ·
+          tri <span class="vp-queue-em">${sortLabel}</span> ·
+          seuil ≥ <span class="v2-mono v2-tnum">${state.threshold}%</span>${purityTag}
+        </span>
+      </div>
+      <div class="vp-queue-scroll" id="vp-queue-scroll" role="list"></div>
+    `;
+
+    const scroll = el('vp-queue-scroll');
+    cands.forEach((c, i) => {
+      const row = document.createElement('button');
+      row.className = 'vp-queue-row' + (i === state.currentIdx ? ' is-active' : '');
+      row.setAttribute('role', 'listitem');
+      row.innerHTML = `
+        <span class="vp-queue-idx">${String(i + 1).padStart(2, '0')}</span>
+        <span class="vp-queue-row-main">
+          <span class="vp-queue-row-file" title="${escapeAttr(c.filename || '')}">${escapeHtml(c.filename || '—')}</span>
+          <span class="vp-queue-row-meta">
+            <span class="v2-mono">${escapeHtml(c.operator || '—')}</span>
+            <span>·</span>
+            <span class="v2-mono">${escapeHtml(c.speaker_label || '—')}</span>
+            <span>·</span>
+            <span class="v2-mono v2-tnum">${c.total_speech_s != null ? Number(c.total_speech_s).toFixed(1) : '?'}s</span>
+          </span>
+        </span>
+        <span class="vp-queue-compact-row" data-compact
+              data-c="${Math.round((c.s_composite || 0) * 100)}"
+              data-v="${Math.round((c.s_vocal     || 0) * 100)}"
+              data-g="${Math.round((c.s_gps       || 0) * 100)}"
+              data-t="${Math.round((c.s_transcript|| 0) * 100)}"
+              data-o="${Math.round((c.s_opwin     || 0) * 100)}"></span>
+      `;
+      row.addEventListener('click', () => {
+        state.currentIdx = i;
+        renderRightPanel();
+      });
+      scroll.appendChild(row);
+    });
+
+    scroll.querySelectorAll('[data-compact]').forEach(wrap => {
+      const pairs = [
+        ['C', wrap.getAttribute('data-c')],
+        ['V', wrap.getAttribute('data-v')],
+        ['G', wrap.getAttribute('data-g')],
+        ['T', wrap.getAttribute('data-t')],
+        ['O', wrap.getAttribute('data-o')],
+      ];
+      pairs.forEach(pair => {
+        const label = pair[0];
+        const val = pair[1];
+        const pill = document.createElement('span');
+        pill.className = 'vp-queue-compact-pill';
+        const r = document.createElement('span');
+        pill.appendChild(r);
+        const lbl = document.createElement('span');
+        lbl.className = 'vp-queue-compact-label';
+        lbl.textContent = label;
+        pill.appendChild(lbl);
+        wrap.appendChild(pill);
+        window.v2.renderScoreRing(r, parseInt(val, 10) || 0, { size: 22, stroke: 2.5, label: true });
+      });
+    });
+  }
+
+  // ===================================================================
+  // Actions : validate / reject / noise / reassign
+  // ===================================================================
+  function slideOutThen(cb) {
+    const focus = el('vp-focus');
+    if (!focus) { cb(); return; }
+    focus.classList.add('vp-slide-out');
+    setTimeout(cb, 300);
+  }
+
+  async function handleValidate(c) {
+    try {
+      const data = await apiPost('/api/voice-id/validate-and-refresh', {
+        speaker_id: c.speaker_id,
+        person_id: state.selectedId,
+        min_score: state.threshold / 100,
+      });
+      state.decisions[c.speaker_id] = 'yes';
+      slideOutThen(() => {
+        state.rawCandidates = (data.candidates && data.candidates.length)
+          ? data.candidates
+          : state.rawCandidates.filter(x => x.speaker_id !== c.speaker_id);
+        applySortAndFilter();
+        if (state.personData) {
+          state.personData.n_validated += 1;
+          state.personData.n_candidates = data.remaining_candidates != null
+            ? data.remaining_candidates
+            : Math.max(0, state.personData.n_candidates - 1);
+        }
+        syncPersonRow(state.selectedId);
+        state.currentIdx = Math.min(state.currentIdx, Math.max(0, state.candidates.length - 1));
+        renderRightPanel();
+        loadStatsBar();
+      });
+      showToast(`Validé comme ${(state.personData && state.personData.name) || 'cette personne'}`, 'ok');
+    } catch (e) {
+      console.error('validate failed', e);
+      showToast('Erreur lors de la validation', 'err');
+    }
+  }
+
+  async function handleReject(c) {
+    try {
+      await apiPost('/api/voice-id/reject', {
+        speaker_id: c.speaker_id,
+        person_id: state.selectedId,
+      });
+      state.decisions[c.speaker_id] = 'no';
+      slideOutThen(() => {
+        removeCandidateLocal(c.speaker_id);
+        renderRightPanel();
+        loadStatsBar();
+      });
+      showToast('Candidat rejeté', 'ok');
+    } catch (e) {
+      console.error('reject failed', e);
+      showToast('Erreur lors du rejet', 'err');
+    }
+  }
+
+  async function handleNoise(c) {
+    try {
+      await apiPost('/api/voice-id/mark-as-noise', {
+        speaker_id: c.speaker_id,
+      });
+      state.decisions[c.speaker_id] = 'noise';
+      slideOutThen(() => {
+        removeCandidateLocal(c.speaker_id);
+        renderRightPanel();
+        loadStatsBar();
+      });
+      showToast('Marqué comme bruit', 'ok');
+    } catch (e) {
+      console.error('noise failed', e);
+      showToast('Erreur marquage bruit', 'err');
+    }
+  }
+
+  function removeCandidateLocal(speakerId) {
+    state.rawCandidates = state.rawCandidates.filter(x => x.speaker_id !== speakerId);
+    applySortAndFilter();
+    if (state.personData) {
+      state.personData.n_candidates = Math.max(0, state.personData.n_candidates - 1);
+    }
+    syncPersonRow(state.selectedId);
+    state.currentIdx = Math.min(state.currentIdx, Math.max(0, state.candidates.length - 1));
+  }
+
+  function syncPersonRow(personId) {
+    const p = state.persons.find(x => x.id === personId);
+    if (!p || !state.personData) return;
+    p.n_validated  = state.personData.n_validated;
+    p.n_candidates = state.personData.n_candidates;
+    const row = document.querySelector(`.vp-person-row[data-person-id="${personId}"] .vp-person-row-meta`);
+    if (row) {
+      row.innerHTML = `
+        <span class="v2-mono v2-tnum">${p.n_validated}</span> validés ·
+        <span class="v2-mono v2-tnum">${p.n_candidates}</span> cand.`;
+    }
+  }
+
+  // ----- Reassign popover -----
+  function toggleReassign(c) {
+    const panel = el('vp-reassign-panel');
+    if (!panel) return;
+    if (state.reassignOpen === c.speaker_id) {
+      panel.hidden = true;
+      state.reassignOpen = null;
+      return;
+    }
+    panel.hidden = false;
+    state.reassignOpen = c.speaker_id;
+    const input = el('vp-reassign-input');
+    if (input) {
+      input.value = '';
+      input.focus();
+      input.oninput = () => filterReassign(input.value, c);
+    }
+    el('vp-reassign-results').innerHTML = '<div class="vp-reassign-empty">Tapez au moins 2 caractères…</div>';
+
+    // Close when clicking outside
+    setTimeout(() => {
+      const outside = (ev) => {
+        if (!panel.contains(ev.target) && !ev.target.closest('#vp-btn-reassign')) {
+          panel.hidden = true;
+          state.reassignOpen = null;
+          document.removeEventListener('click', outside, true);
+        }
+      };
+      document.addEventListener('click', outside, true);
+    }, 0);
+  }
+
+  function filterReassign(rawQuery, c) {
+    const results = el('vp-reassign-results');
+    if (!results) return;
+    const q = (rawQuery || '').trim().toLowerCase();
+    if (q.length < 2) {
+      results.innerHTML = '<div class="vp-reassign-empty">Tapez au moins 2 caractères…</div>';
+      return;
+    }
+    const matches = state.persons.filter(p => {
+      const name = (p.name || '').toLowerCase();
+      const dossard = p.dossard != null ? String(p.dossard) : '';
+      return name.includes(q) || dossard.includes(q);
+    }).slice(0, 10);
+
+    if (matches.length === 0) {
+      results.innerHTML = '<div class="vp-reassign-empty">Aucun résultat</div>';
+      return;
+    }
+
+    results.innerHTML = matches.map(p => {
+      const isCurrent = p.id === state.selectedId;
+      const dossardHtml = p.dossard != null
+        ? `<span class="vp-reassign-row-dossard">#${p.dossard}</span>`
+        : '';
+      return `
+        <div class="vp-reassign-row ${isCurrent ? 'is-current' : ''}" data-pid="${p.id}">
+          <span class="vp-reassign-row-name">${escapeHtml(p.name || '—')}${dossardHtml}${isCurrent ? ' <span style="color:var(--accent); font-size:11px;">(actuel)</span>' : ''}</span>
+          ${isCurrent ? '' : '<button class="v2-btn v2-btn-sm ok-soft" data-action="assign">Assigner</button>'}
+        </div>
+      `;
+    }).join('');
+
+    results.querySelectorAll('.vp-reassign-row').forEach(row => {
+      const pid = parseInt(row.getAttribute('data-pid'), 10);
+      const btn = row.querySelector('[data-action="assign"]');
+      if (btn) btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        handleReassign(c, pid);
+      });
+    });
+  }
+
+  async function handleReassign(c, newPersonId) {
+    try {
+      await apiPost('/api/voice-id/reject', {
+        speaker_id: c.speaker_id,
+        person_id: state.selectedId,
+      });
+      const data = await apiPost('/api/voice-id/assign-speaker', {
+        speaker_id: c.speaker_id,
+        person_id: newPersonId,
+      });
+      state.decisions[c.speaker_id] = 'reassign';
+      const foundPerson = state.persons.find(p => p.id === newPersonId);
+      const newPersonName = (data && data.person_name) || (foundPerson && foundPerson.name) || 'personne';
+
+      const panel = el('vp-reassign-panel');
+      if (panel) panel.hidden = true;
+      state.reassignOpen = null;
+
+      slideOutThen(() => {
+        removeCandidateLocal(c.speaker_id);
+        renderRightPanel();
+        loadStatsBar();
+      });
+      showToast(`Réassigné à ${newPersonName}`, 'ok');
+    } catch (e) {
+      console.error('reassign failed', e);
+      showToast(e.message || 'Erreur réassignation', 'err');
+    }
+  }
+
+  // ===================================================================
+  // FILE MODE — Feature 1
+  // ===================================================================
+  async function loadFileSpeakers(query) {
+    const listEl = el('vp-persons-list');
+    const countEl = el('vp-list-count');
+    const hiddenEl = el('vp-list-hidden');
+    if (hiddenEl) hiddenEl.hidden = true;
+    window.v2.loading(listEl, 'Chargement…');
+    countEl.textContent = '…';
+    try {
+      const url = `/api/voice-id/unknown-speakers?filename=${encodeURIComponent(query)}&min_speech_s=0&min_score=0&limit=200`;
+      const data = await apiGet(url);
+      state.fileSpeakers = data.speakers || data.items || data.results || [];
+      renderFileSpeakersList();
+    } catch (e) {
+      console.error('loadFileSpeakers failed', e);
+      window.v2.error(listEl, 'Impossible de charger les speakers.');
+      countEl.textContent = '0';
+    }
+  }
+
+  function renderFileSpeakersList() {
+    const listEl = el('vp-persons-list');
+    const countEl = el('vp-list-count');
+    const hiddenEl = el('vp-list-hidden');
+    if (hiddenEl) hiddenEl.hidden = true;
+
+    const speakers = state.fileSpeakers;
+    countEl.textContent = `${speakers.length} speaker${speakers.length > 1 ? 's' : ''}`;
+
+    if (speakers.length === 0) {
+      listEl.innerHTML = '<div class="vp-empty">Aucun speaker orphelin pour cette recherche</div>';
+      return;
+    }
+
+    listEl.innerHTML = speakers.map(s => {
+      const fname = shortFilename(s.filename || '');
+      const label = s.speaker_label || '—';
+      const dur = s.total_speech_s != null ? Number(s.total_speech_s).toFixed(1) + 's' : '?';
+      const purity = s.purity_pct != null ? Math.round(Number(s.purity_pct)) + '%' : null;
+      const nCands = s.n_candidates != null ? s.n_candidates : (Array.isArray(s.candidates) ? s.candidates.length : null);
+      const bestName = (s.best_candidate && s.best_candidate.name) || s.best_match_name || null;
+      const purityHtml = purity != null ? `<span class="vp-file-row-badge">${escapeHtml(purity)}</span>` : '';
+      const candsHtml = nCands != null ? `<span class="v2-mono v2-tnum">${nCands}</span> cand.` : '';
+      const bestHtml = bestName ? `· <span>${escapeHtml(bestName)}</span>` : '';
+      const isActive = s.speaker_id === state.selectedSpeakerId;
+      return `
+        <button class="vp-person-row ${isActive ? 'is-active' : ''}" data-speaker-id="${s.speaker_id}" role="listitem">
+          <span class="vp-person-row-main">
+            <span class="vp-person-row-name" title="${escapeAttr(s.filename || '')}">${escapeHtml(fname)}</span>
+            <span class="vp-file-row-label">${escapeHtml(label)} · <span class="v2-mono v2-tnum">${escapeHtml(dur)}</span></span>
+            <span class="vp-file-row-meta">
+              ${purityHtml}
+              ${candsHtml}
+              ${bestHtml}
+            </span>
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.vp-person-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const sid = parseInt(row.getAttribute('data-speaker-id'), 10);
+        selectFileSpeaker(sid);
+      });
+    });
+  }
+
+  function shortFilename(path) {
+    if (!path) return '';
+    const parts = path.split('/');
+    return parts[parts.length - 1] || path;
+  }
+
+  async function selectFileSpeaker(speakerId) {
+    state.selectedSpeakerId = speakerId;
+    document.querySelectorAll('.vp-person-row').forEach(r => r.classList.remove('is-active'));
+    const row = document.querySelector(`.vp-person-row[data-speaker-id="${speakerId}"]`);
+    if (row) row.classList.add('is-active');
+    window.v2.loading(el('vp-right'), 'Chargement des candidats…');
+    try {
+      const data = await apiGet(`/api/voice-id/speaker/${speakerId}/candidates`);
+      state.speakerData = data;
+      renderFileRightPanel();
+    } catch (e) {
+      console.error('loadSpeakerCandidates failed', e);
+      window.v2.error(el('vp-right'), 'Impossible de charger les candidats de ce speaker.');
+    }
+  }
+
+  function renderFileRightPanel() {
+    const right = el('vp-right');
+    const s = state.speakerData;
+    if (!s) {
+      right.innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;">Sélectionnez un speaker dans la liste à gauche</div>';
+      return;
+    }
+
+    const wc = formatWallClockTime(s.wall_clock_start);
+    const dur = s.total_speech_s != null ? Number(s.total_speech_s).toFixed(1) : '?';
+    const purity = s.purity_pct != null ? Math.round(Number(s.purity_pct)) + '%' : '—';
+
+    right.innerHTML = `
+      <div class="v2-card vp-focus" style="padding:0;">
+        <div class="vp-filehead">
+          <div class="vp-file-icon" aria-hidden="true">
+            <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h8l4 4V17H4V3.5z"/><path d="M12 3.5v4h4"/></svg>
+          </div>
+          <div class="vp-file-main">
+            <div class="vp-file-name v2-mono" title="${escapeAttr(s.filename || '')}">${escapeHtml(s.filename || 'N/A')}</div>
+            <div class="vp-file-meta">
+              <span class="v2-mono">${escapeHtml(s.operator || '—')}</span>
+              <span class="vp-sep">·</span>
+              <span class="v2-mono">${escapeHtml(s.shoot_date || '—')}</span>
+              <span class="vp-sep">·</span>
+              <span class="v2-mono v2-tnum">${escapeHtml(wc)}</span>
+              <span class="vp-sep">·</span>
+              <span class="v2-mono">${escapeHtml(s.speaker_label || '—')}</span>
+              <span class="vp-sep">·</span>
+              <span class="v2-mono v2-tnum">${dur}s</span>
+              <span class="vp-sep">·</span>
+              <span>pureté <span class="v2-mono v2-tnum">${escapeHtml(purity)}</span></span>
+            </div>
+          </div>
+          <div class="vp-file-media-btns">
+            <button class="v2-btn v2-btn-md secondary" id="vp-file-btn-audio" aria-label="Lire audio">Audio</button>
+            <button class="v2-btn v2-btn-md secondary" id="vp-file-btn-video" aria-label="Lire vidéo">Vidéo</button>
+          </div>
+        </div>
+
+        <div class="vp-player-zone" id="vp-player-zone"></div>
+
+        <div class="vp-context" id="vp-file-candidates"></div>
+
+        <div class="vp-context" id="vp-file-nearest"></div>
+
+        <div class="vp-actions">
+          <div class="vp-actions-spacer"></div>
+          <button class="v2-btn v2-btn-md secondary" id="vp-file-btn-reassign" aria-label="Assigner à une autre personne">
+            Autre personne
+          </button>
+          <div class="vp-reassign" id="vp-reassign-panel" hidden>
+            <div class="vp-reassign-title">Assigner à :</div>
+            <input type="text" id="vp-reassign-input" class="vp-reassign-input" placeholder="Nom ou dossard (2 caractères min)…" autocomplete="off">
+            <div class="vp-reassign-results" id="vp-reassign-results"></div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    el('vp-file-btn-audio').addEventListener('click', () => {
+      playAudio(s.speaker_id, 'vp-player-zone');
+    });
+    el('vp-file-btn-video').addEventListener('click', () => {
+      playVideo(s.file_id, s.speaker_label, 'vp-player-zone');
+    });
+    el('vp-file-btn-reassign').addEventListener('click', () => toggleReassignFile(s));
+
+    renderFileCandidates(s);
+    renderFileNearest(s);
+  }
+
+  function renderFileCandidates(s) {
+    const wrap = el('vp-file-candidates');
+    if (!wrap) return;
+    const cands = Array.isArray(s.candidates) ? s.candidates : [];
+    if (cands.length === 0) {
+      wrap.innerHTML = '';
+      return;
+    }
+    const html = cands.map((c, idx) => {
+      const pct = Math.round((Number(c.s_composite) || 0) * 100);
+      const vocal = Math.round((Number(c.s_vocal) || 0) * 100);
+      const dossard = c.dossard != null ? `<span class="vp-alt-pill-dossard">#${escapeHtml(String(c.dossard))}</span>` : '';
+      return `
+        <div class="vp-nearest-row" data-cand-idx="${idx}" data-person-id="${c.person_id}">
+          <span class="vp-nearest-name">${escapeHtml(c.person_name || c.name || '—')} ${dossard}</span>
+          <span class="vp-nearest-meta">
+            <span>composite <span class="v2-mono v2-tnum">${pct}%</span></span>
+            <span>vocal <span class="v2-mono v2-tnum">${vocal}%</span></span>
+          </span>
+        </div>
+      `;
+    }).join('');
+    wrap.innerHTML = `
+      <div>
+        <div class="vp-context-block-label">Candidats formels</div>
+        <div class="vp-nearest-list">${html}</div>
+      </div>
+    `;
+    wrap.querySelectorAll('.vp-nearest-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const idx = parseInt(row.getAttribute('data-cand-idx'), 10);
+        const cand = cands[idx];
+        const pid = cand.person_id;
+        const name = cand.person_name || cand.name || 'personne';
+        handleQuickReassign({ speaker_id: s.speaker_id }, pid, name);
+      });
+    });
+  }
+
+  function renderFileNearest(s) {
+    const wrap = el('vp-file-nearest');
+    if (!wrap) return;
+    const nearest = Array.isArray(s.nearest_persons) ? s.nearest_persons.slice(0, 10) : [];
+    const hasCands = Array.isArray(s.candidates) && s.candidates.length > 0;
+
+    if (nearest.length === 0 && !hasCands) {
+      wrap.innerHTML = `
+        <div>
+          <div class="vp-context-block-label">Aucune suggestion automatique — utilisez la recherche manuelle (Autre personne)</div>
+        </div>
+      `;
+      return;
+    }
+    if (nearest.length === 0) { wrap.innerHTML = ''; return; }
+
+    const html = nearest.map((n, idx) => {
+      const dist = Number(n.dist);
+      const pct = Number.isFinite(dist) ? Math.round(dist * 100) + '%' : '—';
+      const dossard = n.dossard != null ? `<span class="vp-alt-pill-dossard">#${escapeHtml(String(n.dossard))}</span>` : '';
+      const warn = n.centroid_target_reached === false
+        ? `<span class="vp-alt-pill-warn" title="Centroïde peu fiable">⚠</span>`
+        : '';
+      return `
+        <div class="vp-nearest-row" data-near-idx="${idx}" data-person-id="${n.person_id}">
+          <span class="vp-nearest-name">${escapeHtml(n.name || '—')} ${dossard}</span>
+          <span class="vp-nearest-meta">
+            <span>dist <span class="v2-mono v2-tnum">${pct}</span></span>
+            ${warn}
+          </span>
+        </div>
+      `;
+    }).join('');
+
+    wrap.innerHTML = `
+      <div>
+        <div class="vp-context-block-label">Personnes les plus proches (suggestions)</div>
+        <div class="vp-nearest-list">${html}</div>
+      </div>
+    `;
+
+    wrap.querySelectorAll('.vp-nearest-row').forEach(row => {
+      row.addEventListener('click', () => {
+        const idx = parseInt(row.getAttribute('data-near-idx'), 10);
+        const n = nearest[idx];
+        handleQuickReassign({ speaker_id: s.speaker_id }, n.person_id, n.name || 'personne');
+      });
+    });
+  }
+
+  function toggleReassignFile(s) {
+    const panel = el('vp-reassign-panel');
+    if (!panel) return;
+    if (!panel.hidden) {
+      panel.hidden = true;
+      return;
+    }
+    panel.hidden = false;
+    const input = el('vp-reassign-input');
+    if (input) {
+      input.value = '';
+      input.focus();
+      input.oninput = () => filterReassignFile(input.value, s);
+    }
+    el('vp-reassign-results').innerHTML = '<div class="vp-reassign-empty">Tapez au moins 2 caractères…</div>';
+
+    setTimeout(() => {
+      const outside = (ev) => {
+        if (!panel.contains(ev.target) && !ev.target.closest('#vp-file-btn-reassign')) {
+          panel.hidden = true;
+          document.removeEventListener('click', outside, true);
+        }
+      };
+      document.addEventListener('click', outside, true);
+    }, 0);
+  }
+
+  function filterReassignFile(rawQuery, s) {
+    const results = el('vp-reassign-results');
+    if (!results) return;
+    const q = (rawQuery || '').trim().toLowerCase();
+    if (q.length < 2) {
+      results.innerHTML = '<div class="vp-reassign-empty">Tapez au moins 2 caractères…</div>';
+      return;
+    }
+    const matches = state.persons.filter(p => {
+      const name = (p.name || '').toLowerCase();
+      const dossard = p.dossard != null ? String(p.dossard) : '';
+      return name.includes(q) || dossard.includes(q);
+    }).slice(0, 10);
+
+    if (matches.length === 0) {
+      results.innerHTML = '<div class="vp-reassign-empty">Aucun résultat</div>';
+      return;
+    }
+
+    results.innerHTML = matches.map(p => {
+      const dossardHtml = p.dossard != null
+        ? `<span class="vp-reassign-row-dossard">#${p.dossard}</span>`
+        : '';
+      return `
+        <div class="vp-reassign-row" data-pid="${p.id}">
+          <span class="vp-reassign-row-name">${escapeHtml(p.name || '—')}${dossardHtml}</span>
+          <button class="v2-btn v2-btn-sm ok-soft" data-action="assign">Assigner</button>
+        </div>
+      `;
+    }).join('');
+
+    results.querySelectorAll('.vp-reassign-row').forEach(row => {
+      const pid = parseInt(row.getAttribute('data-pid'), 10);
+      const btn = row.querySelector('[data-action="assign"]');
+      const p = state.persons.find(x => x.id === pid);
+      const name = (p && p.name) || 'personne';
+      if (btn) btn.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        handleQuickReassign({ speaker_id: s.speaker_id }, pid, name);
+      });
+    });
+  }
+
+  function enterFileMode() {
+    state.mode = 'file';
+    state.selectedId = null;
+    state.personData = null;
+    state.selectedSpeakerId = null;
+    state.speakerData = null;
+    el('vp-right').innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;"><div style="font-size:15px; color:var(--text-2);">Sélectionnez un speaker dans la liste à gauche</div></div>';
+  }
+
+  function exitFileMode() {
+    state.mode = 'person';
+    state.fileSpeakers = [];
+    state.selectedSpeakerId = null;
+    state.speakerData = null;
+    renderPersonsList();
+    if (state.selectedId) {
+      // re-render right panel if a person was selected before
+    } else {
+      el('vp-right').innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;"><div style="font-size:15px; color: var(--text-2);">Sélectionnez une personne pour commencer</div></div>';
+    }
+  }
+
+  // ===================================================================
+  // Toast — délègue à window.v2.toast (primitives.css / shell.js), plutôt
+  // que de dupliquer une implémentation locale (unification du feedback,
+  // Jalon 2 portage).
+  // ===================================================================
+  function showToast(msg, tone) {
+    window.v2.toast(msg, tone === 'ok' ? 'ok' : 'danger');
+  }
+
+  // ===================================================================
+  // Helpers
+  // ===================================================================
+  function escapeHtml(s) {
+    if (s == null) return '';
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function escapeAttr(s) { return escapeHtml(s); }
+  function initialsOf(name) {
+    if (!name) return '?';
+    return name.trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+  }
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  document.addEventListener('DOMContentLoaded', () => {
+    const thr = el('vp-threshold');
+    thr.addEventListener('input', () => {
+      state.threshold = parseInt(thr.value, 10) || 0;
+      el('vp-threshold-val').textContent = state.threshold + '%';
+      renderPersonsList();
+    });
+    thr.addEventListener('change', () => {
+      if (state.selectedId) {
+        applySortAndFilter();
+        state.currentIdx = 0;
+        renderRightPanel();
+      }
+    });
+
+    // Slider pureté — symétrique au seuil, filtre les candidats par purity_pct
+    const pur = el('vp-purity');
+    if (pur) {
+      pur.addEventListener('input', () => {
+        state.purity = parseInt(pur.value, 10) || 0;
+        el('vp-purity-val').textContent = state.purity + '%';
+        renderPersonsList();
+      });
+      pur.addEventListener('change', () => {
+        if (state.selectedId) {
+          applySortAndFilter();
+          state.currentIdx = 0;
+          renderRightPanel();
+        }
+      });
+    }
+
+    document.querySelectorAll('.vp-sort-btn').forEach(btn => {
+      btn.addEventListener('click', () => {
+        const sort = btn.getAttribute('data-sort');
+        if (sort === state.sortBy) return;
+        state.sortBy = sort;
+        document.querySelectorAll('.vp-sort-btn').forEach(b => {
+          const active = b.getAttribute('data-sort') === sort;
+          b.classList.toggle('is-active', active);
+          b.setAttribute('aria-selected', active ? 'true' : 'false');
+        });
+        renderPersonsList();
+        if (state.selectedId) {
+          applySortAndFilter();
+          state.currentIdx = 0;
+          renderRightPanel();
+        }
+      });
+    });
+
+    el('vp-search').addEventListener('input', () => {
+      if (state.mode === 'file') return; // ignoré en mode fichier
+      renderPersonsList();
+    });
+
+    // Feature 1 — recherche par fichier
+    const fileInput = el('vp-file-search');
+    if (fileInput) {
+      fileInput.addEventListener('input', () => {
+        const q = fileInput.value.trim();
+        state.fileSearchQuery = q;
+        if (fileSearchDebounce) clearTimeout(fileSearchDebounce);
+        if (q.length === 0) {
+          exitFileMode();
+          return;
+        }
+        if (state.mode !== 'file') enterFileMode();
+        fileSearchDebounce = setTimeout(() => {
+          loadFileSpeakers(q);
+        }, 300);
+      });
+    }
+
+    loadStatsBar();
+    loadPersons();
+  });
+
+})();
+</script>
+{% endblock %}

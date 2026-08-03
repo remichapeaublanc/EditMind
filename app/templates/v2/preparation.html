@@ -1,0 +1,168 @@
+{#
+  v2/preparation.html — Préparation des fichiers
+
+  Conversion depuis EditMind_v0 (templates/preparation.html), portage vers
+  les primitives v2. Logique métier inchangée : un seul endpoint, GET
+  /api/stats (la source n'a pas d'endpoint dédié à cette page).
+
+  Écart réparé : le 3e CTA vers "/extract" (onglet Extraction FLAC) avait été
+  omis car le slug "extract" manquait dans routers/pages.py. La page a depuis
+  été portée (v2/extract.html) et le slug ajouté au registre — le lien est
+  restauré ci-dessous.
+#}
+{% extends "v2/base.html" %}
+{% block title %}Préparation{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/preparation.css">
+{% endblock %}
+
+{% block content %}
+<div class="pp-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">Module Préparation</div>
+      <h1 class="v2-page-heading">Préparation des fichiers</h1>
+      <p class="v2-page-subtitle">Pipeline de traitement : scan ffprobe → analyse audio → extraction FLAC.</p>
+    </div>
+  </div>
+
+  {# --- Pipeline overview --- #}
+  <div class="v2-card">
+    <div class="pp-pipeline" id="pp-pipeline">
+      <div class="pp-step" id="pp-step-scan">
+        <span class="pp-step-label">Scanner</span>
+        <span class="pp-step-val" id="pp-scan-val">…</span>
+      </div>
+      <div class="pp-arrow" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M12 6l4 4-4 4"/></svg>
+      </div>
+      <div class="pp-step" id="pp-step-analyze">
+        <span class="pp-step-label">Analyser</span>
+        <span class="pp-step-val" id="pp-analyze-val">…</span>
+      </div>
+      <div class="pp-arrow" aria-hidden="true">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M12 6l4 4-4 4"/></svg>
+      </div>
+      <div class="pp-step" id="pp-step-extract">
+        <span class="pp-step-label">Extraire</span>
+        <span class="pp-step-val" id="pp-extract-val">…</span>
+      </div>
+    </div>
+  </div>
+
+  {# --- Onglets --- #}
+  <div class="pp-tab-bar" role="tablist" aria-label="Étapes de préparation">
+    <button type="button" class="pp-tab-btn is-active" data-tab="scanner" role="tab" aria-selected="true">Scanner les fichiers</button>
+    <button type="button" class="pp-tab-btn" data-tab="analyser" role="tab" aria-selected="false">Analyse audio</button>
+    <button type="button" class="pp-tab-btn" data-tab="extraire" role="tab" aria-selected="false">Extraction FLAC</button>
+  </div>
+
+  {# --- Onglet 1 : Scanner --- #}
+  <div class="v2-card" id="pp-tab-scanner" data-tab-panel="scanner">
+    <div class="pp-stat-label">Fichiers scannés</div>
+    <div class="pp-stat-value" id="pp-scan-count">—</div>
+    <div class="pp-stat-bar"><div class="pp-stat-fill" id="pp-scan-bar"></div></div>
+    <div class="pp-stat-detail" id="pp-scan-operators"></div>
+    <a href="/v2/indexer" class="v2-btn primary" style="margin-top: var(--sp-4);">Gérer le scan des fichiers →</a>
+  </div>
+
+  {# --- Onglet 2 : Analyser --- #}
+  <div class="v2-card" id="pp-tab-analyser" data-tab-panel="analyser" hidden>
+    <div class="pp-stat-label">Fichiers analysés</div>
+    <div class="pp-stat-value" id="pp-analyze-count">—</div>
+    <div class="pp-stat-bar"><div class="pp-stat-fill" id="pp-analyze-bar"></div></div>
+    <a href="/v2/analyze" class="v2-btn primary" style="margin-top: var(--sp-4);">Gérer l'analyse audio →</a>
+  </div>
+
+  {# --- Onglet 3 : Extraire --- #}
+  <div class="v2-card" id="pp-tab-extraire" data-tab-panel="extraire" hidden>
+    <div class="pp-stat-label">Fichiers extraits (FLAC)</div>
+    <div class="pp-stat-value" id="pp-extract-count">—</div>
+    <div class="pp-stat-bar"><div class="pp-stat-fill" id="pp-extract-bar"></div></div>
+    <div class="pp-stat-detail" id="pp-extract-detail"></div>
+    <a href="/v2/extract" class="v2-btn primary" style="margin-top: var(--sp-4);">Gérer l'extraction FLAC →</a>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  function switchTab(name) {
+    document.querySelectorAll('[data-tab-panel]').forEach(p => { p.hidden = p.getAttribute('data-tab-panel') !== name; });
+    document.querySelectorAll('.pp-tab-btn').forEach(b => {
+      const active = b.getAttribute('data-tab') === name;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', active ? 'true' : 'false');
+    });
+    history.replaceState(null, '', '/v2/preparation?tab=' + name);
+  }
+  document.querySelectorAll('.pp-tab-btn').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  });
+
+  const urlTab = new URLSearchParams(window.location.search).get('tab');
+  if (urlTab && document.querySelector(`.pp-tab-btn[data-tab="${urlTab}"]`)) {
+    switchTab(urlTab);
+  }
+
+  function barColor(pct) { return pct >= 99 ? 'var(--ok)' : 'var(--warn)'; }
+
+  async function loadPipelineStats() {
+    try {
+      const resp = await fetch('/api/stats');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const d = await resp.json();
+      const total = d.total || 0;
+      const indexed = d.indexed || 0;
+      const analyzed = d.analyzed || 0;
+      const extracted = d.extracted || 0;
+
+      const pctScan = total > 0 ? Math.round(indexed / total * 100) : 0;
+      const pctAnalyze = total > 0 ? Math.round(analyzed / total * 100) : 0;
+      const pctExtract = total > 0 ? Math.round(extracted / total * 100) : 0;
+
+      el('pp-scan-val').textContent = total.toLocaleString('fr-FR') + ' fichiers';
+      el('pp-analyze-val').textContent = pctAnalyze + '%';
+      el('pp-extract-val').textContent = pctExtract + '%';
+      [['pp-step-scan', indexed], ['pp-step-analyze', analyzed], ['pp-step-extract', extracted]].forEach(([id, done]) => {
+        el(id).classList.add(total > 0 && done >= total * 0.95 ? 'pp-done' : 'pp-progress');
+      });
+
+      el('pp-scan-count').textContent = `${indexed.toLocaleString('fr-FR')} / ${total.toLocaleString('fr-FR')} (${pctScan}%)`;
+      el('pp-scan-bar').style.width = pctScan + '%';
+      el('pp-scan-bar').style.background = barColor(pctScan);
+      const ops = d.operators || [];
+      if (ops.length > 0) {
+        el('pp-scan-operators').textContent = ops.map(o => `${o.operator}: ${o.count}`).join(' · ');
+      }
+
+      el('pp-analyze-count').textContent = `${analyzed.toLocaleString('fr-FR')} / ${total.toLocaleString('fr-FR')} (${pctAnalyze}%)`;
+      el('pp-analyze-bar').style.width = pctAnalyze + '%';
+      el('pp-analyze-bar').style.background = barColor(pctAnalyze);
+
+      el('pp-extract-count').textContent = `${extracted.toLocaleString('fr-FR')} / ${total.toLocaleString('fr-FR')} (${pctExtract}%)`;
+      el('pp-extract-bar').style.width = pctExtract + '%';
+      el('pp-extract-bar').style.background = barColor(pctExtract);
+      const remaining = total - extracted;
+      el('pp-extract-detail').textContent = remaining > 0
+        ? `${remaining.toLocaleString('fr-FR')} fichiers restants à extraire`
+        : 'Tous les fichiers sont extraits';
+    } catch (e) {
+      console.error('loadPipelineStats failed', e);
+      window.v2.toast('Impossible de charger les statistiques du pipeline', 'danger');
+    }
+  }
+
+  loadPipelineStats();
+})();
+</script>
+{% endblock %}

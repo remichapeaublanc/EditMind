@@ -1,0 +1,166 @@
+/* EditMind v2 — page Personnes (persons.html)
+   Conversion depuis EditMind_v0_2026-08-01/app/templates/persons.html.
+   Grille de cartes personnes, modélisée sur corpus.css pour la logique de
+   grille/pagination/modale. Préfixe classes : .pn-
+*/
+
+.pn-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+/* ===== Filters ===== */
+.pn-filters-body {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: var(--sp-4);
+}
+.pn-filters-body .v2-field:first-child { grid-column: 1 / -1; max-width: 420px; }
+
+/* ===== Grid ===== */
+.pn-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(300px, 1fr));
+  gap: var(--sp-4);
+}
+.pn-card {
+  display: flex;
+  gap: var(--sp-3);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  transition: border-color .15s;
+}
+.pn-card:hover { border-color: var(--border-strong); }
+
+.pn-card-avatar { flex-shrink: 0; }
+
+.pn-card-body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pn-card-name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--fs-md);
+  font-weight: 600;
+  color: var(--text);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pn-flag { font-size: 1.05em; }
+.pn-card-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 10px;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.pn-card-extras {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.pn-card-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  margin-top: 4px;
+}
+
+/* ===== Pagination ===== */
+.pn-pagination { display: flex; justify-content: center; }
+
+/* ===== Create person (details/summary) ===== */
+.pn-create {
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  padding: var(--sp-4);
+}
+.pn-create > summary {
+  cursor: pointer;
+  font-size: var(--fs-base);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.pn-create-form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-3);
+  margin-top: var(--sp-4);
+}
+.pn-create-form .v2-field { min-width: 180px; }
+.pn-create-msg { font-size: var(--fs-sm); color: var(--text-3); }
+
+/* ===== Selfie modal =====
+   .v2-modal-backdrop (primitives.css) n'a pas de pointer-events:none par
+   défaut : c'est sans conséquence pour window.v2.confirm() (créé/détruit en
+   JS) mais cette modale-ci reste dans le DOM en permanence — il faut donc
+   neutraliser les clics quand elle est masquée. */
+.pn-selfie-modal { pointer-events: none; }
+.pn-selfie-modal.is-visible { pointer-events: auto; }
+.pn-selfie-modal .v2-modal { max-width: 560px; text-align: left; }
+.pn-selfie-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-4);
+  max-height: 320px;
+  overflow-y: auto;
+}
+.pn-selfie-item {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+}
+.pn-selfie-item-name { font-weight: 500; color: var(--text); }
+.pn-selfie-item-meta { font-size: var(--fs-xs); color: var(--text-3); }
+.pn-selfie-item-actions { display: flex; gap: 6px; flex-shrink: 0; }
+
+.pn-selfie-player { margin-bottom: var(--sp-4); }
+.pn-selfie-player video {
+  width: 100%;
+  border-radius: var(--r-md);
+  background: #000;
+  display: block;
+}
+
+.pn-selfie-upload { display: flex; flex-direction: column; gap: var(--sp-2); }
+
+/* ===== Pipeline selfies (widget de suivi) ===== */
+.pn-selfie-pipeline-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+  margin-bottom: var(--sp-3);
+}
+.pn-selfie-pipeline-head h3 { margin: 0; font-size: var(--fs-base); color: var(--text-2); }
+.pn-selfie-pipeline-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.pn-selfie-pipeline-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
+
+@media (max-width: 900px) {
+  .pn-grid { grid-template-columns: 1fr; }
+  .pn-card { flex-direction: column; align-items: flex-start; }
+  .pn-card-actions { width: 100%; }
+  .pn-card-actions .v2-btn { flex: 1; }
+}

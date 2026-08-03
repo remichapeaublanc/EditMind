@@ -1,0 +1,975 @@
+{#
+  v2/gps_map.html — Carte GPS interactive (Leaflet)
+
+  Conversion depuis EditMind_v0_2026-08-01/app/templates/gps_map.html,
+  portage vers les primitives v2. Logique métier inchangée : chargement des
+  traces (GET /api/gps/tracks/geojson), overlays Trophy (GET
+  /api/trophy/points), autocomplete + épinglage manuel de traces (chips),
+  légende avec toggle par catégorie/trace/type Trophy, mode comparaison
+  (paramètres URL trackers=/stage=), overlay d'info au clic sur une trace,
+  recentrage et plein écran.
+
+  ⚠️ Bug connu conservé tel quel (NON corrigé, signalé par consigne) : le
+  bivouac J0 n'apparaît pas sur la carte (latitude négative mal gérée côté
+  rendu). La correction sera un choix explicite ultérieur, pas de ce portage.
+
+  Leaflet 1.9.4 auto-hébergé sous /static/vendor/leaflet/ (le NAS est parfois
+  hors ligne, le CDN unpkg de la source est un point de fragilité audité).
+
+  Écarts vs la source :
+  - Le script N'EST PAS encapsulé dans une IIFE (contrairement à
+    gps_proximity.html / gps_trackers.html) : la source génère de nombreux
+    attributs onclick="..." inline dans du HTML injecté dynamiquement (chips,
+    légende, overlay info, boutons flottants), ce qui exige que les fonctions
+    restent en portée globale (window). Les ré-écrire en addEventListener
+    délégué aurait été un refactor non chirurgical, hors périmètre d'un
+    portage à logique inchangée — la structure top-level de la source est
+    donc conservée à l'identique, seuls les identifiants DOM sont renommés
+    (préfixe gpm-) et deux points sont corrigés (voir ci-dessous).
+  - Clés localStorage renommées vers la convention v2 "em2:" (lrt_map_stage
+    -> em2:gps:map:stage, etc.), comme déjà fait dans gps_proximity.html.
+    Purement interne, aucun effet observable.
+  - Lien "Co-présences" de l'overlay info : /gps/proximity?tracker=... (route
+    v1) -> /v2/gps-proximity?tracker=... (route v2).
+  - loadTrackerList() : ajout d'un window.v2.toast() en cas d'échec (la
+    source ne faisait qu'un console.warn silencieux) — même choix que
+    gps_proximity.html pour le même appel GET /api/gps/trackers.
+  - Groupe "filtres avancés" repliable sur mobile (accordéon JS,
+    #toggle-advanced-btn) abandonné : il ne contenait qu'un seul bouton
+    (Traces simplifiées) une fois les <select> remontés dans les primitives
+    v2 ; celles-ci s'empilent déjà proprement sous 900px (cf. gps_proximity),
+    l'accordéon n'apportait plus rien pour un seul bouton.
+  - Table de correspondance CAT_COLORS / CHIP_PALETTE / TROPHY_CFG /
+    DIFF_COLORS conservée en JS avec ses hex d'origine : ce sont des couleurs
+    de données (catégories, traces épinglées, types Trophy, difficulté), pas
+    des couleurs de chrome UI — non tokenisées, au même titre que les
+    couleurs de confiance de timeline.html.
+#}
+{% extends "v2/base.html" %}
+{% block title %}Carte GPS{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/vendor/leaflet/leaflet.css">
+<link rel="stylesheet" href="/static/css/v2/pages/gps_map.css">
+{% endblock %}
+
+{% block content %}
+<div class="gpm-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-position">Module Position</div>
+      <h1 class="v2-page-heading">Carte GPS</h1>
+      <p class="v2-page-subtitle">Traces GPS des participants et du staff sur la carte du parcours.</p>
+    </div>
+  </div>
+
+  {# --- Barre de filtres --- #}
+  <div class="v2-card">
+    <div class="gpm-filters">
+      <div class="v2-field">
+        <label class="v2-label" for="gpm-stage">Étape</label>
+        <select class="v2-select" id="gpm-stage">
+          <option value="">Toute la course (J0→J7)</option>
+          <option value="Etape-Ultimate">Avant course (Ultimates)</option>
+          <option value="J0">J0 – 31/01 – Fake up</option>
+          <option value="J1">J1 – 01/02 – Warm up</option>
+          <option value="J2">J2 – 02/02 – Cartographie &amp; couture</option>
+          <option value="J3">J3 – 03/02 – 48H #1</option>
+          <option value="J4">J4 – 04/02 – 48H #2</option>
+          <option value="J5">J5 – 05/02 – Conduite rationnel</option>
+          <option value="J6">J6 – 06/02 – Océan &amp; cactus</option>
+          <option value="J7">J7 – 07/02 – Finale</option>
+        </select>
+      </div>
+
+      <div class="v2-field">
+        <label class="v2-label" for="gpm-cat">Catégorie</label>
+        <select class="v2-select" id="gpm-cat">
+          <option value="">Toutes catégories</option>
+          <option value="_none">— Aucune —</option>
+          <optgroup label="── PARTICIPANTS ──">
+            <option value="_participant" selected>Tous les participants</option>
+            <option value="ultimate">Ultimate</option>
+            <option value="-500">&lt; 500</option>
+            <option value="500-1000">500–1000</option>
+            <option value="+1000">&gt; 1000</option>
+          </optgroup>
+          <optgroup label="── STAFF ──">
+            <option value="_staff">Tout le staff</option>
+            <option value="video">Vidéo</option>
+            <option value="orga">Orga</option>
+            <option value="mecanique">Méca</option>
+            <option value="medical">Médical</option>
+            <option value="accompagnant">Accompagnant</option>
+          </optgroup>
+        </select>
+      </div>
+
+      <div class="v2-field gpm-field-search">
+        <label class="v2-label" for="gpm-tracker-search">Ajouter une trace</label>
+        <div class="gpm-ac">
+          <input type="text" class="v2-input" id="gpm-tracker-search"
+                 placeholder="Chercher un participant…" autocomplete="off">
+          <div class="gpm-ac-dropdown" id="gpm-tracker-dropdown"></div>
+        </div>
+      </div>
+
+      <div class="gpm-field-toggle">
+        <button type="button" class="v2-btn secondary v2-btn-md gpm-toggle-simplified" id="gpm-toggle-simplified"
+                onclick="toggleSimplified()"
+                title="Sous-échantillonnage ~200 pts/trace + coupure des segments > 50 km (traversées bateau/avion)">
+          ⚡ Traces simplifiées
+        </button>
+      </div>
+
+      <div class="gpm-field-submit">
+        <button type="button" class="v2-btn primary v2-btn-md" onclick="loadTracks()">Afficher</button>
+      </div>
+    </div>
+
+    <div class="gpm-status" id="gpm-status" style="margin-top: var(--sp-3);">
+      <span id="gpm-count">—</span>
+      <span class="gpm-status-note">1 trace = 1 participant × 1 étape</span>
+    </div>
+  </div>
+
+  {# --- Chips (traces individuelles épinglées) --- #}
+  <div id="gpm-chips" class="gpm-chips" hidden>
+    <span class="gpm-chips-label">Épinglés :</span>
+  </div>
+
+  {# --- Carte --- #}
+  <div class="v2-card pad-none gpm-map-card">
+    <div class="gpm-map-wrap">
+      <div id="gpm-map" class="gpm-map"></div>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/vendor/leaflet/leaflet.js"></script>
+<script>
+// ─── Utilitaires ──────────────────────────────────────────────────────────────
+function esc(s){ const d=document.createElement('div'); d.textContent=s||''; return d.innerHTML; }
+
+// ─── Palette couleurs catégories (couleurs de données, non tokenisées — cf. en-tête) ──
+const CAT_COLORS = {
+    'ultimate':     '#ef4444',
+    '-500':         '#a855f7',
+    '500-1000':     '#22c55e',
+    '+1000':        '#f97316',
+    'video':        '#111111',
+    'orga':         '#111111',
+    'mecanique':    '#111111',
+    'medical':      '#111111',
+    'accompagnant': '#111111',
+};
+const CAT_LABELS = {
+    'ultimate': 'Ultimate', '-500': '< 500', '500-1000': '500–1000',
+    '+1000': '> 1000', 'video': 'Vidéo', 'orga': 'Orga',
+    'mecanique': 'Méca', 'medical': 'Médical', 'accompagnant': 'Accompagnant',
+};
+
+// Palette pour les traces épinglées manuellement (distinct des catégories)
+const CHIP_PALETTE = [
+    '#06b6d4', // cyan
+    '#f59e0b', // amber
+    '#8b5cf6', // violet
+    '#ec4899', // rose
+    '#84cc16', // lime
+    '#14b8a6', // teal
+    '#f97316', // orange
+    '#e879f9', // fuchsia
+];
+
+// Légende : catégories de base
+const LEGEND_DEFS = [
+    { key: 'ultimate',  label: 'Ultimate',  color: '#ef4444' },
+    { key: '-500',      label: '< 500',     color: '#a855f7' },
+    { key: '500-1000',  label: '500–1000',  color: '#22c55e' },
+    { key: '+1000',     label: '> 1000',    color: '#f97316' },
+    { key: '_staff',    label: 'Staff',     color: '#111111',
+      group: ['video','orga','mecanique','medical','accompagnant'] },
+];
+const STAFF_CATS = new Set(['video','orga','mecanique','medical','accompagnant']);
+
+// ─── Persistance filtres (clés préfixées em2:, convention v2) ────────────────
+const LS_STAGE      = 'em2:gps:map:stage';
+const LS_CAT        = 'em2:gps:map:category';
+const LS_SIMPLIFIED = 'em2:gps:map:simplified';
+const LS_CHIPS      = 'em2:gps:map:chips';
+const LS_TROPHY     = 'em2:gps:map:trophy_vis'; // {bivouac,epreuve,waypoint,trace} → bool
+
+function saveFilters() {
+    localStorage.setItem(LS_STAGE, document.getElementById('gpm-stage').value);
+    localStorage.setItem(LS_CAT,   document.getElementById('gpm-cat').value);
+    // simplified est persisté immédiatement dans toggleSimplified()
+}
+function restoreFilters() {
+    const s = localStorage.getItem(LS_STAGE);
+    const c = localStorage.getItem(LS_CAT);
+    if (s !== null) document.getElementById('gpm-stage').value = s;
+    if (c !== null) document.getElementById('gpm-cat').value   = c;
+    _applySimplifiedUI(localStorage.getItem(LS_SIMPLIFIED) === 'true');
+}
+
+// ─── Toggle "Traces simplifiées" ─────────────────────────────────────────────
+function toggleSimplified() {
+    const next = !(localStorage.getItem(LS_SIMPLIFIED) === 'true');
+    localStorage.setItem(LS_SIMPLIFIED, next);
+    _applySimplifiedUI(next);
+}
+function _applySimplifiedUI(active) {
+    const btn = document.getElementById('gpm-toggle-simplified');
+    if (!btn) return;
+    btn.classList.toggle('is-active', active);
+}
+
+// ─── Carte Leaflet ────────────────────────────────────────────────────────────
+const MOROCCO_CENTER = [30.9, -6.9];
+const map = L.map('gpm-map', { preferCanvas: true }).setView(MOROCCO_CENTER, 7);
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '© OpenStreetMap', maxZoom: 18,
+}).addTo(map);
+
+// ─── État couches ─────────────────────────────────────────────────────────────
+let allLayers   = [];
+let selectedLyr = null;
+
+const DEFAULT_WEIGHT  = 2.5;
+const DEFAULT_OPACITY = 0.75;
+const DIM_OPACITY     = 0.50;
+const SEL_WEIGHT      = 9;
+const SEL_OPACITY     = 1;
+
+// catLayers    : catégorie → [layer, ...]   (NON-chip uniquement)
+// chipLayers   : tracker_id → [layer, ...]  (chip uniquement — totalement séparé des catégories)
+// chipLayerSet : Set de tous les layers chip pour vérification rapide
+const catLayers    = {};
+const chipLayers   = {};
+const chipLayerSet = new Set();
+const hiddenKeys   = new Set(); // clés masquées dans la légende
+
+// Seules les couches actuellement sur la carte sont affectées (les masquées sont exclues)
+function dimAll()   { allLayers.forEach(l => { if (map.hasLayer(l)) l.setStyle({ weight: DEFAULT_WEIGHT, opacity: DIM_OPACITY }); }); }
+function resetAll() { allLayers.forEach(l => { if (map.hasLayer(l)) l.setStyle({ weight: DEFAULT_WEIGHT, opacity: DEFAULT_OPACITY }); }); selectedLyr = null; closeInfo(); }
+
+function selectLayer(lyr, props, color) {
+    dimAll();
+    lyr.setStyle({ weight: SEL_WEIGHT, opacity: SEL_OPACITY });
+    lyr.bringToFront();
+    selectedLyr = lyr;
+    showInfo(props, color);
+}
+
+map.on('click', resetAll);
+
+// ─── Chips (traces épinglées manuellement) ───────────────────────────────────
+// Map<trackerId, {id, name, dossard, category, color}>
+const _chips = new Map();
+let _chipColorIdx = 0;
+
+function loadChipsFromStorage() {
+    try {
+        const saved = JSON.parse(localStorage.getItem(LS_CHIPS) || '[]');
+        saved.forEach(c => {
+            _chips.set(c.id, c);
+            // S'assurer que l'index de couleur ne recycle pas les mêmes couleurs
+            const idx = CHIP_PALETTE.indexOf(c.color);
+            if (idx >= 0) _chipColorIdx = Math.max(_chipColorIdx, idx + 1);
+        });
+    } catch(e) {}
+}
+
+function saveChipsToStorage() {
+    localStorage.setItem(LS_CHIPS, JSON.stringify([..._chips.values()]));
+}
+
+function addChip(tracker) {
+    if (_chips.has(tracker.id)) return; // déjà épinglé
+    const color = CHIP_PALETTE[_chipColorIdx % CHIP_PALETTE.length];
+    _chipColorIdx++;
+    _chips.set(tracker.id, { id: tracker.id, name: tracker.display_name || tracker.name, dossard: tracker.dossard, category: tracker.category, color });
+    saveChipsToStorage();
+    renderChips();
+    loadTracks();
+}
+
+function removeChip(id) {
+    _chips.delete(id);
+    saveChipsToStorage();
+    renderChips();
+    loadTracks();
+}
+
+function removeAllChips() {
+    _chips.clear();
+    saveChipsToStorage();
+    renderChips();
+    loadTracks();
+}
+
+function renderChips() {
+    const container = document.getElementById('gpm-chips');
+    if (!_chips.size) { container.hidden = true; return; }
+    container.hidden = false;
+    const chipsHtml = [..._chips.values()].map(c => `
+        <div class="gpm-chip" style="border-color:${c.color}">
+            <span class="gpm-chip-dot" style="background:${c.color}"></span>
+            <span class="gpm-chip-name">${esc(c.name)}${c.dossard != null ? ' #' + c.dossard : ''}</span>
+            <button class="gpm-chip-remove" onclick="removeChip(${c.id})" title="Retirer">×</button>
+        </div>
+    `).join('');
+    container.innerHTML = `
+        <span class="gpm-chips-label">Épinglés :</span>
+        ${chipsHtml}
+        <button class="v2-btn v2-btn-sm ghost" onclick="removeAllChips()">Tout effacer</button>
+    `;
+}
+
+// Ajouter un chip depuis l'overlay info (bouton "Épingler")
+function addChipFromInfo(trackerId, name, dossard, category) {
+    addChip({ id: trackerId, display_name: name, dossard, category });
+    // Met à jour l'overlay pour refléter le changement
+    const infoName = document.getElementById('gpm-info-name');
+    if (infoName) updateInfoActions(trackerId, name, dossard, category);
+}
+
+function updateInfoActions(trackerId, name, dossard, category) {
+    const isChip = _chips.has(trackerId);
+    const pinBtn = isChip
+        ? `<button class="v2-btn v2-btn-sm danger-soft" onclick="removeChip(${trackerId})">✕ Désépingler</button>`
+        : `<button class="v2-btn v2-btn-sm primary" onclick="addChipFromInfo(${trackerId},'${(name||'').replace(/'/g,"\\'")}',${dossard==null?'null':dossard},'${category||''}')">📌 Épingler</button>`;
+    document.getElementById('gpm-info-actions').innerHTML =
+        `<a href="/v2/gps-proximity?tracker=${trackerId}" class="v2-btn v2-btn-sm ghost">Co-présences</a>${pinBtn}`;
+}
+
+// ─── Chargement des traces (multi-source) ────────────────────────────────────
+async function loadTracks() {
+    const stage      = document.getElementById('gpm-stage').value;
+    const category    = document.getElementById('gpm-cat').value;
+    const simplified = localStorage.getItem(LS_SIMPLIFIED) === 'true';
+
+    saveFilters();
+    spinnerEl.style.display = 'block';
+    document.getElementById('gpm-count').textContent = 'Chargement…';
+    closeInfo();
+
+    // Reset couches — on itère sur allLayers (inclut les couches masquées, absentes de map.eachLayer)
+    allLayers.forEach(l => { try { map.removeLayer(l); } catch(e) {} });
+    allLayers = [];
+    selectedLyr = null;
+    hiddenKeys.clear();
+    Object.keys(catLayers).forEach(k => delete catLayers[k]);
+    Object.keys(chipLayers).forEach(k => delete chipLayers[k]);
+    chipLayerSet.clear();
+
+    try {
+        // ── Requêtes parallèles ───────────────────────────────────────────────
+        const requests = [];
+
+        // 1) Requête catégorie (sauf si "_none" ou mode comparaison)
+        if (window._compareTrackerIds) {
+            // Mode comparaison depuis page Proximité — jamais simplifié (traces individuelles)
+            const p = new URLSearchParams({ max_tracks: '0', tracker_ids: window._compareTrackerIds });
+            if (stage) p.set('stage', stage);
+            requests.push(fetch(`/api/gps/tracks/geojson?${p}`).then(r => r.json()));
+            requests.push(Promise.resolve({ features: [] }));
+        } else {
+            if (category !== '_none') {
+                const p = new URLSearchParams({ max_tracks: '0' }); // illimité
+                if (stage)      p.set('stage', stage);
+                if (category)   p.set('category', category);
+                if (simplified) p.set('simplified', 'true');
+                requests.push(fetch(`/api/gps/tracks/geojson?${p}`).then(r => r.json()));
+            } else {
+                requests.push(Promise.resolve({ features: [], total: 0, shown: 0 }));
+            }
+
+            // 2) Requête chips (si des traces sont épinglées) — jamais simplifiées
+            if (_chips.size) {
+                const chipIds = [..._chips.keys()].join(',');
+                const p = new URLSearchParams({ max_tracks: '0', tracker_ids: chipIds });
+                if (stage) p.set('stage', stage);
+                requests.push(fetch(`/api/gps/tracks/geojson?${p}`).then(r => r.json()));
+            } else {
+                requests.push(Promise.resolve({ features: [] }));
+            }
+        }
+
+        const [mainData, chipData] = await Promise.all(requests);
+
+        // ── Fusion et déduplication par (tracker_id × stage) ─────────────────
+        // Les chips sont prioritaires (leur couleur prend le dessus si doublon).
+        // IMPORTANT : une trace peut être découpée en PLUSIEURS features (segments)
+        // par le filtre anti-bateau — on ne peut donc PAS faire seenKey.add() dans
+        // la boucle principale, sinon seul le 1er segment passe et le reste disparaît.
+        const seenKey = new Set(); // tracks déjà couvertes par un chip (tracker_id-stage)
+        const allFeatures = [];
+
+        // D'abord les chips : on enregistre les clés ET on accepte tous leurs segments
+        for (const f of (chipData.features || [])) {
+            const k = `${f.properties.tracker_id}-${f.properties.stage}`;
+            seenKey.add(k); // marquer comme couvert par chip
+            allFeatures.push({ ...f, _fromChip: true });
+        }
+        // Puis les features catégorie : on skip si déjà couvert par un chip,
+        // mais on NE fait PAS seenKey.add() — ainsi tous les segments d'une même
+        // trace (multi-segments après coupure anti-bateau) passent tous.
+        for (const f of (mainData.features || [])) {
+            const k = `${f.properties.tracker_id}-${f.properties.stage}`;
+            if (!seenKey.has(k)) {
+                allFeatures.push({ ...f, _fromChip: false });
+                // pas de seenKey.add(k) ici — permet au 2e, 3e segment de passer
+            }
+        }
+
+        // ── Ordre de rendu ────────────────────────────────────────────────────
+        const RENDER_PRIORITY = {
+            'orga': 0, 'video': 0, 'mecanique': 0, 'medical': 0, 'accompagnant': 0,
+            '+1000': 1, '500-1000': 2, '-500': 3, 'ultimate': 4,
+        };
+        allFeatures.sort((a, b) =>
+            (RENDER_PRIORITY[a.properties.category] ?? 0) -
+            (RENDER_PRIORITY[b.properties.category] ?? 0)
+        );
+
+        const presentCats = new Set();
+        const bounds = [];
+
+        allFeatures.forEach(f => {
+            const props = f.properties;
+            const cat   = props.category;
+            const chipEntry = _chips.get(props.tracker_id);
+            // Si le tracker est dans les chips, utiliser la couleur chip
+            const color = chipEntry ? chipEntry.color : (CAT_COLORS[cat] || '#94a3b8');
+
+            presentCats.add(cat);
+            if (!catLayers[cat]) catLayers[cat] = [];
+            if (chipEntry && !chipLayers[props.tracker_id]) chipLayers[props.tracker_id] = [];
+
+            const geoLayer = L.geoJSON(f, {
+                style: { color, weight: DEFAULT_WEIGHT, opacity: DEFAULT_OPACITY },
+                onEachFeature: (feat, lyr) => {
+                    // Séparation stricte : chip OU catégorie, jamais les deux
+                    // Cela garantit que masquer une catégorie n'affecte jamais une trace épinglée
+                    if (chipEntry) {
+                        chipLayers[props.tracker_id].push(lyr);
+                        chipLayerSet.add(lyr);
+                    } else {
+                        catLayers[cat].push(lyr);
+                    }
+                    allLayers.push(lyr);
+
+                    lyr.bindTooltip(
+                        `<strong>${feat.properties.name || '?'}</strong><br>${feat.properties.stage || ''}${chipEntry ? ' 📌' : ''}`,
+                        { sticky: true }
+                    );
+                    lyr.on('click', e => {
+                        selectLayer(lyr, feat.properties, color);
+                        L.DomEvent.stopPropagation(e);
+                    });
+                    lyr.on('mouseover', function() {
+                        if (this !== selectedLyr && !selectedLyr)
+                            this.setStyle({ opacity: 1 });
+                    });
+                    lyr.on('mouseout', function() {
+                        if (this !== selectedLyr && !selectedLyr)
+                            this.setStyle({ opacity: DEFAULT_OPACITY });
+                    });
+                }
+            }).addTo(map);
+
+            try {
+                const b = geoLayer.getBounds();
+                if (b.isValid()) bounds.push(b);
+            } catch(e) {}
+        });
+
+        if (bounds.length) {
+            let b = bounds[0];
+            bounds.slice(1).forEach(x => { b = b.extend(x); });
+            map.fitBounds(b, { padding: [30, 30] });
+        }
+
+        renderLegend(presentCats);
+
+        // ── Trophy overlays ────────────────────────────────────────────────
+        loadTrophyOverlays();   // fire-and-forget, filters by same stage
+
+        // ── Statut ─────────────────────────────────────────────────────────
+        const chipCount = new Set(
+            (chipData.features || []).map(f => `${f.properties.tracker_id}-${f.properties.stage}`)
+        ).size;
+        // Nombre de traces distinctes (un tracker peut avoir plusieurs segments)
+        const distinctTracks = new Set(
+            allFeatures.map(f => `${f.properties.tracker_id}-${f.properties.stage}`)
+        ).size;
+        // Nombre total de points GPS affichés (somme des coordonnées de tous les segments)
+        const totalPts = allFeatures.reduce((acc, f) => acc + f.geometry.coordinates.length, 0);
+        const ptsLabel = totalPts >= 1000 ? `${(totalPts / 1000).toFixed(1)} k` : totalPts;
+
+        if (window._compareTrackerIds) {
+            document.getElementById('gpm-count').textContent = distinctTracks
+                ? `Mode comparaison — ${distinctTracks} trace(s) · ${ptsLabel} pts`
+                : 'Aucune trace trouvée';
+        } else if (category === '_none') {
+            document.getElementById('gpm-count').textContent = chipCount
+                ? `${chipCount} trace(s) épinglée(s) · ${ptsLabel} pts`
+                : 'Aucune trace — ajoutez des participants via la recherche';
+        } else {
+            if (!distinctTracks) {
+                document.getElementById('gpm-count').textContent = 'Aucune trace trouvée';
+            } else {
+                let txt = `${distinctTracks} traces · ${ptsLabel} pts`;
+                if (chipCount) txt += ` · +${chipCount} épinglée(s)`;
+                document.getElementById('gpm-count').textContent = txt;
+            }
+        }
+
+    } catch(e) {
+        document.getElementById('gpm-count').textContent = `Erreur : ${e}`;
+        console.error(e);
+    } finally {
+        spinnerEl.style.display = 'none';
+    }
+}
+
+// ─── Recentrer / Plein écran ──────────────────────────────────────────────────
+function recenter() { map.setView(MOROCCO_CENTER, 7); }
+
+function toggleFullscreen() {
+    const el = document.getElementById('gpm-map');
+    if (!document.fullscreenElement) {
+        el.requestFullscreen().catch(e => console.warn('Fullscreen refusé', e));
+    } else {
+        document.exitFullscreen();
+    }
+}
+document.addEventListener('fullscreenchange', () => {
+    const btn = document.getElementById('gpm-fs-btn');
+    if (document.fullscreenElement) { btn.textContent = '✕'; btn.title = 'Quitter le plein écran'; }
+    else { btn.textContent = '⛶'; btn.title = 'Plein écran'; }
+    setTimeout(() => map.invalidateSize(), 200);
+});
+
+// ─── Overlay info ─────────────────────────────────────────────────────────────
+const infoEl = document.createElement('div');
+infoEl.className = 'gpm-info';
+infoEl.innerHTML = `
+    <button class="gpm-info-close" onclick="closeInfo()">✕</button>
+    <h4 class="gpm-info-title" id="gpm-info-name">—</h4>
+    <div id="gpm-info-body"></div>
+    <div class="gpm-info-actions" id="gpm-info-actions"></div>`;
+document.getElementById('gpm-map').appendChild(infoEl);
+
+function showInfo(props, color) {
+    const nameEl = document.getElementById('gpm-info-name');
+    nameEl.textContent = props.name || '—';
+    nameEl.style.borderLeftColor = color;
+    const dist = props.distance_km >= 4
+        ? `${Math.round(props.distance_km).toLocaleString('fr')} km` : '—';
+    document.getElementById('gpm-info-body').innerHTML = `
+        <div class="gpm-info-row"><span>Dossard</span><span>${props.dossard ?? '—'}</span></div>
+        <div class="gpm-info-row"><span>Catégorie</span><span>${CAT_LABELS[props.category] || props.category || '—'}</span></div>
+        <div class="gpm-info-row"><span>Étape</span><span>${props.stage || '—'}</span></div>
+        <div class="gpm-info-row"><span>Distance</span><span>${dist}</span></div>
+        <div class="gpm-info-row"><span>Points GPS</span><span>${(props.points || 0).toLocaleString('fr')}</span></div>`;
+    updateInfoActions(props.tracker_id, props.name, props.dossard, props.category);
+    infoEl.style.display = 'block';
+}
+function closeInfo() { infoEl.style.display = 'none'; }
+
+// ─── Légende ──────────────────────────────────────────────────────────────────
+const legendEl = document.createElement('div');
+legendEl.className = 'gpm-legend';
+document.getElementById('gpm-map').appendChild(legendEl);
+
+function renderLegend(presentCats) {
+    const catItems = LEGEND_DEFS.filter(def => {
+        if (def.group) return def.group.some(c => presentCats.has(c));
+        return presentCats.has(def.key);
+    });
+    const chipItems = [..._chips.values()].filter(c => chipLayers[c.id]?.length > 0);
+    const hasAny = catItems.length || chipItems.length;
+
+    if (!hasAny) { legendEl.innerHTML = ''; return; }
+
+    let html = '';
+
+    // Catégories
+    if (catItems.length) {
+        html += '<h5>Catégories</h5>';
+        html += catItems.map((def, i) => {
+            const sep = i > 0 && !catItems[i-1].group && def.group ? '<hr class="gpm-legend-sep">' : '';
+            return `${sep}<div class="gpm-legend-item" id="gpm-leg-${def.key}" onclick="toggleLegendCat('${def.key}')">
+                <span class="gpm-legend-line" style="background:${def.color}"></span>
+                <span>${def.label}</span>
+            </div>`;
+        }).join('');
+    }
+
+    // Traces épinglées
+    if (chipItems.length) {
+        if (catItems.length) html += '<hr class="gpm-legend-sep">';
+        html += '<h5>Épinglés</h5>';
+        html += chipItems.map(c => {
+            const label = c.name.length > 16 ? c.name.slice(0, 15) + '…' : c.name;
+            return `<div class="gpm-legend-item" id="gpm-leg-chip-${c.id}" onclick="toggleLegendChip(${c.id})">
+                <span class="gpm-legend-chip-line" style="background:${c.color}"></span>
+                <span title="${esc(c.name)}">${esc(label)}${c.dossard != null ? ' #' + c.dossard : ''}</span>
+            </div>`;
+        }).join('');
+    }
+
+    // ── Sections Trophy ──
+    const trophyVis = getTrophyVis();
+    html += `<hr class="gpm-legend-sep">
+        <h5>🏆 Trophy</h5>`;
+    for (const [type, cfg] of Object.entries(TROPHY_CFG)) {
+        const isOn = !!trophyVis[type];
+        html += `<div class="gpm-legend-item ${isOn ? '' : 'is-hidden'}" id="gpm-leg-trophy-${type}"
+                     onclick="toggleTrophy('${type}')">
+            <span class="gpm-legend-trophy-dot" style="background:${cfg.color}">${cfg.icon}</span>
+            <span>${cfg.label}</span>
+        </div>`;
+    }
+
+    legendEl.innerHTML = html;
+}
+
+// ─── Trophy overlays ─────────────────────────────────────────────────────────
+const TROPHY_CFG = {
+    bivouac:  { label: 'Bivouacs',    icon: '🏕',  color: '#f59e0b' },
+    epreuve:  { label: 'Épreuves',    icon: '🏁',  color: '#ef4444' },
+    waypoint: { label: 'Waypoints',   icon: '📍',  color: '#60a5fa' },
+    trace:    { label: 'Traces GPX',  icon: '🗺',  color: '#a78bfa' },
+};
+const DIFF_COLORS = { vert: '#22c55e', rouge: '#ef4444', noir: '#111111' };
+
+function getTrophyVis() {
+    try { return JSON.parse(localStorage.getItem(LS_TROPHY) || '{}'); } catch(e) { return {}; }
+}
+function saveTrophyVis(v) { localStorage.setItem(LS_TROPHY, JSON.stringify(v)); }
+
+// trophy markers grouped by type
+const trophyMarkers = { bivouac: [], epreuve: [], waypoint: [], trace: [] };
+
+function clearTrophyMarkers(type) {
+    (trophyMarkers[type] || []).forEach(m => { try { map.removeLayer(m); } catch(e){} });
+    trophyMarkers[type] = [];
+}
+function clearAllTrophyMarkers() {
+    Object.keys(trophyMarkers).forEach(clearTrophyMarkers);
+}
+
+function makeTrophyIcon(type, difficulty) {
+    const cfg   = TROPHY_CFG[type] || {};
+    const color = difficulty ? (DIFF_COLORS[difficulty] || cfg.color) : cfg.color;
+    return L.divIcon({
+        className: '',
+        html: `<div style="width:24px;height:24px;border-radius:50%;
+                    background:${color};border:2px solid rgba(255,255,255,.55);
+                    display:flex;align-items:center;justify-content:center;
+                    font-size:12px;box-shadow:0 2px 6px rgba(0,0,0,.5);
+                    cursor:pointer">${cfg.icon || '●'}</div>`,
+        iconSize:   [24, 24],
+        iconAnchor: [12, 12],
+        popupAnchor:[0, -14],
+    });
+}
+
+function buildPopup(pt) {
+    const diff  = pt.difficulty ? `<span style="color:${DIFF_COLORS[pt.difficulty] || '#aaa'}">● ${pt.difficulty}</span>` : '';
+    const pts   = pt.points_value ? ` &nbsp;· ${pt.points_value} pts` : '';
+    const desc  = pt.description  ? `<p style="margin:.3em 0 0;font-size:.78rem;opacity:.75">${pt.description}</p>` : '';
+    const hours = (pt.open_time || pt.close_time) ? `<p style="margin:.2em 0 0;font-size:.78rem">⏰ ${pt.open_time||'?'} – ${pt.close_time||'?'}</p>` : '';
+    const gpx   = pt.gpx_url && pt.gpx_url.includes('/file/d/')
+                    ? `<p style="margin:.3em 0 0"><a href="${pt.gpx_url}" target="_blank" rel="noopener" style="font-size:.75rem">📥 Fichier GPX</a></p>`
+                    : '';
+    return `<strong style="font-size:.88rem">${pt.name || pt.type}</strong>
+            <div style="margin:.15em 0">${diff}${pts}</div>
+            ${desc}${hours}${gpx}`;
+}
+
+async function loadTrophyOverlays() {
+    const vis = getTrophyVis();
+    if (!Object.values(vis).some(Boolean)) {
+        clearAllTrophyMarkers();
+        return;
+    }
+    clearAllTrophyMarkers();
+
+    // Determine stage filter from the main stage selector
+    const rawStage = document.getElementById('gpm-stage').value;
+    // Extract J0..J7 if present
+    const stageMatch = rawStage.match(/^(J\d+)/);
+    const stageParam = stageMatch ? stageMatch[1] : null;
+
+    const url = '/api/trophy/points' + (stageParam ? `?stage=${encodeURIComponent(stageParam)}` : '');
+    let pts;
+    try {
+        pts = await fetch(url).then(r => r.json());
+    } catch(e) {
+        console.warn('Trophy overlay load failed', e);
+        return;
+    }
+
+    pts.forEach(pt => {
+        if (!vis[pt.type]) return;
+
+        if (pt.type === 'trace' && pt.track_geojson) {
+            // Render as a proper polyline on the map
+            const color = pt.difficulty ? (DIFF_COLORS[pt.difficulty] || TROPHY_CFG.trace.color) : TROPHY_CFG.trace.color;
+            const coords = JSON.parse(pt.track_geojson);
+            const poly = L.polyline(coords, { color, weight: 3, opacity: 0.85 });
+            poly.bindPopup(buildPopup(pt), { maxWidth: 280 });
+            poly.addTo(map);
+            trophyMarkers[pt.type].push(poly);
+        } else if (pt.lat && pt.lon) {
+            // Marker fallback: traces without GPX data, bivouacs, épreuves, waypoints
+            const marker = L.marker([pt.lat, pt.lon], { icon: makeTrophyIcon(pt.type, pt.difficulty) });
+            marker.bindPopup(buildPopup(pt), { maxWidth: 280 });
+            marker.addTo(map);
+            trophyMarkers[pt.type].push(marker);
+        }
+        // Skip if no coords and no track_geojson
+    });
+}
+
+function toggleTrophy(type) {
+    const vis = getTrophyVis();
+    vis[type] = !vis[type];
+    saveTrophyVis(vis);
+
+    const item = document.getElementById('gpm-leg-trophy-' + type);
+    if (vis[type]) {
+        item?.classList.remove('is-hidden');
+        // Load only this type (fast path)
+        loadTrophyType(type, vis);
+    } else {
+        item?.classList.add('is-hidden');
+        clearTrophyMarkers(type);
+    }
+}
+
+async function loadTrophyType(type, vis) {
+    clearTrophyMarkers(type);
+    if (!vis[type]) return;
+
+    const rawStage  = document.getElementById('gpm-stage').value;
+    const stageMatch = rawStage.match(/^(J\d+)/);
+    const stageParam = stageMatch ? stageMatch[1] : null;
+    const url = `/api/trophy/points?type=${encodeURIComponent(type)}` +
+                (stageParam ? `&stage=${encodeURIComponent(stageParam)}` : '');
+    let pts;
+    try { pts = await fetch(url).then(r => r.json()); }
+    catch(e) { console.warn('Trophy type load failed', e); return; }
+
+    pts.forEach(pt => {
+        if (pt.type === 'trace' && pt.track_geojson) {
+            const color = pt.difficulty ? (DIFF_COLORS[pt.difficulty] || TROPHY_CFG.trace.color) : TROPHY_CFG.trace.color;
+            const coords = JSON.parse(pt.track_geojson);
+            const poly = L.polyline(coords, { color, weight: 3, opacity: 0.85 });
+            poly.bindPopup(buildPopup(pt), { maxWidth: 280 });
+            poly.addTo(map);
+            trophyMarkers[pt.type].push(poly);
+        } else if (pt.lat && pt.lon) {
+            const marker = L.marker([pt.lat, pt.lon], { icon: makeTrophyIcon(pt.type, pt.difficulty) });
+            marker.bindPopup(buildPopup(pt), { maxWidth: 280 });
+            marker.addTo(map);
+            trophyMarkers[pt.type].push(marker);
+        }
+    });
+}
+
+// ─── fin Trophy ───────────────────────────────────────────────────────────────
+
+// Avec preferCanvas:true, setStyle({opacity:0}) ne masque pas fiablement les couches.
+// On utilise removeLayer / addTo qui fonctionne dans tous les modes de rendu.
+function toggleLegendCat(key) {
+    const item = document.getElementById('gpm-leg-' + key);
+    const def  = LEGEND_DEFS.find(d => d.key === key);
+    if (!def) return;
+    const affectedCats = def.group || [def.key];
+    if (hiddenKeys.has(key)) {
+        hiddenKeys.delete(key);
+        item?.classList.remove('is-hidden');
+        affectedCats.forEach(cat => {
+            (catLayers[cat] || []).forEach(l => {
+                if (!map.hasLayer(l)) {
+                    l.addTo(map);
+                    // Restaurer le style correct (sélection en cours ou normal)
+                    l.setStyle({ weight: DEFAULT_WEIGHT, opacity: selectedLyr ? DIM_OPACITY : DEFAULT_OPACITY });
+                }
+            });
+        });
+    } else {
+        hiddenKeys.add(key);
+        item?.classList.add('is-hidden');
+        affectedCats.forEach(cat => {
+            (catLayers[cat] || []).forEach(l => { if (map.hasLayer(l)) map.removeLayer(l); });
+        });
+    }
+}
+
+function toggleLegendChip(trackerId) {
+    const item    = document.getElementById('gpm-leg-chip-' + trackerId);
+    const chipKey = 'chip-' + trackerId;
+    if (hiddenKeys.has(chipKey)) {
+        hiddenKeys.delete(chipKey);
+        item?.classList.remove('is-hidden');
+        (chipLayers[trackerId] || []).forEach(l => {
+            if (!map.hasLayer(l)) {
+                l.addTo(map);
+                l.setStyle({ weight: DEFAULT_WEIGHT, opacity: selectedLyr ? DIM_OPACITY : DEFAULT_OPACITY });
+            }
+        });
+    } else {
+        hiddenKeys.add(chipKey);
+        item?.classList.add('is-hidden');
+        (chipLayers[trackerId] || []).forEach(l => { if (map.hasLayer(l)) map.removeLayer(l); });
+    }
+}
+
+// ─── Boutons flottants ────────────────────────────────────────────────────────
+document.getElementById('gpm-map').insertAdjacentHTML('beforeend',
+    `<button class="gpm-recenter"   onclick="recenter()" title="Recentrer sur le Maroc">⌖</button>
+     <button class="gpm-fullscreen" id="gpm-fs-btn" onclick="toggleFullscreen()" title="Plein écran">⛶</button>`);
+
+// ─── Spinner ──────────────────────────────────────────────────────────────────
+const spinnerEl = document.createElement('div');
+spinnerEl.className = 'gpm-spinner';
+spinnerEl.textContent = 'Chargement des traces…';
+document.getElementById('gpm-map').appendChild(spinnerEl);
+
+// ─── Autocomplete recherche tracker ──────────────────────────────────────────
+let _allTrackers = [];
+let _ddActiveIdx = -1;
+
+const searchEl   = document.getElementById('gpm-tracker-search');
+const dropdownEl = document.getElementById('gpm-tracker-dropdown');
+
+async function loadTrackerList() {
+    try {
+        const r = await fetch('/api/gps/trackers');
+        _allTrackers = await r.json();
+        // Si chips chargées depuis localStorage, vérifier que les infos sont à jour
+        _chips.forEach((chip, id) => {
+            const t = _allTrackers.find(t => t.id === id);
+            if (t) {
+                chip.name    = t.display_name;
+                chip.dossard = t.dossard;
+                chip.category = t.category;
+            }
+        });
+        renderChips();
+    } catch(e) {
+        console.warn('Impossible de charger la liste des trackers', e);
+        window.v2.toast('Impossible de charger la liste des participants', 'danger');
+    }
+}
+
+function showDropdown(query) {
+    const q = query.toLowerCase().trim();
+    if (!q) { hideDropdown(); return; }
+
+    const matches = _allTrackers.filter(t =>
+        (t.display_name || '').toLowerCase().includes(q) ||
+        String(t.dossard || '').includes(q)
+    ).slice(0, 12);
+
+    if (!matches.length) { hideDropdown(); return; }
+
+    _ddActiveIdx = -1;
+    dropdownEl.innerHTML = matches.map((t, i) => {
+        const color    = _chips.has(t.id) ? (_chips.get(t.id).color) : (CAT_COLORS[t.category] || '#888');
+        const pinned   = _chips.has(t.id);
+        return `<div class="gpm-ac-item${pinned ? ' is-pinned' : ''}"
+                     data-idx="${i}" data-id="${t.id}"
+                     data-name="${esc(t.display_name || '')}"
+                     ${pinned ? '' : `onmousedown="selectTrackerFromSearch(${t.id})"`}>
+            <span class="gpm-ac-dot" style="background:${color}${pinned ? ';outline:2px solid '+color : ''}"></span>
+            <span class="gpm-ac-name">${esc(t.display_name || '—')}</span>
+            <span class="gpm-ac-dossard">#${t.dossard ?? '—'}</span>
+            ${pinned ? '<span style="font-size:.7rem;opacity:.6">📌</span>' : ''}
+        </div>`;
+    }).join('');
+    dropdownEl.classList.add('is-open');
+}
+
+function hideDropdown() { dropdownEl.classList.remove('is-open'); _ddActiveIdx = -1; }
+
+function selectTrackerFromSearch(id) {
+    const tracker = _allTrackers.find(t => t.id === id);
+    if (!tracker) return;
+    searchEl.value = '';
+    hideDropdown();
+    addChip(tracker);
+}
+
+searchEl.addEventListener('input', () => showDropdown(searchEl.value));
+searchEl.addEventListener('keydown', e => {
+    const items = dropdownEl.querySelectorAll('.gpm-ac-item:not(.is-pinned)');
+    if (!items.length) return;
+    if (e.key === 'ArrowDown') {
+        _ddActiveIdx = Math.min(_ddActiveIdx + 1, items.length - 1);
+        dropdownEl.querySelectorAll('.gpm-ac-item').forEach((el, i) => el.classList.toggle('is-active', i === _ddActiveIdx));
+        e.preventDefault();
+    } else if (e.key === 'ArrowUp') {
+        _ddActiveIdx = Math.max(_ddActiveIdx - 1, 0);
+        dropdownEl.querySelectorAll('.gpm-ac-item').forEach((el, i) => el.classList.toggle('is-active', i === _ddActiveIdx));
+        e.preventDefault();
+    } else if (e.key === 'Enter' && _ddActiveIdx >= 0) {
+        const el = items[_ddActiveIdx];
+        selectTrackerFromSearch(parseInt(el.dataset.id));
+    } else if (e.key === 'Escape') {
+        hideDropdown();
+    }
+});
+searchEl.addEventListener('blur', () => setTimeout(hideDropdown, 150));
+
+// ─── Lecture des paramètres URL ───────────────────────────────────────────────
+function applyUrlParams() {
+    const p = new URLSearchParams(window.location.search);
+    if (p.get('stage'))    document.getElementById('gpm-stage').value = p.get('stage');
+    if (p.get('category')) document.getElementById('gpm-cat').value   = p.get('category');
+    if (p.get('trackers')) window._compareTrackerIds = p.get('trackers'); // mode comparaison
+    // tracker_id isolé : ajouter comme chip (sera résolu après loadTrackerList)
+    if (p.get('tracker_id')) window._urlTrackerIdToPin = parseInt(p.get('tracker_id'), 10);
+}
+
+// ─── Init ─────────────────────────────────────────────────────────────────────
+document.addEventListener('DOMContentLoaded', async () => {
+    const p = new URLSearchParams(window.location.search);
+    if (p.has('stage') || p.has('tracker_id') || p.has('category') || p.has('trackers')) {
+        applyUrlParams();
+    } else {
+        restoreFilters();
+    }
+
+    loadChipsFromStorage();
+    renderChips();
+
+    await loadTrackerList();
+
+    // Si URL contenait tracker_id, l'ajouter comme chip après chargement de la liste
+    if (window._urlTrackerIdToPin) {
+        const t = _allTrackers.find(t => t.id === window._urlTrackerIdToPin);
+        if (t && !_chips.has(t.id)) {
+            const color = CHIP_PALETTE[_chipColorIdx % CHIP_PALETTE.length];
+            _chipColorIdx++;
+            _chips.set(t.id, { id: t.id, name: t.display_name, dossard: t.dossard, category: t.category, color });
+            saveChipsToStorage();
+            renderChips();
+        }
+    }
+
+    loadTracks();
+});
+</script>
+{% endblock %}

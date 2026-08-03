@@ -1,0 +1,353 @@
+{#
+  v2/styleguide.html — contrat vivant du design system EditMind v2.
+
+  Règle stricte de cette page : aucune balise de style embarquée dans le
+  head. Tout ce qui est démontré ici doit exister comme primitive dans
+  primitives.css (pilotée par tokens.css) — si un rendu manque de style,
+  la primitive manque et doit être ajoutée là-bas, pas ici.
+#}
+{% extends "v2/base.html" %}
+
+{% block title %}Styleguide{% endblock %}
+
+{% block content %}
+
+{# ---------- Macros de démonstration (présentation uniquement) ---------- #}
+{% macro swatch(var) %}
+<div class="v2-swatch-row">
+  <div class="v2-swatch" style="background: var(--{{ var }});"></div>
+  <span class="v2-swatch-name">--{{ var }}</span>
+</div>
+{% endmacro %}
+
+{% macro type_sample(size, px) %}
+<div class="v2-type-row">
+  <span class="v2-mono v2-swatch-name" style="min-width: 130px;">--fs-{{ size }} ({{ px }})</span>
+  <span style="font-size: var(--fs-{{ size }}); color: var(--text);">Aa — EditMind Documentary Project</span>
+</div>
+{% endmacro %}
+
+{% macro sp_row(n, px) %}
+<div class="v2-sp-row">
+  <span class="v2-mono v2-swatch-name" style="min-width: 76px;">--sp-{{ n }}</span>
+  <div class="v2-sp-bar" style="width: var(--sp-{{ n }});"></div>
+  <span class="v2-swatch-name">{{ px }}</span>
+</div>
+{% endmacro %}
+
+<div class="v2-page-title">
+  <div class="v2-page-main">
+    <div class="v2-page-eyebrow">
+      <span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;"></span>
+      {{ module_label or 'Styleguide' }}
+    </div>
+    <h1 class="v2-page-heading">Styleguide</h1>
+    <p class="v2-page-subtitle">
+      Le contrat vivant du design system v2 : tokens, primitives et patterns
+      de feedback partagés par toutes les pages. Toute nouvelle page doit
+      pouvoir se construire uniquement avec ce qui est démontré ici.
+    </p>
+  </div>
+</div>
+
+<div style="display:flex; flex-direction:column; gap: var(--sp-8); margin-top: var(--sp-8);">
+
+  {# ==================== COULEURS ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-5);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl);">Couleurs</h2>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Surfaces</div>
+      <div class="v2-swatch-grid">
+        {{ swatch('bg') }}
+        {{ swatch('surface') }}
+        {{ swatch('surface-2') }}
+        {{ swatch('surface-3') }}
+        {{ swatch('sidebar-bg') }}
+        {{ swatch('header-bg') }}
+        {{ swatch('border') }}
+        {{ swatch('border-strong') }}
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Texte</div>
+      <div class="v2-swatch-grid">
+        {{ swatch('text') }}
+        {{ swatch('text-2') }}
+        {{ swatch('text-3') }}
+        {{ swatch('text-4') }}
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Accent</div>
+      <div class="v2-swatch-grid">
+        {{ swatch('accent') }}
+        {{ swatch('accent-hover') }}
+        {{ swatch('accent-soft') }}
+        {{ swatch('on-accent') }}
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Sémantique</div>
+      <div class="v2-swatch-grid">
+        {{ swatch('ok') }}
+        {{ swatch('ok-soft') }}
+        {{ swatch('warn') }}
+        {{ swatch('warn-soft') }}
+        {{ swatch('danger') }}
+        {{ swatch('danger-soft') }}
+        {{ swatch('info') }}
+        {{ swatch('info-soft') }}
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Modules</div>
+      <div class="v2-swatch-grid">
+        {{ swatch('m-text') }}
+        {{ swatch('m-voice') }}
+        {{ swatch('m-vision') }}
+        {{ swatch('m-time') }}
+        {{ swatch('m-position') }}
+        {{ swatch('m-narration') }}
+      </div>
+    </div>
+  </section>
+
+  {# ==================== TYPOGRAPHIE ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-1);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl); margin-bottom: var(--sp-3);">Typographie</h2>
+    {{ type_sample('xs', '11px') }}
+    {{ type_sample('sm', '12px') }}
+    {{ type_sample('base', '14px') }}
+    {{ type_sample('md', '15px') }}
+    {{ type_sample('lg', '17px') }}
+    {{ type_sample('xl', '20px') }}
+    {{ type_sample('2xl', '24px') }}
+    {{ type_sample('3xl', '32px') }}
+    {{ type_sample('4xl', '42px') }}
+  </section>
+
+  {# ==================== ESPACEMENTS ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-1);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl); margin-bottom: var(--sp-3);">Espacements</h2>
+    {{ sp_row(1, '4px') }}
+    {{ sp_row(2, '8px') }}
+    {{ sp_row(3, '12px') }}
+    {{ sp_row(4, '16px') }}
+    {{ sp_row(5, '20px') }}
+    {{ sp_row(6, '24px') }}
+    {{ sp_row(7, '28px') }}
+    {{ sp_row(8, '32px') }}
+    {{ sp_row(10, '40px') }}
+    {{ sp_row(12, '48px') }}
+    {{ sp_row(16, '64px') }}
+  </section>
+
+  {# ==================== BOUTONS ET CHIPS ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-5);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl);">Boutons et chips</h2>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Variantes</div>
+      <div style="display:flex; flex-wrap:wrap; gap: var(--sp-2);">
+        <button type="button" class="v2-btn primary">Primary</button>
+        <button type="button" class="v2-btn secondary">Secondary</button>
+        <button type="button" class="v2-btn ghost">Ghost</button>
+        <button type="button" class="v2-btn ok">Ok</button>
+        <button type="button" class="v2-btn ok-soft">Ok soft</button>
+        <button type="button" class="v2-btn danger">Danger</button>
+        <button type="button" class="v2-btn danger-soft">Danger soft</button>
+        <button type="button" class="v2-btn info">Info</button>
+        <button type="button" class="v2-btn primary" disabled>Disabled</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Tailles</div>
+      <div style="display:flex; flex-wrap:wrap; align-items:center; gap: var(--sp-2);">
+        <button type="button" class="v2-btn primary v2-btn-sm">Small</button>
+        <button type="button" class="v2-btn primary v2-btn-md">Medium</button>
+        <button type="button" class="v2-btn primary v2-btn-lg">Large</button>
+        <button type="button" class="v2-btn primary v2-btn-xl">XL</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Chips</div>
+      <div style="display:flex; flex-wrap:wrap; gap: var(--sp-2);">
+        <span class="v2-chip neutral">Neutral</span>
+        <span class="v2-chip accent">Accent</span>
+        <span class="v2-chip ok">Ok</span>
+        <span class="v2-chip warn">Warn</span>
+        <span class="v2-chip danger">Danger</span>
+        <span class="v2-chip info">Info</span>
+        <span class="v2-chip neutral sm">Small</span>
+        <span class="v2-chip accent selected">Selected</span>
+      </div>
+    </div>
+  </section>
+
+  {# ==================== CARDS ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-4);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl);">Cards</h2>
+    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: var(--sp-3);">
+      <div class="v2-card pad-md">
+        <div class="v2-label">Card par défaut</div>
+        <p class="v2-page-subtitle" style="margin-top:6px;">.v2-card.pad-md</p>
+      </div>
+      <div class="v2-card pad-md active">
+        <div class="v2-label">Card active</div>
+        <p class="v2-page-subtitle" style="margin-top:6px;">.v2-card.active</p>
+      </div>
+      <div class="v2-card pad-sm">
+        <div class="v2-label">Padding sm</div>
+      </div>
+      <div class="v2-card pad-lg">
+        <div class="v2-label">Padding lg</div>
+      </div>
+    </div>
+  </section>
+
+  {# ==================== FORMULAIRES ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-5);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl);">Formulaires</h2>
+    <p class="v2-page-subtitle">
+      Pattern accessible : chaque champ a un &lt;label for&gt; associé à l'id
+      de son input — pas de placeholder utilisé comme seul label.
+    </p>
+    <div style="display:grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: var(--sp-4); max-width: 800px;">
+      <div class="v2-field">
+        <label class="v2-label" for="sg-name">Nom</label>
+        <input class="v2-input" type="text" id="sg-name" name="name" placeholder="Ex. Rémi Chapeaublanc">
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="sg-role">Rôle</label>
+        <select class="v2-select" id="sg-role" name="role">
+          <option value="">Sélectionner…</option>
+          <option value="staff">Staff</option>
+          <option value="participant">Participant</option>
+        </select>
+      </div>
+      <div class="v2-field" style="grid-column: 1 / -1;">
+        <label class="v2-label" for="sg-notes">Notes</label>
+        <textarea class="v2-textarea" id="sg-notes" name="notes" placeholder="Notes libres…"></textarea>
+        <span class="v2-hint">Champ optionnel, visible uniquement en interne.</span>
+      </div>
+    </div>
+  </section>
+
+  {# ==================== SCORE-RING / TOGGLE / SLIDER ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-5);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl);">Score-ring, toggle, slider</h2>
+    <div style="display:flex; flex-wrap:wrap; align-items:center; gap: var(--sp-8);">
+      <div style="display:flex; align-items:center; gap: var(--sp-3);">
+        <div id="sg-score-ring" aria-label="Score de démonstration"></div>
+        <span class="v2-page-subtitle" style="margin:0;">window.v2.renderScoreRing()</span>
+      </div>
+
+      <label class="v2-toggle">
+        <input type="checkbox" checked>
+        <span class="v2-toggle-switch"><span class="v2-toggle-thumb"></span></span>
+        <span class="v2-toggle-label">Toggle</span>
+      </label>
+
+      <div style="min-width: 220px;">
+        <div class="v2-slider" style="--v-min:0; --v-max:100; --v:50;">
+          <div class="v2-slider-track"></div>
+          <div class="v2-slider-fill"></div>
+          <div class="v2-slider-thumb"></div>
+          <input type="range" min="0" max="100" step="1" value="50" aria-label="Slider de démonstration">
+        </div>
+      </div>
+    </div>
+  </section>
+
+  {# ==================== NOUVELLES PRIMITIVES (Jalon 2) ==================== #}
+  <section class="v2-card" style="display:flex; flex-direction:column; gap: var(--sp-5);">
+    <h2 class="v2-page-heading" style="font-size: var(--fs-xl);">Feedback — toast, modal, loading, empty, error</h2>
+    <p class="v2-page-subtitle">
+      Ajouts Jalon 2 : remplacent les <code class="v2-mono">alert()</code>/<code class="v2-mono">confirm()</code>
+      natifs et les états de chargement au hasard des pages (audit §F).
+    </p>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Toast (window.v2.toast)</div>
+      <div style="display:flex; flex-wrap:wrap; gap: var(--sp-2);">
+        <button type="button" class="v2-btn info" data-sg-toast="info">Toast info</button>
+        <button type="button" class="v2-btn ok" data-sg-toast="ok">Toast ok</button>
+        <button type="button" class="v2-btn danger-soft" data-sg-toast="warn">Toast warn</button>
+        <button type="button" class="v2-btn danger" data-sg-toast="danger">Toast danger</button>
+      </div>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">Modal (window.v2.confirm)</div>
+      <button type="button" class="v2-btn danger" id="sg-confirm-btn">Supprimer l'élément…</button>
+    </div>
+
+    <div>
+      <div class="v2-label" style="margin-bottom: var(--sp-2);">États d'une zone de contenu</div>
+      <div style="display:flex; flex-wrap:wrap; gap: var(--sp-2); margin-bottom: var(--sp-3);">
+        <button type="button" class="v2-btn secondary v2-btn-sm" id="sg-state-loading">loading()</button>
+        <button type="button" class="v2-btn secondary v2-btn-sm" id="sg-state-empty">empty()</button>
+        <button type="button" class="v2-btn secondary v2-btn-sm" id="sg-state-error">error()</button>
+        <button type="button" class="v2-btn ghost v2-btn-sm" id="sg-state-reset">Réinitialiser</button>
+      </div>
+      <div class="v2-card pad-none" style="overflow:hidden;">
+        <div id="sg-state-target" style="padding: var(--sp-4);">
+          <span class="v2-page-subtitle" style="margin:0;">Zone de contenu de démonstration.</span>
+        </div>
+      </div>
+    </div>
+  </section>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+  document.addEventListener('DOMContentLoaded', function () {
+    if (!window.v2) return;
+
+    var ring = document.getElementById('sg-score-ring');
+    if (ring) window.v2.renderScoreRing(ring, 72, { size: 56, stroke: 5 });
+
+    document.querySelectorAll('[data-sg-toast]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var type = btn.getAttribute('data-sg-toast');
+        window.v2.toast('Toast de type « ' + type + ' »', type);
+      });
+    });
+
+    var confirmBtn = document.getElementById('sg-confirm-btn');
+    if (confirmBtn) {
+      confirmBtn.addEventListener('click', function () {
+        window.v2.confirm({
+          title: 'Confirmer la suppression',
+          message: 'Cette action est irréversible. Voulez-vous continuer ?',
+          confirmLabel: 'Supprimer',
+          cancelLabel: 'Annuler',
+          danger: true,
+        }).then(function (ok) {
+          window.v2.toast(ok ? 'Élément supprimé' : 'Annulé', ok ? 'ok' : 'info');
+        });
+      });
+    }
+
+    var target = document.getElementById('sg-state-target');
+    var resetHtml = target ? target.innerHTML : '';
+    var loadingBtn = document.getElementById('sg-state-loading');
+    var emptyBtn = document.getElementById('sg-state-empty');
+    var errorBtn = document.getElementById('sg-state-error');
+    var resetBtn = document.getElementById('sg-state-reset');
+    if (loadingBtn) loadingBtn.addEventListener('click', function () { window.v2.loading(target, 'Chargement des données…'); });
+    if (emptyBtn) emptyBtn.addEventListener('click', function () { window.v2.empty(target, 'Aucun résultat pour ce filtre.'); });
+    if (errorBtn) errorBtn.addEventListener('click', function () { window.v2.error(target, 'Impossible de charger les données.'); });
+    if (resetBtn) resetBtn.addEventListener('click', function () { if (target) target.innerHTML = resetHtml; });
+  });
+</script>
+{% endblock %}

@@ -1,0 +1,486 @@
+{#
+  v2/gps_proximity.html — Recherche de proximité GPS
+
+  Conversion depuis EditMind_v0_2026-08-01/app/templates/gps_proximity.html,
+  portage vers les primitives v2. Logique métier inchangée : autocomplete
+  participant, recherche de co-présence (GET /api/gps/proximity), tri et
+  pagination client des résultats (le backend limite déjà à 50 lignes).
+
+  Écarts vs la source :
+  - L'unique alerte JS native de la page (l.503 de la source, native window
+    dialog "sélectionnez un participant") est remplacée par window.v2.toast().
+  - Le <select> "Étape" était une liste d'options codées en dur ; il est
+    maintenant peuplé dynamiquement via GET /api/gps/day_labels (labels
+    lisibles conservés via une table de correspondance côté JS, l'API ne
+    renvoyant que les codes bruts).
+  - Le panneau "filtres avancés" repliable sur mobile (accordéon JS custom
+    de la source) est abandonné : le patron v2 (.v2-filter-panel /
+    .gpx-filters) empile déjà les champs en 1 colonne sous 900px (cf.
+    primitives.css), donc l'accordéon n'apporte plus rien.
+  - Table -> cards en mobile (CSS custom source) abandonnée : les tableaux
+    v2 (analyze.html, extract.html) restent des tableaux avec scroll
+    horizontal sur mobile ; pas de conversion en cartes ailleurs dans le
+    projet v2, donc pas réintroduite ici (cohérence "look v2 fait foi").
+#}
+{% extends "v2/base.html" %}
+{% block title %}Proximité GPS{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/gps_proximity.css">
+{% endblock %}
+
+{% block content %}
+<div class="gpx-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-position">Module Position</div>
+      <h1 class="v2-page-heading">Proximité GPS</h1>
+      <p class="v2-page-subtitle">Qui se trouvait près de qui, à quel moment de la course&nbsp;?</p>
+    </div>
+  </div>
+
+  {# --- Barre de filtres --- #}
+  <div class="v2-card">
+    <div class="gpx-filters">
+      <div class="v2-field gpx-field-participant">
+        <label class="v2-label" for="gpx-tracker-input">Participant</label>
+        <div class="gpx-ac">
+          <input type="text" class="v2-input" id="gpx-tracker-input"
+                 placeholder="Chercher un participant…" autocomplete="off">
+          <button type="button" class="gpx-ac-clear" id="gpx-tracker-clear" aria-label="Effacer">×</button>
+          <div class="gpx-ac-dropdown" id="gpx-tracker-dropdown"></div>
+        </div>
+      </div>
+
+      <div class="v2-field">
+        <label class="v2-label" for="gpx-stage">Étape</label>
+        <select class="v2-select" id="gpx-stage">
+          <option value="">Toutes</option>
+        </select>
+      </div>
+
+      <div class="v2-field">
+        <label class="v2-label" for="gpx-distance">Distance max</label>
+        <select class="v2-select" id="gpx-distance">
+          <option value="100" selected>100 m</option>
+          <option value="500">500 m</option>
+          <option value="1000">1 km</option>
+          <option value="2000">2 km</option>
+          <option value="5000">5 km</option>
+          <option value="10000">10 km</option>
+        </select>
+      </div>
+
+      <div class="v2-field gpx-field-hour">
+        <label class="v2-label" for="gpx-hour">Heure</label>
+        <input type="text" class="v2-input" id="gpx-hour" placeholder="14:30" maxlength="5"
+               title="Heure approximative (ex : 14h ou 14:30). Vide = toute la journée.">
+      </div>
+
+      <div class="v2-field">
+        <label class="v2-label" for="gpx-range">Plage</label>
+        <select class="v2-select" id="gpx-range">
+          <option value="5">± 5 min</option>
+          <option value="15">± 15 min</option>
+          <option value="30" selected>± 30 min</option>
+          <option value="60">± 1 h</option>
+          <option value="120">± 2 h</option>
+        </select>
+      </div>
+
+      <div class="gpx-field-submit">
+        <button type="button" class="v2-btn primary" id="gpx-btn-search">Rechercher</button>
+      </div>
+    </div>
+  </div>
+
+  {# --- Résultats --- #}
+  <div class="v2-card" id="gpx-results">
+    <div class="v2-empty"><span>Sélectionnez un participant et lancez la recherche.</span></div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+  function ready(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
+    else fn();
+  }
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+
+  // ===================================================================
+  // Catégories (couleurs alignées sur les tons v2-chip disponibles)
+  // ===================================================================
+  const CAT_META = {
+    'ultimate':     { tone: 'danger',  label: 'Ultimate'  },
+    '-500':         { tone: 'info',    label: '< 500'     },
+    '500-1000':     { tone: 'ok',      label: '500–1000'  },
+    '+1000':        { tone: 'warn',    label: '> 1000'    },
+    'orga':         { tone: 'neutral', label: 'Orga'      },
+    'video':        { tone: 'neutral', label: 'Vidéo'     },
+    'mecanique':    { tone: 'neutral', label: 'Méca'      },
+    'medical':      { tone: 'neutral', label: 'Médical'   },
+    'accompagnant': { tone: 'neutral', label: 'Accomp.'   },
+  };
+  function catMeta(cat) { return CAT_META[cat] || { tone: 'neutral', label: cat || '—' }; }
+
+  // Labels lisibles des étapes — l'API /api/gps/day_labels ne renvoie que les
+  // codes bruts (J0..J7, Etape-Ultimate), ces libellés viennent de la source.
+  const STAGE_LABELS = {
+    'Etape-Ultimate': 'Avant course (Ultimates)',
+    'J0': 'J0 – 31/01 – Fake up',
+    'J1': 'J1 – 01/02 – Warm up',
+    'J2': 'J2 – 02/02 – Cartographie & couture',
+    'J3': 'J3 – 03/02 – 48H #1',
+    'J4': 'J4 – 04/02 – 48H #2',
+    'J5': 'J5 – 05/02 – Conduite rationnel',
+    'J6': 'J6 – 06/02 – Océan & cactus',
+    'J7': 'J7 – 07/02 – Finale',
+  };
+  const STAGE_SHORT = { 'Etape-Ultimate': 'Avant course', 'J7': 'J7 – Arrivée', 'J0': 'J0 – Départ' };
+  function stageOptionLabel(s) { return STAGE_LABELS[s] || s; }
+  function stageShortLabel(s) { return STAGE_SHORT[s] || s; }
+
+  function fmtName(display_name, dossard) {
+    if (!display_name) return dossard ? `— #${dossard}` : '—';
+    return dossard ? `${display_name} — #${dossard}` : display_name;
+  }
+  function fmtDist(m) {
+    return m < 1000 ? `${m} m` : `${(m / 1000).toFixed(1).replace('.', ',')} km`;
+  }
+
+  // ===================================================================
+  // LocalStorage (persistance filtres — clés préfixées em2:)
+  // ===================================================================
+  const LS_PER_PAGE = 'em2:gps:per_page';
+  const LS_STAGE    = 'em2:gps:prox:stage';
+  const LS_HOUR     = 'em2:gps:prox:hour';
+  const LS_RANGE    = 'em2:gps:prox:range';
+  const LS_DISTANCE = 'em2:gps:prox:distance';
+  const LS_SORT_COL = 'em2:gps:prox:sort_col';
+  const LS_SORT_DIR = 'em2:gps:prox:sort_dir';
+
+  // ===================================================================
+  // State
+  // ===================================================================
+  let _allTrackers = [];
+  let _activeTrackerID = null;
+  let _ddActiveIdx = -1;
+  let _results = [];
+  let _refID = null;
+  let _sortCol = localStorage.getItem(LS_SORT_COL) || 'duration_min';
+  let _sortDir = localStorage.getItem(LS_SORT_DIR) || 'desc';
+  let _page = 1;
+  let _perPage = parseInt(localStorage.getItem(LS_PER_PAGE) || '10', 10);
+  let _proxSearch = null;
+  let _proxSummaryHtml = '';
+
+  function saveFilters() {
+    localStorage.setItem(LS_STAGE, el('gpx-stage').value);
+    localStorage.setItem(LS_HOUR, el('gpx-hour').value);
+    localStorage.setItem(LS_RANGE, el('gpx-range').value);
+    localStorage.setItem(LS_DISTANCE, el('gpx-distance').value);
+  }
+  function restoreFilters() {
+    const s = localStorage.getItem(LS_STAGE);
+    const h = localStorage.getItem(LS_HOUR);
+    const r = localStorage.getItem(LS_RANGE);
+    const d = localStorage.getItem(LS_DISTANCE);
+    if (s !== null) el('gpx-stage').value = s;
+    if (h !== null) el('gpx-hour').value = h;
+    if (r !== null) el('gpx-range').value = r;
+    if (d !== null) el('gpx-distance').value = d;
+  }
+  // P13 (source) : recherche auto quand les filtres changent sans heure —
+  // le chemin pré-calculé de /api/gps/proximity est quasi instantané.
+  function autoSearch() {
+    if (_activeTrackerID && !el('gpx-hour').value.trim()) searchProximity();
+  }
+
+  // ===================================================================
+  // Étapes (GET /api/gps/day_labels)
+  // ===================================================================
+  async function loadDayLabels() {
+    const sel = el('gpx-stage');
+    try {
+      const labels = await fetch('/api/gps/day_labels').then(r => r.json());
+      labels.forEach(code => {
+        const o = document.createElement('option');
+        o.value = code;
+        o.textContent = stageOptionLabel(code);
+        sel.appendChild(o);
+      });
+    } catch (e) {
+      console.error('loadDayLabels failed', e);
+    }
+  }
+
+  // ===================================================================
+  // Trackers (GET /api/gps/trackers) — autocomplete participant
+  // ===================================================================
+  async function loadTrackerList() {
+    try {
+      _allTrackers = await fetch('/api/gps/trackers').then(r => r.json());
+      const up = new URLSearchParams(window.location.search);
+      const pending = up.get('tracker') ? parseInt(up.get('tracker'), 10) : null;
+      if (pending) {
+        const t = _allTrackers.find(t => t.id === pending);
+        if (t) { selectTracker(t.id, t.display_name, t.dossard); searchProximity(); }
+      }
+    } catch (e) {
+      console.error('loadTrackerList failed', e);
+      window.v2.toast('Impossible de charger la liste des participants', 'danger');
+    }
+  }
+
+  function showDropdown(query) {
+    const q = (query || '').trim().toLowerCase();
+    const dd = el('gpx-tracker-dropdown');
+    const matches = q
+      ? _allTrackers.filter(t => t.display_name.toLowerCase().includes(q) || String(t.dossard || '').includes(q)).slice(0, 40)
+      : _allTrackers.slice(0, 40);
+    if (!matches.length) { hideDropdown(); return; }
+
+    dd.innerHTML = matches.map((t, i) => {
+      const cm = catMeta(t.category);
+      return `<div class="gpx-ac-item" data-idx="${i}" data-id="${t.id}" data-name="${escapeHtml(t.display_name)}" data-dossard="${t.dossard || ''}">
+        <span class="gpx-ac-item-name">
+          <span class="v2-chip sm ${cm.tone}">${escapeHtml(cm.label)}</span>
+          ${escapeHtml(fmtName(t.display_name, t.dossard))}
+        </span>
+      </div>`;
+    }).join('');
+    dd.querySelectorAll('.gpx-ac-item').forEach(item => {
+      item.addEventListener('mousedown', () => {
+        selectTracker(parseInt(item.dataset.id, 10), item.dataset.name, item.dataset.dossard ? parseInt(item.dataset.dossard, 10) : null);
+      });
+    });
+    _ddActiveIdx = -1;
+    dd.classList.add('is-open');
+  }
+  function hideDropdown() {
+    el('gpx-tracker-dropdown').classList.remove('is-open');
+    _ddActiveIdx = -1;
+  }
+  function handleKey(e) {
+    const dd = el('gpx-tracker-dropdown');
+    const items = dd.querySelectorAll('.gpx-ac-item');
+    if (!dd.classList.contains('is-open') || !items.length) return;
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      _ddActiveIdx = Math.min(_ddActiveIdx + 1, items.length - 1);
+      items.forEach((it, i) => it.classList.toggle('is-active', i === _ddActiveIdx));
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      _ddActiveIdx = Math.max(_ddActiveIdx - 1, 0);
+      items.forEach((it, i) => it.classList.toggle('is-active', i === _ddActiveIdx));
+    } else if (e.key === 'Enter') {
+      e.preventDefault();
+      if (_ddActiveIdx >= 0) {
+        const a = items[_ddActiveIdx];
+        selectTracker(parseInt(a.dataset.id, 10), a.dataset.name, a.dataset.dossard ? parseInt(a.dataset.dossard, 10) : null);
+      }
+    } else if (e.key === 'Escape') {
+      hideDropdown();
+    }
+  }
+  function selectTracker(id, name, dossard) {
+    _activeTrackerID = id;
+    el('gpx-tracker-input').value = fmtName(name, dossard);
+    el('gpx-tracker-clear').classList.add('is-visible');
+    hideDropdown();
+  }
+  function clearTracker() {
+    _activeTrackerID = null;
+    el('gpx-tracker-input').value = '';
+    el('gpx-tracker-clear').classList.remove('is-visible');
+    el('gpx-tracker-input').focus();
+  }
+
+  // ===================================================================
+  // Recherche (GET /api/gps/proximity)
+  // ===================================================================
+  async function searchProximity() {
+    if (!_activeTrackerID) { window.v2.toast('Veuillez sélectionner un participant.', 'warn'); return; }
+
+    const stage    = el('gpx-stage').value;
+    const hour     = el('gpx-hour').value.trim();
+    const rangeMin = el('gpx-range').value;
+    const distance = el('gpx-distance').value;
+    saveFilters();
+
+    const container = el('gpx-results');
+    // P13 (source) : spinner seulement pour les requêtes temps réel (filtre heure présent) —
+    // le chemin pré-calculé est quasi instantané.
+    if (hour) window.v2.loading(container, 'Calcul en cours…');
+
+    const p = new URLSearchParams({ tracker_id: _activeTrackerID, max_distance: distance, range_min: rangeMin });
+    if (stage) p.set('stage', stage);
+    if (hour) p.set('hour', hour);
+
+    try {
+      const data = await fetch(`/api/gps/proximity?${p}`).then(r => r.json());
+      if (data.error) { window.v2.error(container, data.error); return; }
+
+      _results = data.results || [];
+      _refID = _activeTrackerID;
+      _page = 1;
+
+      const distLabel = fmtDist(data.max_distance_m);
+      const hourInfo  = data.hour ? `, à <strong>${escapeHtml(data.hour)}</strong> ± ${data.range_min} min` : ' (toute la journée)';
+      const stageInfo = data.stage ? ` — <strong>${escapeHtml(stageShortLabel(data.stage))}</strong>` : (data.source === 'precalculated' ? ' — <strong>toute la course</strong>' : '');
+      const refName   = fmtName(escapeHtml(data.ref_name), data.ref_dossard);
+
+      _proxSearch = { stage: data.stage };
+      _proxSummaryHtml = `<p class="gpx-summary">
+        <strong>${_results.length}</strong> co-présence${_results.length !== 1 ? 's' : ''}
+        dans un rayon de <strong>${distLabel}</strong>${hourInfo}${stageInfo}
+        · référence : <strong>${refName}</strong>
+      </p>`;
+
+      render();
+    } catch (e) {
+      console.error('searchProximity failed', e);
+      window.v2.error(container, 'Erreur lors de la recherche.');
+    }
+  }
+
+  // ===================================================================
+  // Rendu (tri + pagination client — le backend limite déjà à 50 lignes)
+  // ===================================================================
+  const COLS = [
+    { key: 'name',           label: 'Participant' },
+    { key: 'category',       label: 'Catégorie' },
+    { key: 'min_distance_m', label: 'Distance min' },
+    { key: 'duration_min',   label: 'Durée co-présence' },
+    { key: 'closest_time',   label: 'Heure approche' },
+  ];
+
+  function render() {
+    const container = el('gpx-results');
+
+    if (!_results.length) {
+      container.innerHTML = (_proxSummaryHtml || '') +
+        '<div class="v2-empty"><span>Aucune co-présence détectée avec ces critères.</span></div>';
+      return;
+    }
+
+    const sorted = [..._results].sort((a, b) => {
+      let va = a[_sortCol] ?? '';
+      let vb = b[_sortCol] ?? '';
+      if (typeof va === 'string') va = va.toLowerCase();
+      if (typeof vb === 'string') vb = vb.toLowerCase();
+      if (va === '') return 1;
+      if (vb === '') return -1;
+      const cmp = va < vb ? -1 : va > vb ? 1 : 0;
+      return _sortDir === 'asc' ? cmp : -cmp;
+    });
+
+    const total = sorted.length;
+    const maxPage = Math.max(1, Math.ceil(total / _perPage));
+    _page = Math.min(_page, maxPage);
+    const start = (_page - 1) * _perPage;
+    const end = Math.min(start + _perPage, total);
+    const pageRows = sorted.slice(start, end);
+
+    const headers = COLS.map(c => {
+      const isActive = c.key === _sortCol;
+      const icon = isActive ? (_sortDir === 'asc' ? '↑' : '↓') : '↕';
+      return `<th data-sort="${c.key}">${c.label} <span class="gpx-sort-arrow">${icon}</span></th>`;
+    }).join('') + `<th class="no-sort">Actions</th>`;
+
+    const stage = (_proxSearch || {}).stage || '';
+    const rows = pageRows.map(r => {
+      const cm = catMeta(r.category);
+      const distTone = r.min_distance_m < 200 ? 'ok' : r.min_distance_m < 1000 ? 'warn' : 'danger';
+      const dur = (() => {
+        const m = r.duration_min;
+        if (m <= 0) return '< 1 min';
+        const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60), mn = m % 60;
+        if (d > 0) return `${d}j ${h}h ${mn}min`;
+        if (h > 0) return `${h}h ${mn}min`;
+        return `${mn} min`;
+      })();
+      const mapParams = new URLSearchParams({ trackers: `${_refID},${r.tracker_id}` });
+      if (stage) mapParams.set('stage', stage);
+      return `<tr>
+        <td class="gpx-td-name">${escapeHtml(fmtName(r.name, r.dossard))}</td>
+        <td><span class="v2-chip sm ${cm.tone}">${escapeHtml(cm.label)}</span></td>
+        <td class="gpx-dist ${distTone}">${fmtDist(r.min_distance_m)}</td>
+        <td class="v2-mono v2-tnum">${dur}</td>
+        <td class="v2-mono v2-tnum">${r.closest_time || '—'}</td>
+        <td class="gpx-actions">
+          <a href="/v2/gps-map?${mapParams}">Carte</a>
+          <a href="/v2/corpus?search=${encodeURIComponent(r.name || '')}">Rushes</a>
+        </td>
+      </tr>`;
+    }).join('');
+
+    container.innerHTML = (_proxSummaryHtml || '') + `
+      <div class="gpx-table-wrap">
+        <table class="gpx-table">
+          <thead><tr>${headers}</tr></thead>
+          <tbody>${rows}</tbody>
+        </table>
+      </div>
+      <div class="gpx-pagination" id="gpx-pagination"></div>
+    `;
+
+    container.querySelectorAll('.gpx-table thead th[data-sort]').forEach(th => {
+      th.addEventListener('click', () => sortBy(th.getAttribute('data-sort')));
+    });
+
+    window.v2.pagination(el('gpx-pagination'), {
+      page: _page,
+      pages: maxPage,
+      onGoto: (p) => { _page = p; render(); },
+    });
+  }
+
+  function sortBy(col) {
+    _sortDir = (_sortCol === col && _sortDir === 'asc') ? 'desc' : 'asc';
+    _sortCol = col;
+    _page = 1;
+    localStorage.setItem(LS_SORT_COL, _sortCol);
+    localStorage.setItem(LS_SORT_DIR, _sortDir);
+    render();
+  }
+
+  // ===================================================================
+  // Bindings
+  // ===================================================================
+  el('gpx-tracker-input').addEventListener('input', (e) => showDropdown(e.target.value));
+  el('gpx-tracker-input').addEventListener('focus', (e) => showDropdown(e.target.value));
+  el('gpx-tracker-input').addEventListener('keydown', handleKey);
+  el('gpx-tracker-clear').addEventListener('click', clearTracker);
+  el('gpx-stage').addEventListener('change', () => { saveFilters(); autoSearch(); });
+  el('gpx-distance').addEventListener('change', () => { saveFilters(); autoSearch(); });
+  el('gpx-hour').addEventListener('input', saveFilters);
+  el('gpx-range').addEventListener('change', saveFilters);
+  el('gpx-btn-search').addEventListener('click', searchProximity);
+  document.addEventListener('click', (e) => { if (!e.target.closest('.gpx-ac')) hideDropdown(); });
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  ready(() => {
+    restoreFilters();
+    loadDayLabels();
+    loadTrackerList();
+  });
+})();
+</script>
+{% endblock %}

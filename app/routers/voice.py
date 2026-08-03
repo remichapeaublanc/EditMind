@@ -1,0 +1,2975 @@
+"""voice — identification vocale : clusters, cluster-groups, voice-id, selfies.
+
+Portage Jalon 2 depuis l'ancien monolithe `routes/api.py` (6285 lignes) —
+familles `/api/voice-id/*`, `/api/clusters/*`, `/api/cluster-groups/*`,
+`/api/persons/*/selfies*`, `/api/selfies/*`, `/api/persons/{consolidate,
+recompute-centroid}`. Explicitement PAS porté ici (hors périmètre voix) :
+`/api/persons` CRUD, `/api/persons/link-claims`, `/api/persons/unresolved`,
+GPS, et l'ancienne famille `/api/voice/*` (files/diarization/audio/validate/
+persons/queue) — tables `speakers_to_embed`/`voice_references` et
+`poll_and_embed.py`, workflow pré-clustering non repris par aucun audit ni
+script "sain à reprendre" de audit_archive/2_AUDIT.md §C.
+`/api/proxy/segment` (extraits vidéo de validation par speaker) et
+`/api/proxy/file/{id}` (proxy générique) ne sont pas non plus portés ici :
+malgré le paramètre `speaker_label`, ce sont des endpoints de transcodage
+ffmpeg/VAAPI partageant leur infrastructure (`proxy_utils.py`) avec le proxy
+vidéo générique — domaine média, déjà porté dans `routers/files.py`.
+
+Deux correctifs P0 appliqués pendant ce portage (cf. contexte de mission) :
+
+  P0-1 — reclustering vs. membership validé : le bug lui-même vit dans
+  scripts/voice/ingest_diar.py (run_clustering), pas dans ce router. Rien ici
+  n'assigne plus un speaker à un cluster que le clustering peut recréer.
+
+  P0-2 — centroïde de référence unique (medoid + cascade de pureté, filtre
+  is_noise, AUCUNE auto-validation) : `consolidate_all_persons`,
+  `consolidate_one_person` et `voice_id_recompute_centroid` ci-dessous
+  utilisent tous `modules.voice_helpers.compute_person_medoid_centroid` —
+  l'ancienne moyenne pondérée non filtrée (qui écrasait le medoid sans mettre
+  à jour ses métadonnées, cf. l'ancien docs/audits/recommandation_centroide_20260711.md)
+  a été supprimée, de même que l'auto-validation à similarité > 0.90 des
+  clusters pending (section 3.5 de cette recommandation : proposer un score
+  n'est pas la même chose que valider — score_clusters.py fait déjà ce
+  scoring sans jamais assigner automatiquement).
+
+Note d'infrastructure : les rafraîchissements en arrière-plan
+(score_clusters.py / compute_candidates.py / group_clusters.py) invoquent
+`python /app/scripts/voice/<script>.py` en subprocess. Ceci suppose que
+`scripts/voice/` soit monté dans le container à `/app/scripts/voice` (pas
+encore le cas dans docker-compose.yaml au moment de ce portage — seul `app/`
+y est monté ; docker-compose.yaml n'est pas un fichier de mon périmètre).
+Tant que ce montage n'existe pas, ces rafraîchissements en tâche de fond
+échoueront silencieusement (thread daemon, aucune erreur remontée à l'appelant
+HTTP) et devront être lancés manuellement.
+
+Couture (recollage post-portage par domaines) — ajoutés en fin de fichier :
+  - `GET /persons/detail` — personnes + leurs clusters vocaux (validated/
+    incertain) et stats agrégées ; domaine voix malgré le préfixe `/persons`
+    (cf. docstring de routers/persons.py, qui l'exclut explicitement).
+  - `GET /validate/queue` — file d'attente de validation des clusters vocaux
+    (speaker_clusters), pas des claims ; même raison d'exclusion côté
+    persons.py.
+"""
+
+import asyncio
+import json
+import subprocess
+import sys
+import unicodedata
+import re as _re
+from pathlib import Path
+
+import httpx
+from fastapi import APIRouter, Body, File, HTTPException, Query, UploadFile
+from fastapi.responses import FileResponse
+
+from core import config, db
+from modules import voice_helpers
+
+router = APIRouter(prefix="/api", tags=["voice"])
+
+
+def _slugify(text: str) -> str:
+    """Convert a name to a URL-safe slug. Ex: 'Participant A' → 'participant-a'"""
+    text = unicodedata.normalize("NFKD", text)
+    text = text.encode("ascii", "ignore").decode("ascii")
+    text = _re.sub(r"[^\w\s-]", "", text).strip().lower()
+    return _re.sub(r"[\s_-]+", "-", text)
+
+
+# ============================================================================
+# SPEAKER CLUSTERS — Phase 3 clustering
+# ============================================================================
+
+@router.get("/clusters/stats")
+def clusters_stats(
+    min_files: int = Query(default=3, ge=0),
+    min_speech_s: float = Query(default=0.0, ge=0),
+    min_segment_s: float = Query(default=0.0, ge=0),
+    operator: str = None,
+):
+    """Statistiques globales des clusters vocaux — avec les mêmes filtres que la liste."""
+    where_clauses = []
+    params = []
+    if min_files > 0:
+        where_clauses.append("n_files >= ?")
+        params.append(min_files)
+    if min_speech_s > 0:
+        where_clauses.append("total_speech_s >= ?")
+        params.append(min_speech_s)
+    if min_segment_s > 0:
+        where_clauses.append("""id IN (
+            SELECT DISTINCT scm2.cluster_id FROM speaker_cluster_members scm2
+            JOIN speakers s2 ON s2.id = scm2.speaker_id
+            WHERE s2.total_speech_s >= ?)""")
+        params.append(min_segment_s)
+    if operator:
+        where_clauses.append("""id IN (
+            SELECT DISTINCT scm2.cluster_id FROM speaker_cluster_members scm2
+            JOIN speakers s2 ON s2.id = scm2.speaker_id
+            JOIN files f2 ON f2.id = s2.file_id
+            WHERE f2.operator = ?)""")
+        params.append(operator)
+    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+
+    with db.get_db() as conn:
+        row = conn.execute(f"""
+            SELECT
+                COUNT(*) FILTER (WHERE status = 'pending')    AS pending,
+                COUNT(*) FILTER (WHERE status = 'validated')  AS validated,
+                COUNT(*) FILTER (WHERE status = 'rejected')   AS rejected,
+                COUNT(*) FILTER (WHERE status = 'merged')     AS merged,
+                COUNT(*) FILTER (WHERE status = 'incertain')  AS incertain
+            FROM speaker_clusters
+            {where_sql}
+        """, tuple(params)).fetchone()
+        total_pending_db = conn.execute(
+            "SELECT COUNT(*) AS n FROM speaker_clusters WHERE status = 'pending'"
+        ).fetchone()
+        covered = conn.execute(
+            "SELECT COUNT(DISTINCT speaker_id) AS n FROM speaker_cluster_members"
+        ).fetchone()
+    result = dict(row)
+    result["speakers_covered"] = covered["n"]
+    result["total_pending_unfiltered"] = total_pending_db["n"]
+    return result
+
+
+@router.get("/clusters")
+def list_clusters(
+    status: str = None,
+    sort_by: str = "total_speech_s",
+    page: int = Query(default=1, ge=1),
+    per_page: int = Query(default=20, le=100),
+    min_files: int = Query(default=3, ge=0),
+    min_speech_s: float = Query(default=30.0, ge=0),
+    min_segment_s: float = Query(default=0.0, ge=0),
+    person_id: int = None,
+    operator: str = None,
+    group_id: int = None,
+    grouped_only: bool = False,
+):
+    """Liste paginée des clusters vocaux avec filtres.
+
+    min_segment_s : filtre les clusters qui n'ont aucun segment individuel
+                    d'au moins cette durée (en secondes).
+    group_id      : afficher uniquement les clusters d'un groupe donné.
+    grouped_only  : afficher uniquement les clusters qui ont un group_id.
+    """
+    allowed_sort = {"total_speech_s", "n_files", "avg_intra_similarity", "created_at", "max_segment_s"}
+    if sort_by not in allowed_sort:
+        sort_by = "total_speech_s"
+
+    where_clauses = []
+    params = []
+    if status:
+        where_clauses.append("sc.status = ?")
+        params.append(status)
+    if min_files > 0:
+        where_clauses.append("sc.n_files >= ?")
+        params.append(min_files)
+    if min_speech_s > 0:
+        where_clauses.append("sc.total_speech_s >= ?")
+        params.append(min_speech_s)
+    if min_segment_s > 0:
+        where_clauses.append("""sc.id IN (
+            SELECT DISTINCT scm2.cluster_id FROM speaker_cluster_members scm2
+            JOIN speakers s2 ON s2.id = scm2.speaker_id
+            WHERE s2.total_speech_s >= ?)""")
+        params.append(min_segment_s)
+    if person_id is not None:
+        where_clauses.append("sc.person_id = ?")
+        params.append(person_id)
+    if operator:
+        where_clauses.append("""sc.id IN (
+            SELECT DISTINCT scm2.cluster_id FROM speaker_cluster_members scm2
+            JOIN speakers s2 ON s2.id = scm2.speaker_id
+            JOIN files f2 ON f2.id = s2.file_id
+            WHERE f2.operator = ?)""")
+        params.append(operator)
+    if group_id is not None:
+        where_clauses.append("sc.group_id = ?")
+        params.append(group_id)
+    if grouped_only:
+        where_clauses.append("sc.group_id IS NOT NULL")
+
+    where_sql = ("WHERE " + " AND ".join(where_clauses)) if where_clauses else ""
+    offset = (page - 1) * per_page
+
+    # Tri spécial pour max_segment_s (calculé via sous-requête)
+    if sort_by == "max_segment_s":
+        order_sql = "ORDER BY max_segment_s DESC NULLS LAST"
+    else:
+        order_sql = f"ORDER BY sc.{sort_by} DESC"
+
+    with db.get_db() as conn:
+        total = conn.execute(
+            f"SELECT COUNT(*) AS c FROM speaker_clusters sc {where_sql}",
+            tuple(params),
+        ).fetchone()["c"]
+
+        rows = conn.execute(f"""
+            SELECT sc.id, sc.n_speakers, sc.n_files, sc.total_speech_s,
+                   sc.avg_intra_similarity, sc.status, sc.person_id,
+                   sc.label, p.name AS person_name,
+                   gt.dossard,
+                   sc.best_match_person_id, sc.best_match_score,
+                   bmp.name AS best_match_person_name,
+                   sc.group_id,
+                   (SELECT MAX(s2.total_speech_s)
+                    FROM speaker_cluster_members scm2
+                    JOIN speakers s2 ON s2.id = scm2.speaker_id
+                    WHERE scm2.cluster_id = sc.id) AS max_segment_s
+            FROM speaker_clusters sc
+            LEFT JOIN persons p ON sc.person_id = p.id
+            LEFT JOIN persons bmp ON sc.best_match_person_id = bmp.id
+            LEFT JOIN LATERAL (
+                SELECT gt2.dossard FROM gps_trackers gt2
+                WHERE gt2.person_id = p.id ORDER BY gt2.id LIMIT 1
+            ) gt ON TRUE
+            {where_sql}
+            {order_sql}
+            LIMIT ? OFFSET ?
+        """, tuple(params) + (per_page, offset)).fetchall()
+
+    clusters = []
+    for r in rows:
+        c = dict(r)
+        c["purity_pct"] = round(c["avg_intra_similarity"] * 100) if c.get("avg_intra_similarity") else 0
+        if c.get("max_segment_s") is not None:
+            c["max_segment_s"] = round(c["max_segment_s"], 1)
+        clusters.append(c)
+
+    return {"total": total, "page": page, "per_page": per_page, "clusters": clusters}
+
+
+@router.get("/clusters/{cluster_id}")
+def get_cluster(cluster_id: int):
+    """Détail complet d'un cluster : infos, échantillons depuis fichiers distincts, membres."""
+    import json as _json
+
+    with db.get_db() as conn:
+        cluster = conn.execute("""
+            SELECT sc.id, sc.n_speakers, sc.n_files, sc.total_speech_s,
+                   sc.avg_intra_similarity, sc.status, sc.person_id, sc.label,
+                   sc.group_id, sc.best_match_person_id, sc.best_match_score,
+                   bmp.name AS best_match_person_name,
+                   scg.conflict AS group_conflict,
+                   scg.label AS group_label,
+                   scg.n_pending AS group_n_pending,
+                   scg.n_validated AS group_n_validated,
+                   (SELECT STRING_AGG(DISTINCT p2.name, ', ' ORDER BY p2.name)
+                    FROM speaker_clusters sc2
+                    JOIN persons p2 ON p2.id = sc2.person_id
+                    WHERE sc2.group_id = sc.group_id AND sc2.status = 'validated'
+                   ) AS group_conflict_names
+            FROM speaker_clusters sc
+            LEFT JOIN persons bmp ON sc.best_match_person_id = bmp.id
+            LEFT JOIN speaker_cluster_groups scg ON scg.id = sc.group_id
+            WHERE sc.id = ?
+        """, (cluster_id,)).fetchone()
+
+        if not cluster:
+            raise HTTPException(status_code=404, detail="Cluster introuvable")
+
+        all_members = conn.execute("""
+            SELECT scm.speaker_id, f.id AS file_id, f.filename, f.operator,
+                   f.extract_path, s.speaker_label, s.total_speech_s,
+                   scm.similarity_to_centroid AS similarity,
+                   ftr.wall_clock_start AT TIME ZONE 'Africa/Casablanca' AS wc_start_local
+            FROM speaker_cluster_members scm
+            JOIN speakers s ON s.id = scm.speaker_id
+            JOIN files f ON f.id = s.file_id
+            LEFT JOIN file_timing_resolved ftr ON ftr.file_id = f.id
+            WHERE scm.cluster_id = ?
+            ORDER BY scm.similarity_to_centroid DESC
+        """, (cluster_id,)).fetchall()
+
+    # 5 samples depuis des fichiers distincts — segment le plus long pour ce speaker.
+    seen_files = set()
+    samples = []
+    for m in all_members:
+        if m["file_id"] in seen_files:
+            continue
+        seen_files.add(m["file_id"])
+        d = dict(m)
+
+        start_s, end_s = 0, min(10, d.get("total_speech_s") or 10)
+        extract_path = d.get("extract_path")
+        if extract_path:
+            diar_path = Path("/lrt") / extract_path
+            diar_path = diar_path.with_suffix(".diar.json")
+            if diar_path.exists():
+                try:
+                    diar = _json.loads(diar_path.read_text())
+                    segs = [
+                        s for s in diar.get("segments", [])
+                        if s.get("speaker") == d["speaker_label"]
+                    ]
+                    if segs:
+                        best = max(segs, key=lambda s: s["end"] - s["start"])
+                        start_s = best["start"]
+                        end_s = best["end"]
+                except Exception:
+                    pass
+
+        d["start_s"] = start_s
+        d["end_s"] = end_s
+        d["match_score"] = d.pop("similarity", 0)
+        d.pop("extract_path", None)
+
+        # Calculer les heures absolues (heure Maroc) si wall_clock disponible
+        wc = d.pop("wc_start_local", None)
+        if wc is not None:
+            try:
+                from datetime import datetime as _dt, timedelta as _td
+                if hasattr(wc, "strftime"):
+                    wc_dt = wc
+                else:
+                    wc_dt = _dt.fromisoformat(str(wc)[:19])
+                abs_start = wc_dt + _td(seconds=start_s)
+                abs_end   = wc_dt + _td(seconds=end_s)
+                d["abs_start"] = abs_start.strftime("%d/%m %H:%M:%S")
+                d["abs_end"]   = abs_end.strftime("%H:%M:%S")  # heure seule (même jour)
+                d["abs_date"]  = abs_start.strftime("%d/%m/%Y")
+            except Exception:
+                d["abs_start"] = None
+                d["abs_end"] = None
+                d["abs_date"] = None
+        else:
+            d["abs_start"] = None
+            d["abs_end"] = None
+            d["abs_date"] = None
+
+        samples.append(d)
+        if len(samples) >= 5:
+            break
+
+    members = []
+    for m in all_members:
+        wc = m["wc_start_local"]
+        wc_str = None
+        if wc is not None:
+            try:
+                from datetime import datetime as _dt
+                wc_dt = wc if hasattr(wc, "strftime") else _dt.fromisoformat(str(wc)[:19])
+                wc_str = wc_dt.strftime("%d/%m %H:%M")
+            except Exception:
+                pass
+        members.append({
+            "speaker_id": m["speaker_id"],
+            "file_id": m["file_id"],
+            "filename": m["filename"],
+            "operator": m["operator"],
+            "speaker_label": m["speaker_label"],
+            "total_speech_s": m["total_speech_s"],
+            "match_score": m["similarity"],
+            "wc_start": wc_str,
+        })
+
+    result = dict(cluster)
+    result["purity"] = result.pop("avg_intra_similarity", 0)
+    result["samples"] = samples
+    result["members"] = members
+    return result
+
+
+@router.post("/clusters/{cluster_id}/assign")
+def assign_cluster(cluster_id: int, payload: dict = Body(...)):
+    """Valide, rejette ou marque incertain un cluster."""
+    action = payload.get("action")
+    if action not in ("validated", "rejected", "incertain", "skip"):
+        raise HTTPException(status_code=400, detail="action must be 'validated', 'rejected', 'incertain', or 'skip'")
+
+    if action == "skip":
+        return {"ok": True, "person_name": None, "speakers_updated": 0}
+
+    person_id = payload.get("person_id")
+    new_person_name = payload.get("new_person_name")
+    new_person_role = payload.get("new_person_role", "participant")
+
+    with db.get_db() as conn:
+        cluster = conn.execute(
+            "SELECT id FROM speaker_clusters WHERE id = ?", (cluster_id,)
+        ).fetchone()
+        if not cluster:
+            raise HTTPException(status_code=404, detail="Cluster introuvable")
+
+        if new_person_name and new_person_name.strip() and not person_id:
+            row = conn.execute(
+                "INSERT INTO persons (name, role) VALUES (?, ?) RETURNING id",
+                (new_person_name.strip(), new_person_role),
+            ).fetchone()
+            person_id = row["id"]
+
+        if action == "incertain":
+            conn.execute(
+                "UPDATE speaker_clusters SET status = 'incertain', person_id = NULL, updated_at = NOW() WHERE id = ?",
+                (cluster_id,),
+            )
+        else:
+            conn.execute(
+                "UPDATE speaker_clusters SET status = ?, person_id = ?, updated_at = NOW() WHERE id = ?",
+                (action, person_id, cluster_id),
+            )
+
+        speakers_updated = 0
+        if action == "validated" and person_id:
+            cur = conn.execute("""
+                UPDATE speakers SET person_id = ?
+                WHERE id IN (
+                    SELECT speaker_id FROM speaker_cluster_members WHERE cluster_id = ?
+                )
+            """, (person_id, cluster_id))
+            speakers_updated = cur.rowcount
+
+        # ── Mise à jour de speaker_cluster_groups si le cluster appartient à un groupe ──
+        grow = conn.execute(
+            "SELECT group_id FROM speaker_clusters WHERE id = ?", (cluster_id,)
+        ).fetchone()
+        group_id_val = grow["group_id"] if grow else None
+
+        if group_id_val is not None:
+            # Recompute counts from scratch for this group
+            counts = conn.execute("""
+                SELECT
+                    COUNT(*) FILTER (WHERE status = 'pending')   AS n_pending,
+                    COUNT(*) FILTER (WHERE status = 'validated') AS n_validated,
+                    COUNT(*) FILTER (WHERE status = 'incertain') AS n_incertain,
+                    COUNT(*) AS n_clusters
+                FROM speaker_clusters
+                WHERE group_id = ? AND status NOT IN ('rejected', 'merged')
+            """, (group_id_val,)).fetchone()
+
+            # Determine dominant person and conflict
+            val_persons = conn.execute("""
+                SELECT person_id, p.name AS person_name, COUNT(*) AS cnt
+                FROM speaker_clusters sc
+                LEFT JOIN persons p ON p.id = sc.person_id
+                WHERE sc.group_id = ? AND sc.status = 'validated' AND sc.person_id IS NOT NULL
+                GROUP BY sc.person_id, p.name
+                ORDER BY cnt DESC
+            """, (group_id_val,)).fetchall()
+
+            conflict = len(val_persons) > 1
+            dominant_pid = val_persons[0]["person_id"] if val_persons else None
+            dominant_label = val_persons[0]["person_name"] if val_persons else None
+
+            conn.execute("""
+                UPDATE speaker_cluster_groups
+                SET n_clusters   = ?,
+                    n_pending    = ?,
+                    n_validated  = ?,
+                    n_incertain  = ?,
+                    person_id    = ?,
+                    conflict     = ?,
+                    label        = ?,
+                    updated_at   = NOW()
+                WHERE id = ?
+            """, (
+                counts["n_clusters"],
+                counts["n_pending"],
+                counts["n_validated"],
+                counts["n_incertain"],
+                None if conflict else dominant_pid,
+                conflict,
+                dominant_label,
+                group_id_val,
+            ))
+
+        person_name = None
+        if person_id:
+            prow = conn.execute("SELECT name FROM persons WHERE id = ?", (person_id,)).fetchone()
+            if prow:
+                person_name = prow["name"]
+
+    return {"ok": True, "person_name": person_name, "speakers_updated": speakers_updated, "group_refreshed": group_id_val is not None}
+
+
+@router.post("/clusters/{cluster_id}/remove-from-group")
+def remove_cluster_from_group(cluster_id: int):
+    """Retire un cluster de son groupe (met group_id à NULL).
+    Utilisé pour corriger les faux positifs manuellement.
+    """
+    with db.get_db() as conn:
+        cluster = conn.execute(
+            "SELECT id, group_id FROM speaker_clusters WHERE id = ?", (cluster_id,)
+        ).fetchone()
+        if not cluster:
+            raise HTTPException(status_code=404, detail="Cluster introuvable")
+        old_group = cluster["group_id"]
+        conn.execute(
+            "UPDATE speaker_clusters SET group_id = NULL WHERE id = ?", (cluster_id,)
+        )
+        if old_group is not None:
+            conn.execute("""
+                UPDATE speaker_cluster_groups
+                SET n_clusters = n_clusters - 1, updated_at = NOW()
+                WHERE id = ?
+            """, (old_group,))
+    return {"ok": True, "cluster_id": cluster_id, "removed_from_group": old_group}
+
+
+@router.get("/clusters/{cluster_id}/suggestions")
+def cluster_suggestions(cluster_id: int):
+    """Suggestions de personnes basées sur la similarité cosinus des centroïdes.
+    Utilise voice_centroid (consolidé) si disponible, sinon moyenne des clusters."""
+    with db.get_db() as conn:
+        target = conn.execute(
+            "SELECT centroid FROM speaker_clusters WHERE id = ? AND centroid IS NOT NULL",
+            (cluster_id,),
+        ).fetchone()
+        if not target:
+            return []
+
+        t_emb = target["centroid"]
+        if isinstance(t_emb, str):
+            t_emb = [float(x) for x in t_emb.strip("[]").split(",")]
+
+        # Persons with precomputed voice_centroid
+        persons_with_vc = conn.execute("""
+            SELECT id AS person_id, name AS person_name, role, voice_centroid
+            FROM persons WHERE voice_centroid IS NOT NULL
+        """).fetchall()
+
+        fallback_rows = conn.execute("""
+            SELECT p.id AS person_id, p.name AS person_name, p.role, sc.centroid
+            FROM speaker_clusters sc
+            JOIN persons p ON sc.person_id = p.id
+            WHERE sc.status = 'validated' AND sc.centroid IS NOT NULL AND sc.id != ?
+        """, (cluster_id,)).fetchall()
+
+    from collections import defaultdict
+
+    def cosine_sim(a, b):
+        dot = sum(x * y for x, y in zip(a, b))
+        na = sum(x * x for x in a) ** 0.5
+        nb = sum(x * x for x in b) ** 0.5
+        return dot / (na * nb) if na > 1e-8 and nb > 1e-8 else 0
+
+    results = {}
+
+    # Persons with voice_centroid (priority)
+    for r in persons_with_vc:
+        vc = r["voice_centroid"]
+        if isinstance(vc, str):
+            vc = [float(x) for x in vc.strip("[]").split(",")]
+        sim = cosine_sim(t_emb, vc)
+        if sim > 0.70:
+            results[r["person_id"]] = {
+                "person_id": r["person_id"],
+                "person_name": r["person_name"],
+                "role": r["role"],
+                "similarity": round(sim, 4),
+            }
+
+    # Fallback for persons without voice_centroid
+    person_sims = defaultdict(lambda: {"sims": [], "name": "", "role": ""})
+    for r in fallback_rows:
+        pid = r["person_id"]
+        if pid in results:
+            continue
+        emb = r["centroid"]
+        if isinstance(emb, str):
+            emb = [float(x) for x in emb.strip("[]").split(",")]
+        sim = cosine_sim(t_emb, emb)
+        person_sims[pid]["sims"].append(sim)
+        person_sims[pid]["name"] = r["person_name"]
+        person_sims[pid]["role"] = r["role"]
+
+    for pid, data in person_sims.items():
+        if pid in results:
+            continue
+        avg_sim = sum(data["sims"]) / len(data["sims"])
+        if avg_sim > 0.70:
+            results[pid] = {
+                "person_id": pid,
+                "person_name": data["name"],
+                "role": data["role"],
+                "similarity": round(avg_sim, 4),
+            }
+
+    out = sorted(results.values(), key=lambda x: x["similarity"], reverse=True)
+    return out[:3]
+
+
+@router.post("/clusters/merge")
+def merge_clusters(payload: dict = Body(...)):
+    """Fusionne plusieurs clusters en un seul."""
+    cluster_ids = payload.get("cluster_ids", [])
+    person_id = payload.get("person_id")
+    label = payload.get("label")
+
+    if len(cluster_ids) < 2:
+        raise HTTPException(status_code=400, detail="Au moins 2 clusters requis")
+
+    with db.get_db() as conn:
+        # Vérifier que tous les clusters existent
+        placeholders = ",".join(["?"] * len(cluster_ids))
+        existing = conn.execute(
+            f"SELECT id FROM speaker_clusters WHERE id IN ({placeholders})",
+            tuple(cluster_ids),
+        ).fetchall()
+        if len(existing) != len(cluster_ids):
+            raise HTTPException(status_code=400, detail="Un ou plusieurs clusters introuvables")
+
+        # Récupérer tous les speakers membres avec embeddings
+        members = conn.execute(f"""
+            SELECT scm.speaker_id, s.acoustic_embedding, s.total_speech_s, s.file_id
+            FROM speaker_cluster_members scm
+            JOIN speakers s ON s.id = scm.speaker_id
+            WHERE scm.cluster_id IN ({placeholders})
+              AND s.acoustic_embedding IS NOT NULL
+        """, tuple(cluster_ids)).fetchall()
+
+        if not members:
+            raise HTTPException(status_code=400, detail="Aucun speaker avec embedding dans ces clusters")
+
+        # Calculer le nouveau centroïde en Python
+        embeddings = []
+        for m in members:
+            emb = m["acoustic_embedding"]
+            if isinstance(emb, str):
+                emb = [float(x) for x in emb.strip("[]").split(",")]
+            embeddings.append(emb)
+
+        n = len(embeddings)
+        dim = len(embeddings[0])
+        centroid = [sum(embeddings[j][i] for j in range(n)) / n for i in range(dim)]
+        # L2 normalize
+        norm = sum(x * x for x in centroid) ** 0.5
+        if norm > 1e-8:
+            centroid = [x / norm for x in centroid]
+
+        # Calculer avg_intra_similarity
+        total_sim = 0
+        for emb in embeddings:
+            dot = sum(a * b for a, b in zip(emb, centroid))
+            norm_e = sum(x * x for x in emb) ** 0.5
+            norm_c = sum(x * x for x in centroid) ** 0.5
+            if norm_e > 1e-8 and norm_c > 1e-8:
+                total_sim += dot / (norm_e * norm_c)
+        avg_sim = total_sim / n if n > 0 else 0
+
+        n_speakers = len(members)
+        n_files = len(set(m["file_id"] for m in members))
+        total_speech = sum(m["total_speech_s"] or 0 for m in members)
+        new_status = "validated" if person_id else "pending"
+
+        # Créer le nouveau cluster
+        new_cluster = conn.execute("""
+            INSERT INTO speaker_clusters
+                (centroid, n_speakers, n_files, total_speech_s, avg_intra_similarity,
+                 status, person_id, label)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            RETURNING id
+        """, (centroid, n_speakers, n_files, total_speech, avg_sim,
+              new_status, person_id, label)).fetchone()
+        new_id = new_cluster["id"]
+
+        # Migrer les membres
+        conn.execute(f"""
+            UPDATE speaker_cluster_members SET cluster_id = ?
+            WHERE cluster_id IN ({placeholders})
+        """, (new_id,) + tuple(cluster_ids))
+
+        # Recalculer similarity_to_centroid pour chaque membre
+        for m in members:
+            emb = m["acoustic_embedding"]
+            if isinstance(emb, str):
+                emb = [float(x) for x in emb.strip("[]").split(",")]
+            dot = sum(a * b for a, b in zip(emb, centroid))
+            norm_e = sum(x * x for x in emb) ** 0.5
+            norm_c = sum(x * x for x in centroid) ** 0.5
+            sim = dot / (norm_e * norm_c) if norm_e > 1e-8 and norm_c > 1e-8 else 0
+            conn.execute(
+                "UPDATE speaker_cluster_members SET similarity_to_centroid = ? WHERE speaker_id = ?",
+                (sim, m["speaker_id"]),
+            )
+
+        # Marquer les anciens clusters comme merged
+        conn.execute(f"""
+            UPDATE speaker_clusters SET status = 'merged', merged_into_id = ?, updated_at = NOW()
+            WHERE id IN ({placeholders})
+        """, (new_id,) + tuple(cluster_ids))
+
+        # Propager person_id sur les speakers si validé
+        if person_id:
+            conn.execute("""
+                UPDATE speakers SET person_id = ?
+                WHERE id IN (SELECT speaker_id FROM speaker_cluster_members WHERE cluster_id = ?)
+            """, (person_id, new_id))
+
+    return {"ok": True, "id": new_id, "n_speakers": n_speakers, "n_files": n_files,
+            "total_speech_s": total_speech}
+
+
+# ============================================================================
+# CLUSTER GROUPS
+# ============================================================================
+
+@router.get("/cluster-groups")
+def list_cluster_groups():
+    """Liste tous les groupes de clusters avec leurs métadonnées.
+    Retourne trois sections : named (personne connue), suspect (conflit), unknown (inconnu).
+    """
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT scg.id AS group_id, scg.person_id, scg.conflict,
+                   scg.n_clusters, scg.n_validated, scg.n_pending, scg.n_incertain,
+                   scg.label,
+                   p.name AS person_name,
+                   (SELECT STRING_AGG(DISTINCT p2.name, ', ' ORDER BY p2.name)
+                    FROM speaker_clusters sc2
+                    JOIN persons p2 ON p2.id = sc2.person_id
+                    WHERE sc2.group_id = scg.id AND sc2.status = 'validated'
+                   ) AS conflict_names
+            FROM speaker_cluster_groups scg
+            LEFT JOIN persons p ON p.id = scg.person_id
+            ORDER BY
+                CASE WHEN scg.conflict THEN 1 WHEN scg.person_id IS NULL THEN 3 ELSE 2 END,
+                scg.n_pending DESC
+        """).fetchall()
+
+    named   = []
+    suspect = []
+    unknown = []
+    for r in rows:
+        g = dict(r)
+        if g["conflict"]:
+            suspect.append(g)
+        elif g["person_id"] is not None:
+            named.append(g)
+        else:
+            unknown.append(g)
+
+    return {"named": named, "suspect": suspect, "unknown": unknown}
+
+
+@router.post("/cluster-groups/recompute")
+async def recompute_cluster_groups():
+    """Relance group_clusters.py pour recalculer tous les groupes depuis zéro.
+    Bloquant côté serveur (~10-30s), appeler depuis l'UI avec un spinner.
+    """
+    script = Path("/app/scripts/voice/group_clusters.py")
+    if not script.exists():
+        raise HTTPException(status_code=500, detail="Script group_clusters.py introuvable")
+
+    loop = asyncio.get_event_loop()
+    try:
+        result = await loop.run_in_executor(
+            None,
+            lambda: subprocess.run(
+                [sys.executable, str(script)],
+                capture_output=True,
+                text=True,
+                timeout=120,
+            ),
+        )
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Timeout : le recalcul a dépassé 2 minutes")
+
+    if result.returncode != 0:
+        raise HTTPException(
+            status_code=500,
+            detail=f"Erreur script : {result.stderr[-500:] if result.stderr else 'inconnu'}"
+        )
+
+    # Extraire les stats de la dernière ligne du stdout
+    lines = [l.strip() for l in result.stdout.splitlines() if l.strip()]
+    summary = lines[-1] if lines else "Recalcul terminé"
+    return {"ok": True, "summary": summary, "output": result.stdout[-1000:]}
+
+
+# ============================================================================
+# CENTROID CONSOLIDATION — persons.voice_centroid (correctif P0-2)
+# ============================================================================
+# Avant correctif : moyenne pondérée par total_speech_s, sans filtre is_noise,
+# suivie d'une auto-validation des clusters pending à similarité > 0.90.
+# Cela créait une boucle de contamination (cf. l'ancien
+# docs/audits/recommandation_centroide_20260711.md §1.3) : un faux positif
+# assigné avec beaucoup de temps de parole faisait dériver la moyenne, qui
+# auto-validait de nouveaux clusters de l'imposteur, qui faisait dériver la
+# moyenne encore plus. Après correctif : medoid + cascade de pureté (via
+# modules.voice_helpers, filtre is_noise inclus), AUCUNE auto-validation —
+# ces endpoints ne font plus que proposer un centroïde recalculé ; la
+# validation d'un cluster reste un acte humain via /clusters/{id}/assign.
+# ============================================================================
+
+@router.post("/persons/consolidate")
+def consolidate_all_persons():
+    """Calcule voice_centroid pour toutes les personnes par medoid + cascade
+    de pureté (méthode de référence unique, cf. modules.voice_helpers). Ne
+    valide plus automatiquement aucun cluster — utiliser /clusters/{id}/assign."""
+    with db.get_db() as conn:
+        person_rows = conn.execute("""
+            SELECT DISTINCT s.person_id
+            FROM speakers s
+            WHERE s.person_id IS NOT NULL
+              AND NOT s.is_noise
+              AND s.acoustic_embedding IS NOT NULL
+        """).fetchall()
+
+        persons_updated = 0
+        for r in person_rows:
+            res = voice_helpers.compute_person_medoid_centroid(conn, r["person_id"])
+            if res is not None:
+                persons_updated += 1
+
+    # Rafraîchir les scores en arrière-plan (score_clusters puis compute_candidates) —
+    # aucune assignation automatique : score_clusters.py écrit uniquement
+    # best_match_person_id/best_match_score, à valider humainement via /clusters.
+    import threading
+    def _refresh_all():
+        subprocess.run(["python", "/app/scripts/voice/score_clusters.py"], capture_output=True)
+        subprocess.run(["python", "/app/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
+    threading.Thread(target=_refresh_all, daemon=True).start()
+
+    return {
+        "persons_updated": persons_updated,
+        "method": "medoid",
+        "score_refresh": "running in background",
+    }
+
+
+@router.post("/persons/{person_id}/consolidate")
+def consolidate_one_person(person_id: int):
+    """Calcule voice_centroid pour une personne par medoid + cascade de pureté
+    (méthode de référence unique, cf. modules.voice_helpers). Ne valide plus
+    automatiquement aucun cluster — utiliser /clusters/{id}/assign."""
+    with db.get_db() as conn:
+        person = conn.execute("SELECT id, name FROM persons WHERE id = ?", (person_id,)).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne introuvable")
+
+        res = voice_helpers.compute_person_medoid_centroid(conn, person_id)
+
+    if res is None:
+        return {"voice_centroid_updated": False, "n_speakers_used": 0, "method": "medoid"}
+
+    import threading
+    def _refresh_one():
+        subprocess.run(["python", "/app/scripts/voice/score_clusters.py"], capture_output=True)
+        subprocess.run(["python", "/app/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
+    threading.Thread(target=_refresh_one, daemon=True).start()
+
+    return {
+        "voice_centroid_updated": True,
+        "n_speakers_used": res["n_speakers_used"],
+        "n_speakers_total": res["n_speakers_total"],
+        "threshold_used": res["threshold_used"],
+        "target_reached": res["target_reached"],
+        "method": "medoid",
+        "score_refresh": "running in background",
+    }
+
+
+@router.post("/persons/{person_id}/recompute-centroid")
+def voice_id_recompute_centroid(
+    person_id: int,
+    target: int = Query(default=3, ge=1, le=10, description="Min speakers pour target atteint"),
+    cascade: str = Query(default="70,50,0", description="Seuils pureté en cascade, séparés par virgule"),
+):
+    """Recalcule voice_centroid pour UNE personne en utilisant medoid + cascade adaptative.
+
+    Comportement :
+      - Si ≥ TARGET speakers à pureté ≥ seuil : medoid des embeddings → centroïde
+      - Sinon on descend la cascade (70 → 50 → 0) jusqu'à atteindre TARGET
+      - Si impossible (très peu de speakers validés) : medoid des speakers disponibles
+      - Si AUCUN speaker validé : voice_centroid inchangé (l'éventuel selfie garde le sien)
+
+    Met à jour les colonnes centroid_threshold_used, centroid_n_speakers,
+    centroid_method, centroid_computed_at, centroid_target_reached.
+    """
+    cascade_seuils = tuple(float(x) for x in cascade.split(","))
+
+    with db.get_db() as conn:
+        p = conn.execute("SELECT id, name FROM persons WHERE id = ?", [person_id]).fetchone()
+        if not p:
+            raise HTTPException(status_code=404, detail="Personne non trouvée")
+
+        res = voice_helpers.compute_person_medoid_centroid(
+            conn, person_id, target=target, cascade_seuils=cascade_seuils
+        )
+
+    if res is None:
+        return {
+            "status": "skipped",
+            "reason": "no_validated_speakers",
+            "person_id": person_id,
+            "name": p["name"],
+            "centroid_unchanged": True,
+        }
+
+    return {
+        "status": "success",
+        "person_id": person_id,
+        "name": p["name"],
+        "threshold_used": res["threshold_used"],
+        "n_speakers_used": res["n_speakers_used"],
+        "n_speakers_total": res["n_speakers_total"],
+        "target_reached": res["target_reached"],
+        "method": "medoid",
+    }
+
+
+# ============================================================================
+# VOICE IDENTIFICATION API — Phase 3/4 Endpoints
+# ============================================================================
+
+@router.get("/voice-id/stats")
+def voice_id_stats():
+    """Overview stats for the voice-id dashboard header.
+
+    total_speech_s et identified_speech_s excluent les speakers marqués is_noise
+    (= détection de bruit, musique, silence : pas à identifier). Sinon le ratio
+    pct_identified_speech était artificiellement bas (bug fixé 2026-04-20).
+
+    Les speakers marqués `is_noise` ne sont PAS à identifier, donc ils doivent
+    être exclus du dénominateur. Idem pour le numérateur (par cohérence, même si
+    un speaker is_noise ne devrait pas avoir person_id).
+    """
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT
+                (SELECT COUNT(DISTINCT person_id) FROM speakers WHERE person_id IS NOT NULL) as identified_persons,
+                (SELECT COUNT(*) FROM speakers WHERE person_id IS NOT NULL AND NOT is_noise) as identified_speakers,
+                (SELECT COUNT(*) FROM speakers WHERE person_id IS NULL AND NOT is_noise) as unidentified_speakers,
+                (SELECT COUNT(*) FROM speaker_candidates WHERE status = 'suggested') as pending_candidates,
+                (SELECT COUNT(*) FROM speaker_candidates WHERE status = 'validated') as validated_candidates,
+                (SELECT COALESCE(MAX(s_composite), 0) FROM speaker_candidates WHERE status = 'suggested') as best_score,
+                (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers
+                    WHERE person_id IS NOT NULL AND NOT is_noise) as identified_speech_s,
+                (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers
+                    WHERE NOT is_noise) as total_speech_s
+        """).fetchone()
+
+    result = dict(row) if row else {
+        "identified_persons": 0,
+        "identified_speakers": 0,
+        "unidentified_speakers": 0,
+        "pending_candidates": 0,
+        "validated_candidates": 0,
+        "best_score": 0.0,
+        "identified_speech_s": 0.0,
+        "total_speech_s": 0.0,
+    }
+    # Pct durée identifiée (0-100, 1 décimale) — exclut is_noise pour fiabilité
+    total = result.get("total_speech_s") or 0
+    identified = result.get("identified_speech_s") or 0
+    result["pct_identified_speech"] = round((identified / total) * 100, 1) if total > 0 else 0.0
+    return result
+
+
+@router.get("/voice-id/persons-summary")
+def voice_id_persons_summary(
+    limit: int = Query(default=100, le=1000),
+    offset: int = 0,
+):
+    """Returns persons with voice identification stats. Person-centric view."""
+    with db.get_db() as conn:
+        total = conn.execute("SELECT COUNT(*) as c FROM persons").fetchone()["c"]
+
+        rows = conn.execute("""
+            SELECT p.id, p.name, p.dossard, p.race_category,
+                   (p.voice_centroid IS NOT NULL) as has_centroid,
+                   (SELECT COUNT(*) FROM speakers s WHERE s.person_id = p.id) as n_validated,
+                   (SELECT COUNT(*) FROM speaker_candidates sc
+                    WHERE sc.person_id = p.id AND sc.status = 'suggested') as n_candidates,
+                   (SELECT MAX(sc.s_composite) FROM speaker_candidates sc
+                    WHERE sc.person_id = p.id AND sc.status = 'suggested') as best_composite,
+                   (SELECT MAX(sc.s_vocal) FROM speaker_candidates sc
+                    WHERE sc.person_id = p.id AND sc.status = 'suggested') as best_vocal,
+                   -- Pureté max parmi les candidats non identifiés (issu de speaker_segments, migration 016)
+                   (SELECT MAX(s.purity_pct) FROM speaker_candidates sc
+                    JOIN speakers s ON sc.speaker_id = s.id
+                    WHERE sc.person_id = p.id AND sc.status = 'suggested') as best_purity,
+                   (SELECT COALESCE(SUM(s.total_speech_s), 0) FROM speakers s
+                    WHERE s.person_id = p.id) as total_speech_s
+            FROM persons p
+            ORDER BY n_candidates DESC, best_composite DESC NULLS LAST, p.name ASC
+            LIMIT ? OFFSET ?
+        """, [limit, offset]).fetchall()
+
+    return {
+        "total": total,
+        "persons": [dict(row) for row in rows],
+    }
+
+
+@router.get("/voice-id/person/{person_id}/candidates")
+def voice_id_person_candidates(
+    person_id: int,
+    min_score: float = Query(default=0.0, ge=0.0, le=1.0),
+    limit: int = Query(default=50, le=500),
+):
+    """Returns candidates for a specific person with full context."""
+    with db.get_db() as conn:
+        candidates = conn.execute("""
+            SELECT sc.speaker_id, sc.person_id,
+                   sc.s_vocal, sc.s_gps, sc.s_cofile, sc.s_transcript, sc.s_opwin, sc.s_composite,
+                   sc.file_id, sc.detail, sc.status,
+                   f.filename, f.operator, f.shoot_date, f.duration_s,
+                   ftr.wall_clock_start,
+                   s.speaker_label, s.total_speech_s,
+                   s.purity_pct, s.total_solo_s, s.total_overlap_s,
+                   s.n_segments, s.max_concurrent_voices
+            FROM speaker_candidates sc
+            JOIN speakers s ON sc.speaker_id = s.id
+            JOIN files f ON sc.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE sc.person_id = ? AND sc.status = 'suggested'
+              AND sc.s_composite >= ?
+            ORDER BY sc.s_composite DESC
+            LIMIT ?
+        """, [person_id, min_score, limit]).fetchall()
+
+        result = []
+        for candidate in candidates:
+            cand_dict = dict(candidate)
+            speaker_id = cand_dict["speaker_id"]
+            file_id = cand_dict["file_id"]
+
+            cofile_persons = conn.execute("""
+                SELECT DISTINCT p.id, p.name FROM speakers s
+                JOIN persons p ON s.person_id = p.id
+                WHERE s.file_id = ? AND s.person_id IS NOT NULL AND s.person_id != ?
+                ORDER BY p.name
+            """, [file_id, person_id]).fetchall()
+
+            cand_dict["cofile_persons"] = [dict(p) for p in cofile_persons]
+
+            transcript_mentions = conn.execute("""
+                SELECT tnm.mention_type, tnm.mention_count, tnm.context_snippet, tnm.confidence
+                FROM transcript_name_mentions tnm
+                WHERE tnm.file_id = ? AND tnm.person_id = ?
+                ORDER BY tnm.mention_count DESC
+            """, [file_id, person_id]).fetchall()
+
+            cand_dict["transcript_mentions"] = [dict(tm) for tm in transcript_mentions]
+
+            # Top 3 alternatives : autres personnes dont le centroïde est le plus proche
+            # de l'embedding du speaker (utile pour réassignation rapide côté UI V2)
+            alternatives = conn.execute("""
+                SELECT p2.id AS person_id, p2.name, p2.dossard,
+                       ROUND((s.acoustic_embedding <=> p2.voice_centroid)::numeric, 4) AS dist,
+                       p2.centroid_n_speakers,
+                       p2.centroid_target_reached
+                FROM speakers s
+                CROSS JOIN persons p2
+                WHERE s.id = ?
+                  AND p2.id != ?
+                  AND p2.voice_centroid IS NOT NULL
+                  AND s.acoustic_embedding IS NOT NULL
+                ORDER BY s.acoustic_embedding <=> p2.voice_centroid ASC
+                LIMIT 3
+            """, [speaker_id, person_id]).fetchall()
+            cand_dict["alternatives"] = [dict(a) for a in alternatives]
+
+            result.append(cand_dict)
+
+    return {
+        "person_id": person_id,
+        "candidates": result,
+    }
+
+
+@router.get("/voice-id/unknown-groups")
+def voice_id_unknown_groups(
+    min_speakers: int = Query(default=2, ge=1, le=20),
+    limit: int = Query(default=50, le=200),
+):
+    """Returns groups of unidentified speakers by file, with context."""
+    with db.get_db() as conn:
+        groups = conn.execute("""
+            SELECT f.id as file_id, f.filename, f.operator, f.shoot_date,
+                   ftr.wall_clock_start,
+                   COUNT(s.id) as n_unidentified,
+                   COALESCE(SUM(s.total_speech_s), 0) as total_speech_s
+            FROM files f
+            JOIN speakers s ON s.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE s.person_id IS NULL
+            GROUP BY f.id, f.filename, f.operator, f.shoot_date, ftr.wall_clock_start
+            HAVING COUNT(s.id) >= ?
+            ORDER BY total_speech_s DESC
+            LIMIT ?
+        """, [min_speakers, limit]).fetchall()
+
+        result = []
+        for group in groups:
+            group_dict = dict(group)
+            file_id = group_dict["file_id"]
+
+            speakers = conn.execute("""
+                SELECT s.id, s.speaker_label, s.total_speech_s, s.acoustic_embedding IS NOT NULL as has_embedding,
+                       (SELECT MAX(sc.s_composite) FROM speaker_candidates sc
+                        WHERE sc.speaker_id = s.id AND sc.status = 'suggested') as best_candidate_score,
+                       (SELECT COUNT(*) FROM speaker_candidates sc
+                        WHERE sc.speaker_id = s.id AND sc.status = 'suggested') as n_candidates
+                FROM speakers s
+                WHERE s.file_id = ? AND s.person_id IS NULL
+                ORDER BY s.total_speech_s DESC
+            """, [file_id]).fetchall()
+
+            group_dict["speakers"] = [dict(sp) for sp in speakers]
+            result.append(group_dict)
+
+    return {
+        "groups": result,
+    }
+
+
+@router.post("/voice-id/validate")
+def voice_id_validate(payload: dict = Body(...)):
+    """Validate a speaker as a person."""
+    speaker_id = payload.get("speaker_id")
+    person_id = payload.get("person_id")
+
+    if not speaker_id or not person_id:
+        raise HTTPException(status_code=400, detail="Missing speaker_id or person_id")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("SELECT id FROM speakers WHERE id = ?", [speaker_id]).fetchone()
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker not found")
+
+        person = conn.execute("SELECT id FROM persons WHERE id = ?", [person_id]).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Person not found")
+
+        conn.execute("""
+            UPDATE speakers
+            SET person_id = ?, identification_method = 'voice_id_composite', updated_at = NOW()
+            WHERE id = ?
+        """, [person_id, speaker_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'validated', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id = ?
+        """, [speaker_id, person_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
+        """, [speaker_id, person_id])
+
+        cluster_row = conn.execute("""
+            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
+        """, [speaker_id]).fetchone()
+
+        if cluster_row:
+            cluster_id = cluster_row["cluster_id"]
+            conn.execute("""
+                UPDATE speaker_clusters
+                SET person_id = ?
+                WHERE id = ? AND person_id IS NULL
+            """, [person_id, cluster_id])
+
+        remaining = conn.execute("""
+            SELECT COUNT(*) as c FROM speaker_candidates
+            WHERE person_id = ? AND status = 'suggested'
+        """, [person_id]).fetchone()["c"]
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "person_id": person_id,
+        "remaining_candidates": remaining,
+    }
+
+
+@router.post("/voice-id/mark-as-noise")
+def voice_id_mark_as_noise(payload: dict = Body(...)):
+    """Mark a speaker as noise (non-human voice — music, silence, crowd noise, etc).
+    Sets speakers.is_noise = TRUE, nullifies person_id, rejects all pending candidates.
+    """
+    speaker_id = payload.get("speaker_id")
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="Missing speaker_id")
+
+    with db.get_db() as conn:
+        cursor = conn.execute("""
+            UPDATE speakers
+            SET is_noise = TRUE, person_id = NULL, updated_at = NOW()
+            WHERE id = ?
+        """, [speaker_id])
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail=f"Speaker {speaker_id} not found")
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND status = 'suggested'
+        """, [speaker_id])
+
+    return {"status": "success", "speaker_id": speaker_id, "is_noise": True}
+
+
+@router.post("/voice-id/reject")
+def voice_id_reject(payload: dict = Body(...)):
+    """Reject a speaker-person candidate."""
+    speaker_id = payload.get("speaker_id")
+    person_id = payload.get("person_id")
+
+    if not speaker_id or not person_id:
+        raise HTTPException(status_code=400, detail="Missing speaker_id or person_id")
+
+    with db.get_db() as conn:
+        cursor = conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id = ?
+        """, [speaker_id, person_id])
+
+        if cursor.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Candidate not found")
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "person_id": person_id,
+    }
+
+
+@router.get("/voice-id/file/{file_id}/speakers")
+def voice_id_file_speakers(file_id: int):
+    """Get all speakers in a file with their identification status and candidates."""
+    with db.get_db() as conn:
+        file_row = conn.execute("SELECT id, filename FROM files WHERE id = ?", [file_id]).fetchone()
+        if not file_row:
+            raise HTTPException(status_code=404, detail="File not found")
+
+        speakers = conn.execute("""
+            SELECT s.id, s.speaker_label, s.total_speech_s, s.person_id,
+                   p.name as person_name,
+                   (SELECT COUNT(*) FROM speaker_candidates sc
+                    WHERE sc.speaker_id = s.id AND sc.status = 'suggested') as n_candidates,
+                   (SELECT MAX(sc.s_composite) FROM speaker_candidates sc
+                    WHERE sc.speaker_id = s.id AND sc.status = 'suggested') as best_score
+            FROM speakers s
+            LEFT JOIN persons p ON s.person_id = p.id
+            WHERE s.file_id = ?
+            ORDER BY s.total_speech_s DESC
+        """, [file_id]).fetchall()
+
+        result = []
+        for speaker in speakers:
+            speaker_dict = dict(speaker)
+            speaker_id = speaker_dict["id"]
+
+            if speaker_dict["n_candidates"] and speaker_dict["n_candidates"] > 0:
+                top_candidates = conn.execute("""
+                    SELECT sc.speaker_id, sc.person_id, p.name,
+                           sc.s_vocal, sc.s_gps, sc.s_cofile, sc.s_transcript, sc.s_opwin, sc.s_composite
+                    FROM speaker_candidates sc
+                    JOIN persons p ON sc.person_id = p.id
+                    WHERE sc.speaker_id = ? AND sc.status = 'suggested'
+                    ORDER BY sc.s_composite DESC
+                    LIMIT 5
+                """, [speaker_id]).fetchall()
+
+                speaker_dict["top_candidates"] = [dict(c) for c in top_candidates]
+            else:
+                speaker_dict["top_candidates"] = []
+
+            result.append(speaker_dict)
+
+    return {
+        "file_id": file_id,
+        "filename": file_row["filename"],
+        "speakers": result,
+    }
+
+
+@router.get("/voice-id/person/{person_id}/summary")
+def voice_id_person_summary(person_id: int):
+    """Get comprehensive summary for a person's voice identification status."""
+    with db.get_db() as conn:
+        person = conn.execute("""
+            SELECT id, name, dossard, race_category, voice_centroid
+            FROM persons WHERE id = ?
+        """, [person_id]).fetchone()
+
+        if not person:
+            raise HTTPException(status_code=404, detail="Person not found")
+
+        person_dict = dict(person)
+
+        validated = conn.execute("""
+            SELECT s.id, s.speaker_label, s.total_speech_s,
+                   f.filename, f.operator, f.shoot_date,
+                   ftr.wall_clock_start
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE s.person_id = ?
+            ORDER BY f.shoot_date, ftr.wall_clock_start
+        """, [person_id]).fetchall()
+
+        person_dict["validated_speakers"] = [dict(v) for v in validated]
+
+        candidates = conn.execute("""
+            SELECT COUNT(*) as count,
+                   MAX(s_composite) as best_score,
+                   AVG(s_composite) as avg_score
+            FROM speaker_candidates
+            WHERE person_id = ? AND status = 'suggested'
+        """, [person_id]).fetchone()
+
+        person_dict["pending_candidates"] = dict(candidates) if candidates else {
+            "count": 0,
+            "best_score": None,
+            "avg_score": None,
+        }
+
+        signals = conn.execute("""
+            SELECT
+                COUNT(*) as total,
+                AVG(s_vocal) as avg_vocal,
+                AVG(s_gps) as avg_gps,
+                AVG(s_cofile) as avg_cofile,
+                AVG(s_transcript) as avg_transcript,
+                AVG(s_opwin) as avg_opwin
+            FROM speaker_candidates
+            WHERE person_id = ? AND status = 'suggested'
+        """, [person_id]).fetchone()
+
+        person_dict["signal_breakdown"] = dict(signals) if signals else {
+            "total": 0,
+            "avg_vocal": None,
+            "avg_gps": None,
+            "avg_cofile": None,
+            "avg_transcript": None,
+            "avg_opwin": None,
+        }
+
+    return person_dict
+
+
+@router.get("/voice-id/speaker/{speaker_id}/audio-info")
+def voice_id_speaker_audio_info(speaker_id: int):
+    """Audio file information for a speaker (for frontend player)."""
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT s.id as speaker_id, s.file_id, f.filename, f.extract_path,
+                   s.speaker_label, s.total_speech_s
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            WHERE s.id = ?
+        """, [speaker_id]).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+
+        r = dict(row)
+        if not r.get("extract_path"):
+            raise HTTPException(status_code=404, detail="Audio non disponible")
+
+        return r
+
+
+@router.get("/voice-id/speaker/{speaker_id}/audio")
+def voice_id_speaker_audio(speaker_id: int):
+    """Stream the FLAC audio file for a speaker."""
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT f.extract_path
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            WHERE s.id = ?
+        """, [speaker_id]).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+
+        extract_path = row["extract_path"]
+        if not extract_path:
+            raise HTTPException(status_code=404, detail="Audio non disponible")
+
+    # Build full path — outside the db context manager (don't hold connection during streaming)
+    file_path = Path(f"/lrt/{extract_path}")
+    if not file_path.exists():
+        raise HTTPException(status_code=404, detail="Fichier audio introuvable sur le disque")
+
+    return FileResponse(
+        path=str(file_path),
+        media_type="audio/flac",
+        filename=f"speaker_{speaker_id}.flac"
+    )
+
+
+@router.post("/voice-id/validate-and-refresh")
+def voice_id_validate_and_refresh(payload: dict = Body(...)):
+    """Validate a speaker-person match AND return the refreshed candidate list in one call."""
+    speaker_id = payload.get("speaker_id")
+    person_id = payload.get("person_id")
+    min_score = payload.get("min_score", 0.45)
+
+    if not speaker_id or not person_id:
+        raise HTTPException(status_code=400, detail="speaker_id et person_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("SELECT id FROM speakers WHERE id = ?", [speaker_id]).fetchone()
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+        person = conn.execute("SELECT id FROM persons WHERE id = ?", [person_id]).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne non trouvée")
+
+        conn.execute("""
+            UPDATE speakers
+            SET person_id = ?, identification_method = 'voice_id_composite', updated_at = NOW()
+            WHERE id = ?
+        """, [person_id, speaker_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'validated', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id = ?
+        """, [speaker_id, person_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
+        """, [speaker_id, person_id])
+
+        cluster_row = conn.execute("""
+            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
+        """, [speaker_id]).fetchone()
+        if cluster_row:
+            conn.execute("""
+                UPDATE speaker_clusters
+                SET person_id = ?
+                WHERE id = ? AND person_id IS NULL
+            """, [person_id, cluster_row["cluster_id"]])
+
+        # Fetch refreshed candidates for this person (full format matching /person/{id}/candidates)
+        candidates = conn.execute("""
+            SELECT sc.speaker_id, sc.person_id,
+                   sc.s_vocal, sc.s_gps, sc.s_cofile, sc.s_transcript, sc.s_opwin, sc.s_composite,
+                   sc.file_id, sc.detail, sc.status,
+                   f.filename, f.operator, f.shoot_date, f.duration_s,
+                   ftr.wall_clock_start,
+                   s.speaker_label, s.total_speech_s,
+                   s.purity_pct, s.total_solo_s, s.total_overlap_s,
+                   s.n_segments, s.max_concurrent_voices
+            FROM speaker_candidates sc
+            JOIN speakers s ON sc.speaker_id = s.id
+            JOIN files f ON sc.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE sc.person_id = ? AND sc.status = 'suggested'
+              AND sc.s_composite >= ?
+            ORDER BY sc.s_composite DESC
+            LIMIT 50
+        """, [person_id, min_score]).fetchall()
+
+        result = []
+        for candidate in candidates:
+            cand_dict = dict(candidate)
+            spk_id = cand_dict["speaker_id"]
+            fid = cand_dict["file_id"]
+
+            cofile_persons = conn.execute("""
+                SELECT DISTINCT p.id, p.name FROM speakers s
+                JOIN persons p ON s.person_id = p.id
+                WHERE s.file_id = ? AND s.person_id IS NOT NULL AND s.person_id != ?
+                ORDER BY p.name
+            """, [fid, person_id]).fetchall()
+            cand_dict["cofile_persons"] = [dict(p) for p in cofile_persons]
+
+            transcript_mentions = conn.execute("""
+                SELECT tnm.mention_type, tnm.mention_count, tnm.context_snippet, tnm.confidence
+                FROM transcript_name_mentions tnm
+                WHERE tnm.file_id = ? AND tnm.person_id = ?
+                ORDER BY tnm.mention_count DESC
+            """, [fid, person_id]).fetchall()
+            cand_dict["transcript_mentions"] = [dict(tm) for tm in transcript_mentions]
+
+            alternatives = conn.execute("""
+                SELECT p2.id AS person_id, p2.name, p2.dossard,
+                       ROUND((s.acoustic_embedding <=> p2.voice_centroid)::numeric, 4) AS dist,
+                       p2.centroid_n_speakers,
+                       p2.centroid_target_reached
+                FROM speakers s
+                CROSS JOIN persons p2
+                WHERE s.id = ?
+                  AND p2.id != ?
+                  AND p2.voice_centroid IS NOT NULL
+                  AND s.acoustic_embedding IS NOT NULL
+                ORDER BY s.acoustic_embedding <=> p2.voice_centroid ASC
+                LIMIT 3
+            """, [spk_id, person_id]).fetchall()
+            cand_dict["alternatives"] = [dict(a) for a in alternatives]
+
+            result.append(cand_dict)
+
+        remaining = conn.execute("""
+            SELECT COUNT(*) as c FROM speaker_candidates
+            WHERE person_id = ? AND status = 'suggested'
+        """, [person_id]).fetchone()["c"]
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "person_id": person_id,
+        "remaining_candidates": remaining,
+        "candidates": result,
+    }
+
+
+@router.get("/voice-id/person/{person_id}/timeline")
+def voice_id_person_timeline(person_id: int):
+    """Chronological timeline of all validated speakers for a person."""
+    with db.get_db() as conn:
+        person = conn.execute("SELECT id, name FROM persons WHERE id = ?", [person_id]).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne non trouvée")
+
+        rows = conn.execute("""
+            SELECT s.id as speaker_id, s.speaker_label, s.total_speech_s,
+                   f.id as file_id, f.filename, f.operator, f.camera, f.shoot_date,
+                   ftr.wall_clock_start, ftr.wall_clock_end
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE s.person_id = ?
+            ORDER BY ftr.wall_clock_start ASC NULLS LAST, f.shoot_date ASC
+        """, [person_id]).fetchall()
+
+        total_speech_s = sum(r["total_speech_s"] or 0.0 for r in rows)
+
+    return {
+        "person_id": person["id"],
+        "person_name": person["name"],
+        "total_validated_speech_s": round(total_speech_s, 2),
+        "n_files": len(rows),
+        "timeline": [dict(r) for r in rows],
+    }
+
+
+@router.get("/voice-id/stats/signals")
+def voice_id_stats_signals():
+    """Signal quality statistics across all suggested candidates (for threshold calibration)."""
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT
+                COUNT(*) as total,
+                AVG(s_vocal) as avg_vocal, MIN(s_vocal) as min_vocal, MAX(s_vocal) as max_vocal,
+                COUNT(CASE WHEN s_vocal IS NOT NULL THEN 1 END) as nn_vocal,
+                COUNT(CASE WHEN s_vocal > 0.5 THEN 1 END) as above_vocal,
+
+                AVG(s_gps) as avg_gps, MIN(s_gps) as min_gps, MAX(s_gps) as max_gps,
+                COUNT(CASE WHEN s_gps IS NOT NULL THEN 1 END) as nn_gps,
+                COUNT(CASE WHEN s_gps > 0.5 THEN 1 END) as above_gps,
+
+                AVG(s_cofile) as avg_cofile, MIN(s_cofile) as min_cofile, MAX(s_cofile) as max_cofile,
+                COUNT(CASE WHEN s_cofile IS NOT NULL THEN 1 END) as nn_cofile,
+                COUNT(CASE WHEN s_cofile > 0.5 THEN 1 END) as above_cofile,
+
+                AVG(s_transcript) as avg_transcript, MIN(s_transcript) as min_transcript, MAX(s_transcript) as max_transcript,
+                COUNT(CASE WHEN s_transcript IS NOT NULL THEN 1 END) as nn_transcript,
+                COUNT(CASE WHEN s_transcript > 0.5 THEN 1 END) as above_transcript,
+
+                AVG(s_opwin) as avg_opwin, MIN(s_opwin) as min_opwin, MAX(s_opwin) as max_opwin,
+                COUNT(CASE WHEN s_opwin IS NOT NULL THEN 1 END) as nn_opwin,
+                COUNT(CASE WHEN s_opwin > 0.5 THEN 1 END) as above_opwin,
+
+                AVG(s_composite) as avg_composite, MIN(s_composite) as min_composite, MAX(s_composite) as max_composite,
+                COUNT(CASE WHEN s_composite IS NOT NULL THEN 1 END) as nn_composite,
+                COUNT(CASE WHEN s_composite > 0.5 THEN 1 END) as above_composite
+            FROM speaker_candidates
+            WHERE status = 'suggested'
+        """).fetchone()
+
+        r = dict(row)
+        signals = {}
+        for sig in ["vocal", "gps", "cofile", "transcript", "opwin", "composite"]:
+            signals[f"s_{sig}"] = {
+                "avg": round(float(r[f"avg_{sig}"] or 0), 4),
+                "min": round(float(r[f"min_{sig}"] or 0), 4),
+                "max": round(float(r[f"max_{sig}"] or 0), 4),
+                "count_non_null": r[f"nn_{sig}"],
+                "count_above_05": r[f"above_{sig}"],
+            }
+
+    return {
+        "total_candidates": r["total"],
+        "signals": signals,
+    }
+
+
+@router.get("/voice-id/speaker/{speaker_id}/candidates")
+def voice_id_speaker_candidates(speaker_id: int):
+    """Get top person candidates for an unknown speaker, plus purity info and
+    nearest persons fallback (used by V2 file-mode when no formal candidate exists)."""
+    with db.get_db() as conn:
+        speaker = conn.execute("""
+            SELECT s.id, s.speaker_label, s.total_speech_s,
+                   s.file_id, f.filename, f.operator, f.shoot_date,
+                   ftr.wall_clock_start,
+                   s.purity_pct, s.total_solo_s, s.total_overlap_s,
+                   s.n_segments, s.max_concurrent_voices,
+                   (s.acoustic_embedding IS NOT NULL) AS has_embedding
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE s.id = ?
+        """, [speaker_id]).fetchone()
+
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+
+        candidates = conn.execute("""
+            SELECT sc.person_id, p.name as person_name, p.dossard,
+                   sc.s_vocal, sc.s_gps, sc.s_cofile, sc.s_transcript,
+                   sc.s_opwin, sc.s_composite, sc.detail, sc.status
+            FROM speaker_candidates sc
+            JOIN persons p ON sc.person_id = p.id
+            WHERE sc.speaker_id = ? AND sc.status = 'suggested'
+            ORDER BY sc.s_composite DESC
+            LIMIT 10
+        """, [speaker_id]).fetchall()
+
+        # Top 10 personnes les plus proches par centroïde (fallback pour mode fichier V2
+        # quand un speaker orphelin n'a aucun candidat formel dans speaker_candidates).
+        candidate_person_ids = [c["person_id"] for c in candidates]
+        exclude_clause = ""
+        exclude_params = []
+        if candidate_person_ids:
+            placeholders = ",".join(["?"] * len(candidate_person_ids))
+            exclude_clause = f" AND p2.id NOT IN ({placeholders})"
+            exclude_params = candidate_person_ids
+
+        nearest = conn.execute(f"""
+            SELECT p2.id AS person_id, p2.name, p2.dossard,
+                   ROUND((s.acoustic_embedding <=> p2.voice_centroid)::numeric, 4) AS dist,
+                   p2.centroid_n_speakers,
+                   p2.centroid_target_reached
+            FROM speakers s
+            CROSS JOIN persons p2
+            WHERE s.id = ?
+              AND p2.voice_centroid IS NOT NULL
+              AND s.acoustic_embedding IS NOT NULL
+              {exclude_clause}
+            ORDER BY s.acoustic_embedding <=> p2.voice_centroid ASC
+            LIMIT 10
+        """, [speaker_id] + exclude_params).fetchall()
+
+    s = dict(speaker)
+    return {
+        "speaker_id": s["id"],
+        "speaker_label": s["speaker_label"],
+        "total_speech_s": s["total_speech_s"],
+        "file_id": s["file_id"],
+        "filename": s["filename"],
+        "operator": s["operator"],
+        "shoot_date": s["shoot_date"],
+        "wall_clock_start": s["wall_clock_start"],
+        "purity_pct": s["purity_pct"],
+        "total_solo_s": s["total_solo_s"],
+        "total_overlap_s": s["total_overlap_s"],
+        "n_segments": s["n_segments"],
+        "max_concurrent_voices": s["max_concurrent_voices"],
+        "has_embedding": s["has_embedding"],
+        "candidates": [dict(c) for c in candidates],
+        "nearest_persons": [dict(n) for n in nearest],
+    }
+
+
+@router.get("/voice-id/file/{file_id}/context")
+def voice_id_file_context(file_id: int):
+    """Full context for a file: all speakers + transcript mentions."""
+    with db.get_db() as conn:
+        file_info = conn.execute("""
+            SELECT f.id, f.filename, f.operator, f.shoot_date,
+                   f.duration_s, ftr.wall_clock_start, ftr.wall_clock_end
+            FROM files f
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE f.id = ?
+        """, [file_id]).fetchone()
+
+        if not file_info:
+            raise HTTPException(status_code=404, detail="Fichier non trouvé")
+
+        speakers = conn.execute("""
+            SELECT s.id, s.speaker_label, s.total_speech_s,
+                   s.person_id, p.name as person_name
+            FROM speakers s
+            LEFT JOIN persons p ON s.person_id = p.id
+            WHERE s.file_id = ?
+            ORDER BY s.total_speech_s DESC
+        """, [file_id]).fetchall()
+
+        result_speakers = []
+        for sp in speakers:
+            sp_dict = dict(sp)
+            top_candidates = []
+
+            if sp_dict["person_id"] is None:
+                cands = conn.execute("""
+                    SELECT sc.person_id, p.name as person_name, sc.s_composite
+                    FROM speaker_candidates sc
+                    JOIN persons p ON sc.person_id = p.id
+                    WHERE sc.speaker_id = ? AND sc.status = 'suggested'
+                    ORDER BY sc.s_composite DESC
+                    LIMIT 3
+                """, [sp_dict["id"]]).fetchall()
+                top_candidates = [dict(c) for c in cands]
+
+            sp_dict["status"] = "identified" if sp_dict["person_id"] else "unidentified"
+            sp_dict["top_candidates"] = top_candidates
+            result_speakers.append(sp_dict)
+
+        mentions = conn.execute("""
+            SELECT p.name as person_name, tnm.person_id,
+                   tnm.mention_type, tnm.mention_count, tnm.context_snippet, tnm.confidence
+            FROM transcript_name_mentions tnm
+            JOIN persons p ON tnm.person_id = p.id
+            WHERE tnm.file_id = ?
+            ORDER BY tnm.mention_count DESC
+        """, [file_id]).fetchall()
+
+    fi = dict(file_info)
+    return {
+        "file_id": fi["id"],
+        "filename": fi["filename"],
+        "operator": fi["operator"],
+        "shoot_date": fi["shoot_date"],
+        "wall_clock_start": fi["wall_clock_start"],
+        "wall_clock_end": fi["wall_clock_end"],
+        "duration_s": fi["duration_s"],
+        "speakers": result_speakers,
+        "transcript_mentions": [dict(m) for m in mentions],
+    }
+
+
+@router.post("/voice-id/assign-speaker")
+def voice_id_assign_speaker(payload: dict = Body(...)):
+    """Assign an unknown speaker to an existing person (from unknowns tab)."""
+    speaker_id = payload.get("speaker_id")
+    person_id = payload.get("person_id")
+
+    if not speaker_id or not person_id:
+        raise HTTPException(status_code=400, detail="speaker_id et person_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("SELECT id, person_id FROM speakers WHERE id = ?", [speaker_id]).fetchone()
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+        if speaker["person_id"] is not None:
+            raise HTTPException(status_code=400, detail="Speaker déjà identifié")
+
+        person = conn.execute("SELECT id, name FROM persons WHERE id = ?", [person_id]).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne non trouvée")
+
+        conn.execute("""
+            UPDATE speakers
+            SET person_id = ?, identification_method = 'voice_id_composite', updated_at = NOW()
+            WHERE id = ?
+        """, [person_id, speaker_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'validated', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id = ?
+        """, [speaker_id, person_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
+        """, [speaker_id, person_id])
+
+        cluster_row = conn.execute("""
+            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
+        """, [speaker_id]).fetchone()
+        if cluster_row:
+            conn.execute("""
+                UPDATE speaker_clusters SET person_id = ?
+                WHERE id = ? AND person_id IS NULL
+            """, [person_id, cluster_row["cluster_id"]])
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "person_id": person_id,
+        "person_name": person["name"],
+    }
+
+
+@router.post("/voice-id/create-person")
+def voice_id_create_person(payload: dict = Body(...)):
+    """Create a new person and assign a speaker to them."""
+    name = (payload.get("name") or "").strip()
+    speaker_id = payload.get("speaker_id")
+    dossard = payload.get("dossard")
+    race_category = payload.get("race_category")
+
+    if not name or not speaker_id:
+        raise HTTPException(status_code=400, detail="name et speaker_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("""
+            SELECT id, person_id, acoustic_embedding FROM speakers WHERE id = ?
+        """, [speaker_id]).fetchone()
+
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+        if speaker["person_id"] is not None:
+            raise HTTPException(status_code=400, detail="Speaker déjà identifié")
+
+        existing = conn.execute("""
+            SELECT id FROM persons WHERE LOWER(name) = LOWER(?)
+        """, [name]).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail=f"La personne '{name}' existe déjà (id={existing['id']})")
+
+        embedding = speaker["acoustic_embedding"]
+        new_person = conn.execute("""
+            INSERT INTO persons (name, dossard, race_category, voice_centroid)
+            VALUES (?, ?, ?, ?)
+            RETURNING id
+        """, [name, dossard, race_category, embedding]).fetchone()
+
+        person_id = new_person["id"]
+
+        conn.execute("""
+            UPDATE speakers
+            SET person_id = ?, identification_method = 'voice_id_new_person', updated_at = NOW()
+            WHERE id = ?
+        """, [person_id, speaker_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND status = 'suggested'
+        """, [speaker_id])
+
+    return {
+        "status": "success",
+        "person_id": person_id,
+        "person_name": name,
+        "speaker_id": speaker_id,
+    }
+
+
+@router.post("/voice-id/recompute")
+def voice_id_recompute(payload: dict = Body(...)):
+    """Trigger recompute of speaker candidates (snowball effect after validations).
+    Runs compute_candidates.py inside the Docker container.
+    """
+    try:
+        result = subprocess.run(
+            ["python", "/app/scripts/voice/compute_candidates.py"],
+            capture_output=True, text=True, timeout=300
+        )
+        return {
+            "status": "success" if result.returncode == 0 else "error",
+            "returncode": result.returncode,
+            "stdout_tail": result.stdout[-500:] if result.stdout else "",
+            "stderr_tail": result.stderr[-500:] if result.stderr else "",
+        }
+    except subprocess.TimeoutExpired:
+        raise HTTPException(status_code=504, detail="Recompute timeout (>5min)")
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@router.get("/voice-id/export/identifications")
+def voice_id_export_identifications():
+    """Export all voice identifications as JSON for montage workflow."""
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT s.id as speaker_id, s.speaker_label, s.total_speech_s,
+                   s.identification_method,
+                   p.id as person_id, p.name as person_name, p.dossard, p.race_category,
+                   f.id as file_id, f.filename, f.operator, f.camera, f.shoot_date,
+                   f.rel_path, f.duration_s,
+                   ftr.wall_clock_start, ftr.wall_clock_end
+            FROM speakers s
+            JOIN persons p ON s.person_id = p.id
+            JOIN files f ON s.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE s.person_id IS NOT NULL
+            ORDER BY p.name, ftr.wall_clock_start ASC NULLS LAST
+        """).fetchall()
+
+    persons = {}
+    for r in rows:
+        d = dict(r)
+        pid = d["person_id"]
+        if pid not in persons:
+            persons[pid] = {
+                "person_id": pid,
+                "name": d["person_name"],
+                "dossard": d["dossard"],
+                "race_category": d["race_category"],
+                "total_speech_s": 0,
+                "n_files": 0,
+                "appearances": [],
+            }
+        persons[pid]["total_speech_s"] += d["total_speech_s"] or 0
+        persons[pid]["n_files"] += 1
+        persons[pid]["appearances"].append({
+            "file_id": d["file_id"],
+            "filename": d["filename"],
+            "rel_path": d["rel_path"],
+            "operator": d["operator"],
+            "camera": d["camera"],
+            "shoot_date": d["shoot_date"],
+            "wall_clock_start": d["wall_clock_start"],
+            "wall_clock_end": d["wall_clock_end"],
+            "speaker_label": d["speaker_label"],
+            "total_speech_s": d["total_speech_s"],
+            "identification_method": d["identification_method"],
+        })
+
+    return {
+        "total_persons": len(persons),
+        "total_identifications": len(rows),
+        "persons": sorted(persons.values(), key=lambda p: p["total_speech_s"], reverse=True),
+    }
+
+
+@router.get("/voice-id/dashboard")
+def voice_id_dashboard():
+    """Comprehensive dashboard data for voice identification progress."""
+    with db.get_db() as conn:
+        stats = conn.execute("""
+            SELECT
+                (SELECT COUNT(DISTINCT person_id) FROM speakers WHERE person_id IS NOT NULL) as identified_persons,
+                (SELECT COUNT(*) FROM speakers WHERE person_id IS NOT NULL) as identified_speakers,
+                (SELECT COUNT(*) FROM speakers WHERE person_id IS NULL) as unidentified_speakers,
+                (SELECT COUNT(*) FROM speaker_candidates WHERE status = 'suggested') as pending_candidates,
+                (SELECT COUNT(*) FROM speaker_candidates WHERE status = 'validated') as validated_candidates,
+                (SELECT COUNT(*) FROM speaker_candidates WHERE status = 'rejected') as rejected_candidates,
+                (SELECT COUNT(*) FROM persons) as total_persons,
+                (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers WHERE person_id IS NOT NULL) as identified_speech_s,
+                (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers WHERE person_id IS NULL) as unidentified_speech_s
+        """).fetchone()
+
+        top_persons = conn.execute("""
+            SELECT p.id, p.name, p.dossard,
+                   COUNT(s.id) as n_speakers,
+                   COALESCE(SUM(s.total_speech_s), 0) as total_speech_s,
+                   COUNT(DISTINCT f.shoot_date) as n_days
+            FROM persons p
+            JOIN speakers s ON s.person_id = p.id
+            JOIN files f ON s.file_id = f.id
+            GROUP BY p.id, p.name, p.dossard
+            ORDER BY total_speech_s DESC
+            LIMIT 20
+        """).fetchall()
+
+        per_day = conn.execute("""
+            SELECT f.shoot_date,
+                   COUNT(DISTINCT CASE WHEN s.person_id IS NOT NULL THEN s.id END) as identified,
+                   COUNT(DISTINCT CASE WHEN s.person_id IS NULL THEN s.id END) as unidentified
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            WHERE f.shoot_date IS NOT NULL
+            GROUP BY f.shoot_date
+            ORDER BY f.shoot_date
+        """).fetchall()
+
+    s = dict(stats)
+    total_speech = (s["identified_speech_s"] or 0) + (s["unidentified_speech_s"] or 0)
+    pct_speech = round((s["identified_speech_s"] or 0) / total_speech * 100, 1) if total_speech > 0 else 0
+
+    return {
+        "stats": s,
+        "pct_persons_identified": round(s["identified_persons"] / s["total_persons"] * 100, 1) if s["total_persons"] > 0 else 0,
+        "pct_speakers_identified": round(s["identified_speakers"] / (s["identified_speakers"] + s["unidentified_speakers"]) * 100, 1) if (s["identified_speakers"] + s["unidentified_speakers"]) > 0 else 0,
+        "pct_speech_identified": pct_speech,
+        "top_persons": [dict(p) for p in top_persons],
+        "per_day": [dict(d) for d in per_day],
+    }
+
+
+@router.get("/voice-id/unknown-speakers")
+def voice_id_unknown_speakers(
+    min_score: float = Query(default=0.0, ge=0.0, le=1.0),
+    min_speech_s: float = Query(default=5.0, ge=0.0),
+    operator: str = Query(default=None),
+    shoot_date: str = Query(default=None),
+    filename: str = Query(default=None, description="Filtre par nom de fichier (recherche partielle, insensible à la casse)"),
+    has_candidates: str = Query(default=None, description="Filter: 'yes'=with candidates, 'no'=without candidates, null=all"),
+    sort_by: str = Query(default="best_score"),
+    limit: int = Query(default=100, le=500),
+    offset: int = Query(default=0, ge=0),
+):
+    """
+    Returns unidentified speakers sorted by best candidate score (speaker-centric view).
+    """
+    with db.get_db() as conn:
+        where_clauses = [
+            "s.person_id IS NULL",
+            "s.total_speech_s >= ?",
+        ]
+        params = [min_speech_s]
+
+        if min_score > 0:
+            where_clauses.append(
+                "(SELECT MAX(sc.s_composite) FROM speaker_candidates sc "
+                "WHERE sc.speaker_id = s.id AND sc.status = 'suggested') >= ?"
+            )
+            params.append(min_score)
+
+        if operator:
+            where_clauses.append("f.operator = ?")
+            params.append(operator)
+
+        if shoot_date:
+            where_clauses.append("f.shoot_date = ?")
+            params.append(shoot_date)
+
+        if filename:
+            where_clauses.append("f.filename ILIKE ?")
+            params.append("%" + filename + "%")
+
+        if has_candidates == "yes":
+            where_clauses.append(
+                "EXISTS (SELECT 1 FROM speaker_candidates sc WHERE sc.speaker_id = s.id AND sc.status = 'suggested')"
+            )
+        elif has_candidates == "no":
+            where_clauses.append(
+                "NOT EXISTS (SELECT 1 FROM speaker_candidates sc WHERE sc.speaker_id = s.id AND sc.status = 'suggested')"
+            )
+
+        where_clause = " AND ".join(where_clauses)
+
+        count_query = f"""
+            SELECT COUNT(DISTINCT s.id) as total
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            WHERE {where_clause}
+        """
+        total = conn.execute(count_query, params).fetchone()["total"]
+
+        order_by_map = {
+            "best_score": "(SELECT MAX(sc.s_composite) FROM speaker_candidates sc WHERE sc.speaker_id = s.id AND sc.status = 'suggested') DESC NULLS LAST",
+            "speech_duration": "s.total_speech_s DESC",
+            "n_candidates": "(SELECT COUNT(*) FROM speaker_candidates sc WHERE sc.speaker_id = s.id AND sc.status = 'suggested') DESC",
+        }
+        order_by_clause = order_by_map.get(sort_by, order_by_map["best_score"])
+
+        speakers_query = f"""
+            SELECT
+                s.id as speaker_id,
+                s.speaker_label,
+                s.total_speech_s,
+                s.acoustic_embedding IS NOT NULL as has_embedding,
+                f.id as file_id,
+                f.filename,
+                f.operator,
+                f.shoot_date,
+                f.camera,
+                ftr.wall_clock_start,
+                (SELECT MAX(sc.s_composite) FROM speaker_candidates sc
+                 WHERE sc.speaker_id = s.id AND sc.status = 'suggested') as best_candidate_score,
+                (SELECT sc.person_id FROM speaker_candidates sc
+                 WHERE sc.speaker_id = s.id AND sc.status = 'suggested'
+                 ORDER BY sc.s_composite DESC LIMIT 1) as best_candidate_person_id,
+                (SELECT COUNT(*) FROM speaker_candidates sc
+                 WHERE sc.speaker_id = s.id AND sc.status = 'suggested') as n_candidates
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE {where_clause}
+            ORDER BY {order_by_clause}
+            LIMIT ? OFFSET ?
+        """
+        params_with_limit = params + [limit, offset]
+        speakers_rows = conn.execute(speakers_query, params_with_limit).fetchall()
+
+        speaker_list = [dict(row) for row in speakers_rows]
+
+        best_person_ids = [s["best_candidate_person_id"] for s in speaker_list if s["best_candidate_person_id"]]
+
+        if best_person_ids:
+            unique_ids = list(set(best_person_ids))
+            placeholders = ",".join(["?"] * len(unique_ids))
+            persons = conn.execute(
+                f"SELECT id, name, dossard FROM persons WHERE id IN ({placeholders})",
+                unique_ids
+            ).fetchall()
+            persons_map = {p["id"]: p for p in persons}
+
+            for s in speaker_list:
+                if s["best_candidate_person_id"] in persons_map:
+                    p = persons_map[s["best_candidate_person_id"]]
+                    s["best_candidate_person_name"] = p["name"]
+                    s["best_candidate_person_dossard"] = p["dossard"]
+                else:
+                    s["best_candidate_person_name"] = None
+                    s["best_candidate_person_dossard"] = None
+        else:
+            for s in speaker_list:
+                s["best_candidate_person_name"] = None
+                s["best_candidate_person_dossard"] = None
+
+        filters_where_clause = " AND ".join([
+            "s.person_id IS NULL",
+            "s.total_speech_s >= ?",
+        ])
+        filters_params = [min_speech_s]
+
+        operators = conn.execute(f"""
+            SELECT DISTINCT f.operator
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            WHERE {filters_where_clause} AND f.operator IS NOT NULL
+            ORDER BY f.operator
+        """, filters_params).fetchall()
+
+        shoot_dates = conn.execute(f"""
+            SELECT DISTINCT f.shoot_date
+            FROM speakers s
+            JOIN files f ON s.file_id = f.id
+            WHERE {filters_where_clause} AND f.shoot_date IS NOT NULL
+            ORDER BY f.shoot_date DESC
+        """, filters_params).fetchall()
+
+        return {
+            "total": total,
+            "speakers": speaker_list,
+            "filters": {
+                "operators": [row["operator"] for row in operators],
+                "shoot_dates": [row["shoot_date"] for row in shoot_dates],
+            },
+        }
+
+
+# ============================================================================
+# PERSON SELFIES — Trombinoscope
+# ============================================================================
+
+async def _transcribe_selfie_gladia(selfie_id: int, person_id: int, audio_path: Path):
+    """Transcribe a selfie audio via Gladia API (runs in background)."""
+    import logging
+    log = logging.getLogger("editmind.selfie_gladia")
+
+    try:
+        cfg = config.reload()
+        api_key = cfg["gladia"]["api_key"]
+        if api_key == "YOUR_API_KEY_HERE" or not api_key:
+            log.error("Gladia API key not configured")
+            return
+
+        GLADIA_BASE = "https://api.gladia.io/v2"
+
+        with db.get_db() as conn:
+            conn.execute(
+                "UPDATE person_selfies SET gladia_status = 'processing', updated_at = NOW() WHERE id = ?",
+                (selfie_id,))
+
+        async with httpx.AsyncClient(timeout=300) as client:
+            # Step 1: Upload audio
+            headers = {"x-gladia-key": api_key}
+            with open(audio_path, "rb") as f:
+                resp = await client.post(
+                    f"{GLADIA_BASE}/upload",
+                    headers=headers,
+                    files={"audio": (audio_path.name, f, "audio/mp4")},
+                )
+            resp.raise_for_status()
+            audio_url = resp.json()["audio_url"]
+            log.info(f"Selfie {selfie_id}: uploaded to Gladia")
+
+            # Step 2: Start transcription
+            gladia_params = cfg["gladia"].get("params", {})
+            payload = {"audio_url": audio_url, **gladia_params}
+            resp = await client.post(
+                f"{GLADIA_BASE}/pre-recorded",
+                headers={"x-gladia-key": api_key, "Content-Type": "application/json"},
+                json=payload,
+            )
+            resp.raise_for_status()
+            rdata = resp.json()
+            result_url = rdata["result_url"]
+            job_id = rdata.get("id", "")
+
+            with db.get_db() as conn:
+                conn.execute(
+                    "UPDATE person_selfies SET gladia_job_id = ?, updated_at = NOW() WHERE id = ?",
+                    (job_id, selfie_id))
+
+            log.info(f"Selfie {selfie_id}: transcription started ({job_id})")
+
+            # Step 3: Poll for result (max 10 min)
+            for _ in range(120):
+                await asyncio.sleep(5)
+                resp = await client.get(result_url, headers=headers)
+                resp.raise_for_status()
+                data = resp.json()
+                if data.get("status") == "done":
+                    break
+            else:
+                raise TimeoutError("Gladia transcription timed out after 10 minutes")
+
+            # Step 4: Save result
+            result = data
+            transcription = result.get("result", {}).get("transcription", {})
+            full_transcript = transcription.get("full_transcript", "")
+            metadata = result.get("result", {}).get("metadata", {})
+            duration_s = metadata.get("audio_duration")
+
+            with db.get_db() as conn:
+                conn.execute("""
+                    UPDATE person_selfies
+                    SET gladia_status = 'done',
+                        gladia_result = ?::jsonb,
+                        duration_s = COALESCE(?, duration_s),
+                        updated_at = NOW()
+                    WHERE id = ?
+                """, (json.dumps(result), duration_s, selfie_id))
+
+            log.info(f"Selfie {selfie_id}: transcription done ({len(full_transcript)} chars)")
+
+    except Exception as e:
+        import logging
+        log = logging.getLogger("editmind.selfie_gladia")
+        log.error(f"Selfie {selfie_id} Gladia error: {e}")
+        try:
+            with db.get_db() as conn:
+                conn.execute(
+                    "UPDATE person_selfies SET gladia_status = 'error', notes = ?, updated_at = NOW() WHERE id = ?",
+                    (str(e)[:500], selfie_id))
+        except Exception:
+            pass
+
+
+@router.post("/persons/{person_id}/selfies")
+async def upload_selfie(person_id: int, file: UploadFile = File(...)):
+    """Upload a selfie video for a person."""
+    from datetime import datetime
+
+    with db.get_db() as conn:
+        person = conn.execute(
+            "SELECT id, name FROM persons WHERE id = ?", (person_id,)
+        ).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne introuvable")
+
+    lrt_root = Path(config.get("paths.lrt_root", "/lrt"))
+    selfies_dir = config.get("paths.selfies_dir", "SELFIES")
+    slug = _slugify(person["name"])
+    person_folder = lrt_root / selfies_dir / f"{person_id}_{slug}"
+    person_folder.mkdir(parents=True, exist_ok=True)
+
+    timestamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+    ext = Path(file.filename).suffix.lower() if file.filename else ".mp4"
+    if ext not in (".mp4", ".mov", ".avi", ".mkv", ".webm", ".m4v"):
+        ext = ".mp4"
+    filename = f"{slug}_{timestamp}{ext}"
+    dest_path = person_folder / filename
+
+    contents = await file.read()
+    with open(dest_path, "wb") as f_out:
+        f_out.write(contents)
+
+    file_size = len(contents)
+
+    with db.get_db() as conn:
+        row = conn.execute(
+            """
+            INSERT INTO person_selfies (person_id, filename, original_filename, file_size_bytes, uploaded_at, created_at, updated_at)
+            VALUES (?, ?, ?, ?, NOW(), NOW(), NOW())
+            RETURNING id, person_id, filename, original_filename, file_size_bytes, uploaded_at, gladia_status, pyannote_status, vision_status
+            """,
+            (person_id, filename, file.filename, file_size),
+        ).fetchone()
+
+    selfie_data = dict(row)
+    asyncio.create_task(_transcribe_selfie_gladia(selfie_data["id"], person_id, dest_path))
+
+    return selfie_data
+
+
+@router.get("/persons/{person_id}/selfies")
+def list_selfies(person_id: int):
+    """List selfie videos for a person."""
+    with db.get_db() as conn:
+        person = conn.execute(
+            "SELECT id FROM persons WHERE id = ?", (person_id,)
+        ).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne introuvable")
+
+        rows = conn.execute(
+            """
+            SELECT id, person_id, filename, original_filename, file_size_bytes,
+                   duration_s, uploaded_at, gladia_status, pyannote_status, vision_status, notes
+            FROM person_selfies
+            WHERE person_id = ?
+            ORDER BY uploaded_at DESC
+            """,
+            (person_id,),
+        ).fetchall()
+
+    return [dict(r) for r in rows]
+
+
+@router.delete("/persons/{person_id}/selfies/{selfie_id}")
+def delete_selfie(person_id: int, selfie_id: int):
+    """Delete a selfie video."""
+    with db.get_db() as conn:
+        row = conn.execute(
+            "SELECT id, filename FROM person_selfies WHERE id = ? AND person_id = ?",
+            (selfie_id, person_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Selfie introuvable")
+
+        person = conn.execute(
+            "SELECT name FROM persons WHERE id = ?", (person_id,)
+        ).fetchone()
+
+    lrt_root = Path(config.get("paths.lrt_root", "/lrt"))
+    selfies_dir = config.get("paths.selfies_dir", "SELFIES")
+    slug = _slugify(person["name"])
+    file_path = lrt_root / selfies_dir / f"{person_id}_{slug}" / row["filename"]
+    if file_path.exists():
+        file_path.unlink()
+
+    with db.get_db() as conn:
+        conn.execute(
+            "DELETE FROM person_selfies WHERE id = ? AND person_id = ?",
+            (selfie_id, person_id),
+        )
+
+    return {"deleted": selfie_id}
+
+
+@router.get("/persons/{person_id}/selfies/{selfie_id}/video")
+def stream_selfie(person_id: int, selfie_id: int):
+    """Stream a selfie video file for in-browser preview."""
+    with db.get_db() as conn:
+        person = conn.execute(
+            "SELECT id, name FROM persons WHERE id = ?", (person_id,)
+        ).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne introuvable")
+        row = conn.execute(
+            "SELECT filename FROM person_selfies WHERE id = ? AND person_id = ?",
+            (selfie_id, person_id),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Selfie introuvable")
+
+    lrt_root = Path(config.get("paths.lrt_root", "/lrt"))
+    selfies_dir = config.get("paths.selfies_dir", "SELFIES")
+    slug = _slugify(person["name"])
+    video_path = lrt_root / selfies_dir / f"{person_id}_{slug}" / row["filename"]
+    if not video_path.exists():
+        raise HTTPException(status_code=404, detail="Fichier selfie introuvable sur le disque")
+
+    ext = video_path.suffix.lower()
+    media_type = {".mp4": "video/mp4", ".mov": "video/quicktime", ".m4v": "video/mp4",
+                  ".webm": "video/webm", ".mkv": "video/x-matroska", ".avi": "video/x-msvideo"
+                 }.get(ext, "video/mp4")
+    return FileResponse(str(video_path), media_type=media_type,
+                        headers={"Accept-Ranges": "bytes"})
+
+
+@router.post("/persons/{person_id}/selfies/{selfie_id}/queue-pyannote")
+def queue_selfie_pyannote(person_id: int, selfie_id: int):
+    """Mark a selfie as queued for Pyannote batch processing."""
+    with db.get_db() as conn:
+        row = conn.execute(
+            "SELECT id FROM person_selfies WHERE id = ? AND person_id = ?",
+            (selfie_id, person_id),
+        ).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Selfie introuvable")
+
+        updated = conn.execute(
+            """
+            UPDATE person_selfies
+            SET pyannote_status = 'queued', pyannote_queued_at = NOW(), updated_at = NOW()
+            WHERE id = ? AND person_id = ?
+            RETURNING id, pyannote_status, pyannote_queued_at
+            """,
+            (selfie_id, person_id),
+        ).fetchone()
+
+    return dict(updated)
+
+
+@router.get("/selfies/stats")
+def selfie_stats():
+    """Stats for the selfie pipeline card on the voice-id page."""
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT
+                COUNT(*) as total,
+                COUNT(CASE WHEN gladia_status = 'done' THEN 1 END) as gladia_done,
+                COUNT(CASE WHEN gladia_status = 'processing' THEN 1 END) as gladia_processing,
+                COUNT(CASE WHEN gladia_status = 'pending' THEN 1 END) as gladia_pending,
+                COUNT(CASE WHEN gladia_status = 'error' THEN 1 END) as gladia_error,
+                COUNT(CASE WHEN pyannote_status = 'done' THEN 1 END) as pyannote_done,
+                COUNT(CASE WHEN pyannote_status = 'queued' THEN 1 END) as pyannote_queued,
+                COUNT(CASE WHEN pyannote_status = 'pending' THEN 1 END) as pyannote_pending,
+                COUNT(CASE WHEN pyannote_status = 'processing' THEN 1 END) as pyannote_processing,
+                COUNT(CASE WHEN pyannote_status = 'error' THEN 1 END) as pyannote_error,
+                COUNT(DISTINCT person_id) as distinct_persons
+            FROM person_selfies
+        """).fetchone()
+
+        persons_with_centroid = conn.execute("""
+            SELECT COUNT(DISTINCT ps.person_id) as c
+            FROM person_selfies ps
+            JOIN persons p ON p.id = ps.person_id
+            WHERE ps.pyannote_status = 'done'
+              AND p.voice_centroid IS NOT NULL
+        """).fetchone()["c"]
+
+    stats = dict(row)
+    stats["persons_with_centroid_from_selfie"] = persons_with_centroid
+    return stats
+
+
+@router.post("/selfies/process-gladia")
+async def process_selfies_gladia():
+    """Manually trigger Gladia transcription for all pending selfies."""
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT ps.id, ps.person_id, ps.filename, p.name
+            FROM person_selfies ps
+            JOIN persons p ON p.id = ps.person_id
+            WHERE ps.gladia_status = 'pending'
+            ORDER BY ps.uploaded_at
+        """).fetchall()
+
+    if not rows:
+        return {"status": "nothing_to_process", "count": 0}
+
+    lrt_root = Path(config.get("paths.lrt_root", "/lrt"))
+    selfies_dir = config.get("paths.selfies_dir", "SELFIES")
+
+    launched = 0
+    for r in rows:
+        slug = _slugify(r["name"])
+        audio_path = lrt_root / selfies_dir / f"{r['person_id']}_{slug}" / r["filename"]
+        if audio_path.exists():
+            asyncio.create_task(_transcribe_selfie_gladia(r["id"], r["person_id"], audio_path))
+            launched += 1
+
+    return {"status": "started", "count": launched}
+
+
+@router.post("/selfies/queue-all-pyannote")
+def queue_all_selfies_pyannote():
+    """Queue all selfies that have Gladia done but Pyannote pending."""
+    with db.get_db() as conn:
+        result = conn.execute("""
+            UPDATE person_selfies
+            SET pyannote_status = 'queued', pyannote_queued_at = NOW(), updated_at = NOW()
+            WHERE gladia_status = 'done'
+              AND pyannote_status = 'pending'
+            RETURNING id
+        """).fetchall()
+
+    return {"queued": len(result)}
+
+
+# ============================================================================
+# VOICE IDENTIFICATION — ERROR DETECTION API (/api/voice-id/errors/*)
+# ============================================================================
+
+@router.get("/voice-id/errors/overview")
+def voice_id_errors_overview(
+    threshold: float = Query(default=0.35),
+    min_purity: float = Query(default=70.0, description="Seuil pureté pour identifier les vrais suspects (embedding propre)"),
+):
+    """Per-person stats for error detection. Shows outlier distances.
+
+    - n_suspects_hi_purity = speakers avec distance > threshold ET purity_pct >= min_purity
+      → vraies anomalies : l'embedding est propre mais pourtant loin du centroïde,
+      donc probable erreur d'identification humaine.
+    - n_suspects = ancien comptage (distance > threshold, sans filtrage pureté) pour rétrocompat.
+
+    Confirmed speakers (human_confirmed_at) sont exclus des compteurs suspects.
+    is_noise=true sont exclus partout.
+    """
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT p.id as person_id, p.name, p.dossard,
+                   COUNT(s.id) as n_speakers,
+                   ROUND(AVG(CASE WHEN s.human_confirmed_at IS NULL
+                                  THEN (s.acoustic_embedding <=> p.voice_centroid)
+                                  END)::numeric, 4) as avg_dist,
+                   ROUND(COALESCE(MAX(CASE WHEN s.human_confirmed_at IS NULL
+                                           THEN (s.acoustic_embedding <=> p.voice_centroid)
+                                           END), 0)::numeric, 4) as max_dist,
+                   ROUND(MIN(CASE WHEN s.human_confirmed_at IS NULL
+                                  THEN (s.acoustic_embedding <=> p.voice_centroid)
+                                  END)::numeric, 4) as min_dist,
+                   COUNT(CASE
+                       WHEN (s.acoustic_embedding <=> p.voice_centroid) > ?
+                         AND s.human_confirmed_at IS NULL
+                       THEN 1 END) as n_suspects,
+                   COUNT(CASE
+                       WHEN (s.acoustic_embedding <=> p.voice_centroid) > ?
+                         AND s.human_confirmed_at IS NULL
+                         AND s.purity_pct IS NOT NULL
+                         AND s.purity_pct >= ?
+                       THEN 1 END) as n_suspects_hi_purity,
+                   COUNT(CASE WHEN s.human_confirmed_at IS NOT NULL THEN 1 END) as n_confirmed
+            FROM speakers s
+            JOIN persons p ON s.person_id = p.id
+            WHERE s.person_id IS NOT NULL
+              AND NOT s.is_noise
+              AND s.acoustic_embedding IS NOT NULL
+              AND p.voice_centroid IS NOT NULL
+            GROUP BY p.id, p.name, p.dossard
+            ORDER BY n_suspects_hi_purity DESC, max_dist DESC
+        """, [threshold, threshold, min_purity]).fetchall()
+
+    return {
+        "persons": [dict(r) for r in rows],
+        "threshold": threshold,
+        "min_purity": min_purity,
+    }
+
+
+@router.get("/voice-id/errors/person/{person_id}")
+def voice_id_errors_person(person_id: int, threshold: float = Query(default=0.35)):
+    """All speakers assigned to a person with cosine distance to centroid."""
+    with db.get_db() as conn:
+        person = conn.execute("""
+            SELECT id, name, dossard,
+                   voice_centroid IS NOT NULL as has_centroid
+            FROM persons WHERE id = ?
+        """, [person_id]).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne non trouvee")
+
+        if not person["has_centroid"]:
+            return {
+                "person": {"person_id": person["id"], "name": person["name"],
+                           "dossard": person["dossard"], "n_speakers": 0, "avg_dist": None},
+                "speakers": [], "threshold": threshold
+            }
+
+        speakers = conn.execute("""
+            SELECT s.id as speaker_id, s.speaker_label, s.file_id,
+                   f.rel_path as filename, f.operator, f.shoot_date,
+                   f.creation_time, s.total_speech_s,
+                   ROUND((s.acoustic_embedding <=> p.voice_centroid)::numeric, 4) as cosine_dist,
+                   s.identification_method,
+                   s.human_confirmed_at,
+                   s.purity_pct, s.total_solo_s, s.total_overlap_s,
+                   CASE
+                     WHEN s.human_confirmed_at IS NOT NULL THEN 'confirmed'
+                     WHEN (s.acoustic_embedding <=> p.voice_centroid) > ?
+                          AND s.purity_pct IS NOT NULL AND s.purity_pct >= ?
+                       THEN 'high'
+                     WHEN (s.acoustic_embedding <=> p.voice_centroid) > ?
+                       THEN 'medium'
+                     ELSE 'normal'
+                   END as anomaly_level
+            FROM speakers s
+            JOIN persons p ON s.person_id = p.id
+            JOIN files f ON s.file_id = f.id
+            WHERE s.person_id = ?
+              AND NOT s.is_noise
+              AND s.acoustic_embedding IS NOT NULL
+              AND p.voice_centroid IS NOT NULL
+            ORDER BY (s.human_confirmed_at IS NOT NULL),
+                     (CASE WHEN s.purity_pct >= 70 AND (s.acoustic_embedding <=> p.voice_centroid) > ? THEN 0 ELSE 1 END),
+                     (s.acoustic_embedding <=> p.voice_centroid) DESC
+        """, [threshold, 70.0, threshold, person_id, threshold]).fetchall()
+
+        # Pour chaque speaker, récupérer les 3 meilleurs candidats ALTERNATIFS
+        speakers_out = []
+        for sp_row in speakers:
+            sp = dict(sp_row)
+            alts = conn.execute("""
+                SELECT p2.id AS person_id, p2.name, p2.dossard,
+                       ROUND((s.acoustic_embedding <=> p2.voice_centroid)::numeric, 4) AS dist,
+                       p2.centroid_n_speakers,
+                       p2.centroid_target_reached
+                FROM speakers s
+                CROSS JOIN persons p2
+                WHERE s.id = ?
+                  AND p2.id != ?
+                  AND p2.voice_centroid IS NOT NULL
+                ORDER BY s.acoustic_embedding <=> p2.voice_centroid ASC
+                LIMIT 3
+            """, [sp["speaker_id"], person_id]).fetchall()
+            sp["alternatives"] = [dict(a) for a in alts]
+            speakers_out.append(sp)
+        speakers = speakers_out
+
+        avg_dist = None
+        if speakers:
+            dists = [float(s["cosine_dist"]) for s in speakers]
+            avg_dist = round(sum(dists) / len(dists), 4)
+
+    return {
+        "person": {
+            "person_id": person["id"], "name": person["name"],
+            "dossard": person["dossard"],
+            "n_speakers": len(speakers), "avg_dist": avg_dist
+        },
+        "speakers": [dict(s) for s in speakers],
+        "threshold": threshold
+    }
+
+
+@router.get("/voice-id/errors/file/{file_id}")
+def voice_id_errors_file(file_id: int):
+    """All identified speakers in a file with person assignment and distances."""
+    with db.get_db() as conn:
+        file_row = conn.execute("""
+            SELECT id, rel_path, operator, shoot_date, creation_time
+            FROM files WHERE id = ?
+        """, [file_id]).fetchone()
+        if not file_row:
+            raise HTTPException(status_code=404, detail="Fichier non trouve")
+
+        speakers = conn.execute("""
+            SELECT s.id as speaker_id, s.speaker_label,
+                   s.person_id, p.name as person_name, p.dossard as person_dossard,
+                   s.total_speech_s, s.identification_method,
+                   s.human_confirmed_at,
+                   CASE WHEN s.acoustic_embedding IS NOT NULL AND p.voice_centroid IS NOT NULL
+                        THEN ROUND((s.acoustic_embedding <=> p.voice_centroid)::numeric, 4)
+                        ELSE NULL END as cosine_dist
+            FROM speakers s
+            LEFT JOIN persons p ON s.person_id = p.id
+            WHERE s.file_id = ?
+              AND s.person_id IS NOT NULL
+            ORDER BY s.speaker_label
+        """, [file_id]).fetchall()
+
+    return {
+        "file": dict(file_row),
+        "speakers": [dict(s) for s in speakers]
+    }
+
+
+@router.get("/voice-id/errors/search-files")
+def voice_id_errors_search_files(q: str = Query(min_length=2)):
+    """Search files by name pattern."""
+    pattern = "%" + q + "%"
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT f.id as file_id, f.rel_path, f.operator, f.shoot_date,
+                   COUNT(s.id) FILTER (WHERE s.person_id IS NOT NULL) as n_identified_speakers
+            FROM files f
+            LEFT JOIN speakers s ON s.file_id = f.id
+            WHERE f.rel_path ILIKE ?
+            GROUP BY f.id, f.rel_path, f.operator, f.shoot_date
+            HAVING COUNT(s.id) FILTER (WHERE s.person_id IS NOT NULL) > 0
+            ORDER BY n_identified_speakers DESC
+            LIMIT 30
+        """, [pattern]).fetchall()
+
+    return [dict(r) for r in rows]
+
+
+@router.post("/voice-id/errors/unassign")
+def voice_id_errors_unassign(payload: dict = Body(...)):
+    """Unassign a speaker from a person (revert to unidentified)."""
+    speaker_id = payload.get("speaker_id")
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="speaker_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("""
+            SELECT s.id, s.person_id, p.name as person_name
+            FROM speakers s
+            LEFT JOIN persons p ON s.person_id = p.id
+            WHERE s.id = ?
+        """, [speaker_id]).fetchone()
+
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouve")
+        if speaker["person_id"] is None:
+            raise HTTPException(status_code=400, detail="Speaker non assigne")
+
+        prev_person_id = speaker["person_id"]
+        prev_person_name = speaker["person_name"]
+
+        conn.execute("""
+            UPDATE speakers
+            SET person_id = NULL, identification_method = NULL,
+                human_confirmed_at = NULL, updated_at = NOW()
+            WHERE id = ?
+        """, [speaker_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'suggested', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id = ? AND status = 'validated'
+        """, [speaker_id, prev_person_id])
+
+        cluster_row = conn.execute("""
+            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
+        """, [speaker_id]).fetchone()
+
+        if cluster_row:
+            other = conn.execute("""
+                SELECT COUNT(*) as c FROM speaker_cluster_members scm
+                JOIN speakers s ON s.id = scm.speaker_id
+                WHERE scm.cluster_id = ? AND s.person_id = ? AND s.id != ?
+            """, [cluster_row["cluster_id"], prev_person_id, speaker_id]).fetchone()
+
+            if other["c"] == 0:
+                conn.execute("""
+                    UPDATE speaker_clusters SET person_id = NULL
+                    WHERE id = ? AND person_id = ?
+                """, [cluster_row["cluster_id"], prev_person_id])
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "previous_person_id": prev_person_id,
+        "previous_person_name": prev_person_name,
+    }
+
+
+@router.post("/voice-id/errors/confirm")
+def voice_id_errors_confirm(payload: dict = Body(...)):
+    """Mark a speaker as human-confirmed (double-checked, not an error).
+    This excludes the speaker from the suspect count even if its cosine
+    distance is above the threshold."""
+    speaker_id = payload.get("speaker_id")
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="speaker_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("""
+            SELECT s.id, s.person_id, p.name as person_name
+            FROM speakers s
+            LEFT JOIN persons p ON s.person_id = p.id
+            WHERE s.id = ?
+        """, [speaker_id]).fetchone()
+
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouve")
+        if speaker["person_id"] is None:
+            raise HTTPException(status_code=400, detail="Speaker non assigne")
+
+        conn.execute("""
+            UPDATE speakers SET human_confirmed_at = NOW(), updated_at = NOW()
+            WHERE id = ?
+        """, [speaker_id])
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "person_id": speaker["person_id"],
+        "person_name": speaker["person_name"],
+    }
+
+
+@router.post("/voice-id/errors/unconfirm")
+def voice_id_errors_unconfirm(payload: dict = Body(...)):
+    """Remove the human-confirmed flag from a speaker."""
+    speaker_id = payload.get("speaker_id")
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="speaker_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute("SELECT id FROM speakers WHERE id = ?", [speaker_id]).fetchone()
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouve")
+
+        conn.execute("""
+            UPDATE speakers SET human_confirmed_at = NULL, updated_at = NOW()
+            WHERE id = ?
+        """, [speaker_id])
+
+    return {"status": "success", "speaker_id": speaker_id}
+
+
+# --- Couture (voir docstring) ---
+
+@router.get("/persons/detail")
+def persons_detail():
+    """Personnes avec leurs clusters et stats agrégées."""
+    with db.get_db() as conn:
+        persons = conn.execute(
+            "SELECT id, name, role, voice_centroid IS NOT NULL AS voice_centroid_computed FROM persons ORDER BY name"
+        ).fetchall()
+
+        clusters = conn.execute("""
+            SELECT sc.person_id, sc.id, sc.status, sc.n_files, sc.total_speech_s, sc.avg_intra_similarity
+            FROM speaker_clusters sc
+            WHERE sc.person_id IS NOT NULL
+              AND sc.status IN ('validated', 'incertain')
+            ORDER BY sc.person_id, sc.total_speech_s DESC
+        """).fetchall()
+
+    from collections import defaultdict
+    by_person = defaultdict(list)
+    for c in clusters:
+        by_person[c["person_id"]].append(dict(c))
+
+    result = []
+    for p in persons:
+        pid = p["id"]
+        pclusters = by_person.get(pid, [])
+        total_files = sum(c["n_files"] for c in pclusters)
+        total_speech = sum(c["total_speech_s"] for c in pclusters)
+        result.append({
+            "id": pid,
+            "name": p["name"],
+            "role": p["role"],
+            "voice_centroid_computed": p["voice_centroid_computed"],
+            "clusters": pclusters,
+            "total_clusters": len(pclusters),
+            "total_files": total_files,
+            "total_speech_s": total_speech,
+        })
+
+    return result
+
+
+@router.get("/validate/queue")
+def validate_queue(
+    skip: int = Query(default=0, ge=0),
+    limit: int = Query(default=1, ge=1, le=10),
+):
+    """Clusters à valider, triés par durée totale décroissante (impact max en premier)."""
+    with db.get_db() as conn:
+        total = conn.execute(
+            "SELECT COUNT(*) AS c FROM speaker_clusters WHERE status = 'pending' AND total_speech_s >= 30"
+        ).fetchone()["c"]
+
+        rows = conn.execute("""
+            SELECT sc.id, sc.n_speakers, sc.n_files, sc.total_speech_s,
+                   sc.avg_intra_similarity, sc.status, sc.label, sc.person_id
+            FROM speaker_clusters sc
+            WHERE sc.status = 'pending' AND sc.total_speech_s >= 30
+            ORDER BY sc.total_speech_s DESC
+            LIMIT ? OFFSET ?
+        """, (limit, skip)).fetchall()
+
+    if not rows:
+        return {"total": total, "skip": skip, "cluster": None}
+
+    cluster_row = dict(rows[0])
+    cluster_id = cluster_row["id"]
+
+    # Get top suggestion
+    top_suggestion = None
+    try:
+        from collections import defaultdict
+        with db.get_db() as conn:
+            target = conn.execute(
+                "SELECT centroid FROM speaker_clusters WHERE id = ? AND centroid IS NOT NULL",
+                (cluster_id,),
+            ).fetchone()
+
+            if target:
+                t_emb = target["centroid"]
+                if isinstance(t_emb, str):
+                    t_emb = [float(x) for x in t_emb.strip("[]").split(",")]
+
+                # Use voice_centroid from persons
+                prows = conn.execute("""
+                    SELECT id, name, voice_centroid FROM persons
+                    WHERE voice_centroid IS NOT NULL
+                """).fetchall()
+
+                best_sim, best_person = 0, None
+                for pr in prows:
+                    vc = pr["voice_centroid"]
+                    if isinstance(vc, str):
+                        vc = [float(x) for x in vc.strip("[]").split(",")]
+                    dot = sum(a * b for a, b in zip(t_emb, vc))
+                    na = sum(x * x for x in t_emb) ** 0.5
+                    nb = sum(x * x for x in vc) ** 0.5
+                    sim = dot / (na * nb) if na > 1e-8 and nb > 1e-8 else 0
+                    if sim > best_sim:
+                        best_sim = sim
+                        best_person = pr
+
+                if best_person and best_sim > 0.5:
+                    top_suggestion = {
+                        "person_id": best_person["id"],
+                        "person_name": best_person["name"],
+                        "confidence": round(best_sim, 4),
+                    }
+    except Exception:
+        pass
+
+    # Get samples (reuse cluster detail logic - top 3 from distinct files)
+    samples = []
+    with db.get_db() as conn:
+        members = conn.execute("""
+            SELECT f.id AS file_id, f.filename,
+                   scm.similarity_to_centroid AS similarity
+            FROM speaker_cluster_members scm
+            JOIN speakers s ON s.id = scm.speaker_id
+            JOIN files f ON f.id = s.file_id
+            WHERE scm.cluster_id = ?
+            ORDER BY scm.similarity_to_centroid DESC
+            LIMIT 20
+        """, (cluster_id,)).fetchall()
+
+    seen = set()
+    for m in members:
+        if m["file_id"] in seen:
+            continue
+        seen.add(m["file_id"])
+        samples.append({
+            "file_id": m["file_id"],
+            "filename": m["filename"],
+            "audio_url": f"/api/voice/audio/{m['file_id']}",
+        })
+        if len(samples) >= 3:
+            break
+
+    return {
+        "total": total,
+        "skip": skip,
+        "cluster": {
+            "id": cluster_id,
+            "label": cluster_row.get("label") or "",
+            "duration_s": cluster_row["total_speech_s"],
+            "file_count": cluster_row["n_files"],
+            "purity": round(cluster_row["avg_intra_similarity"] * 100) if cluster_row.get("avg_intra_similarity") else 0,
+            "status": cluster_row["status"],
+            "top_suggestion": top_suggestion,
+            "samples": samples,
+        },
+    }
+
+
+# Seul rescapé de la famille legacy /voice/* (les 5 autres endpoints sont abandonnés,
+# cf. DECISIONS/0003) : reclassé utilitaire média, il sert les extraits audio joués par voice_clusters.html.
+@router.get("/voice/audio/{file_id}")
+def voice_audio(file_id: int):
+    """Sert le fichier FLAC depuis /lrt/ pour lecture dans le navigateur."""
+    with db.get_db() as conn:
+        row = conn.execute(
+            "SELECT extract_path FROM files WHERE id = ?",
+            (file_id,)
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Fichier introuvable")
+
+    extract_path = row["extract_path"]
+    candidates = [
+        Path("/lrt") / extract_path,
+        Path("/lrt") / extract_path.lstrip("/"),
+    ]
+    audio_path = next((p for p in candidates if p.exists()), None)
+    if not audio_path:
+        raise HTTPException(status_code=404, detail="Fichier audio introuvable")
+
+    return FileResponse(
+        str(audio_path),
+        media_type="audio/flac",
+        headers={"Accept-Ranges": "bytes"},
+    )

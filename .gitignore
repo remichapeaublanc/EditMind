@@ -1,0 +1,25 @@
+# Secrets
+.env
+config/config.yaml
+
+# Données locales
+data/
+
+# Python
+__pycache__/
+*.pyc
+venv/
+.venv/
+
+# Logs
+*.log
+
+# OS / IDE
+.DS_Store
+.idea/
+.vscode/
+
+# NOTE : l'ancien .gitignore d'EditMind_v0 excluait explicitement ingest_diar.py
+# (et d'autres .py) du suivi Git — une erreur grave qui a fait perdre le vrai code
+# de prod hors de tout contrôle de version. Aucune exclusion de fichier .py ici,
+# volontairement.

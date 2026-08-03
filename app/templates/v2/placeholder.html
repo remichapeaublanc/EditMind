@@ -1,0 +1,26 @@
+{% extends "v2/base.html" %}
+
+{% block title %}{{ page_title or 'EditMind v2' }}{% endblock %}
+
+{% block content %}
+<div style="padding: var(--sp-8); max-width: 720px;">
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow" style="color: var(--m-voice);">
+        <span style="width:6px;height:6px;border-radius:50%;background:currentColor;display:inline-block;"></span>
+        {{ module_label or 'Placeholder' }}
+      </div>
+      <h1 class="v2-page-heading">{{ page_title or 'Page en construction' }}</h1>
+      <p class="v2-page-subtitle">
+        Cette page suivra le même système visuel. Le gabarit est prêt :
+        en-tête avec module coloré, barre de stats personnalisable, grille de contenus.
+      </p>
+    </div>
+  </div>
+
+  <div style="display: flex; gap: var(--sp-3); margin-top: var(--sp-6);">
+    <a href="/" class="v2-btn primary v2-btn-md">Retour au tableau de bord</a>
+    <a href="/styleguide" class="v2-btn secondary v2-btn-md">Voir le styleguide</a>
+  </div>
+</div>
+{% endblock %}

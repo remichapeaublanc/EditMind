@@ -1,0 +1,171 @@
+/* EditMind v2 — page dashboard.html
+   Extrait du <style> embarqué de la page (portage EditMind_v0 -> EditMind, Jalon 2).
+   La couleur de chaque module (--mod-c) est injectée en inline-style par le JS de la
+   page depuis la couleur retournée par GET /api/dashboard (donnée dynamique, pas de
+   valeur en dur ici) — donc pas de règle .dash-module-card.module-xxx par module.
+*/
+
+/* ============ Dashboard : page layout ============ */
+.dash-root {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+@media (max-width: 899.98px) {
+  .dash-root { gap: var(--sp-4); }
+}
+
+/* ============ Avancement par module ============ */
+.dash-section-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.dash-section-head h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 600;
+  letter-spacing: -0.2px;
+  color: var(--text);
+}
+.dash-section-head-hint {
+  margin-left: auto;
+  font-size: 12px;
+  color: var(--text-3);
+}
+
+.dash-modules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+  gap: 12px;
+}
+@media (max-width: 599.98px) {
+  .dash-modules { grid-template-columns: 1fr; }
+}
+
+.dash-module-card {
+  display: block;
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  padding: 16px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-sm);
+  transition: border-color .15s, box-shadow .15s, transform .08s;
+  color: inherit;
+  font-family: inherit;
+}
+.dash-module-card:hover {
+  border-color: var(--border-strong);
+  box-shadow: var(--shadow-md);
+}
+.dash-module-card:focus-visible {
+  outline: 2px solid var(--accent-ring);
+  outline-offset: 2px;
+}
+.dash-module-card:active { transform: scale(0.99); }
+.dash-module-card[aria-disabled="true"] {
+  cursor: default;
+}
+
+.dash-module-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.dash-module-icon {
+  width: 34px;
+  height: 34px;
+  border-radius: 10px;
+  background: color-mix(in oklch, var(--mod-c) 18%, transparent);
+  color: var(--mod-c);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  font-size: 16px;
+}
+.dash-module-meta {
+  flex: 1;
+  min-width: 0;
+}
+.dash-module-label {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--text);
+}
+.dash-module-note {
+  font-size: 11.5px;
+  color: var(--text-3);
+  margin-top: 2px;
+}
+.dash-module-pct {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--mod-c);
+  flex-shrink: 0;
+}
+.dash-module-bar {
+  height: 4px;
+  background: var(--surface-3);
+  border-radius: 2px;
+  margin-top: 12px;
+  overflow: hidden;
+}
+.dash-module-bar-fill {
+  height: 100%;
+  background: var(--mod-c);
+  border-radius: 2px;
+  width: 0;
+  transition: width .4s ease-out;
+}
+
+/* ============ Two columns : activity + next steps ============ */
+.dash-two-col {
+  display: grid;
+  grid-template-columns: 1.4fr 1fr;
+  gap: 16px;
+}
+@media (max-width: 899.98px) {
+  .dash-two-col { grid-template-columns: 1fr; }
+}
+
+/* Activity card */
+.dash-activity-card { padding: 0; }
+.dash-activity-head {
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--border);
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.dash-activity-head h3 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+
+.dash-activity-list {
+  display: flex;
+  flex-direction: column;
+}
+
+/* Next steps */
+.dash-next-card { padding: 18px; }
+.dash-next-card h3 {
+  margin: 0 0 14px;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+}
+.dash-next-list {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}

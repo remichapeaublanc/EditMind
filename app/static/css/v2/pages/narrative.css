@@ -1,0 +1,330 @@
+/* EditMind v2 — page narrative.html ("Narratif")
+   Extrait du <style> embarqué de la page (portage EditMind_v0 -> EditMind, Jalon 2).
+   Classes scoped .nv-* — s'inspire du pattern voice_persons.html : utilise .v2-card /
+   .v2-btn / .v2-chip pour la coherence visuelle et ne definit ici QUE ce qui est
+   specifique au module narratif.
+
+   Module color : --m-narration (rose).
+   Statuts de sequence -> couleurs semantiques :
+     draft     -> --info (bleu)
+     populated -> --warn (orange)
+     validated -> --ok   (vert)
+*/
+
+.nv-page { display: flex; flex-direction: column; gap: var(--sp-5); padding-bottom: var(--sp-12); }
+.nv-eyebrow-icon { color: var(--m-narration); display: inline-flex; }
+
+/* ─── Top bar de la page (.v2-card pad-none + layout split) ─── */
+.nv-pageheader {
+  display: flex; align-items: flex-start; justify-content: space-between;
+  gap: var(--sp-4); flex-wrap: wrap;
+  padding: var(--sp-4) var(--sp-5);
+}
+.nv-pageheader h1 {
+  margin: 0 0 var(--sp-2); font-size: var(--fs-xl); font-weight: 600;
+  letter-spacing: -0.2px; color: var(--text);
+  display: flex; align-items: center; gap: var(--sp-2);
+}
+.nv-header-right {
+  display: flex; flex-direction: column; gap: var(--sp-2);
+  align-items: flex-end;
+}
+.nv-header-ours { display: flex; align-items: center; gap: var(--sp-2); flex-wrap: wrap; }
+.nv-header-actions { display: flex; gap: var(--sp-2); flex-wrap: wrap; }
+
+/* ─── Sélecteurs sequence + version (top bar) ─────────────────── */
+.nv-controls-row {
+  display: flex; align-items: center; gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+.nv-controls-label {
+  font-size: var(--fs-xs); color: var(--text-3);
+  text-transform: uppercase; letter-spacing: 0.8px; font-weight: 600;
+}
+.nv-select {
+  height: 32px; padding: 0 10px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text); font-size: var(--fs-sm);
+  font-family: var(--font-ui);
+  cursor: pointer; outline: none;
+  transition: border-color .12s;
+}
+.nv-select:hover { border-color: var(--border-strong); }
+.nv-select:focus { border-color: var(--accent); }
+
+/* ─── Stats inline (header) ─────────────────────────────────── */
+.nv-stats-inline {
+  display: flex; gap: var(--sp-4); flex-wrap: wrap;
+  font-size: var(--fs-sm); color: var(--text-3);
+  font-family: var(--font-mono);
+}
+.nv-stats-inline strong { color: var(--text); font-weight: 600; }
+.nv-stats-inline .nv-stat-draft     { color: var(--info); }
+.nv-stats-inline .nv-stat-populated { color: var(--warn); }
+.nv-stats-inline .nv-stat-validated { color: var(--ok); }
+
+/* ─── Card section (zone de l'UI) — utilise .v2-card pad-none ── */
+/* On surcharge juste le head/body pour aligner avec voice_persons */
+.nv-section-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+  flex-wrap: wrap;
+}
+.nv-section-title {
+  margin: 0; font-size: var(--fs-md); font-weight: 600;
+  color: var(--text); letter-spacing: -0.1px;
+  display: flex; align-items: center; gap: var(--sp-2);
+}
+.nv-section-subtitle {
+  margin-top: 2px; font-size: var(--fs-xs); color: var(--text-3);
+}
+.nv-section-actions { display: flex; gap: var(--sp-2); align-items: center; flex-wrap: wrap; }
+.nv-section-body { padding: var(--sp-4); }
+.nv-section-empty {
+  text-align: center; padding: var(--sp-6); color: var(--text-3);
+  font-size: var(--fs-sm); font-style: italic;
+}
+
+/* ─── Zone "Mes sequences" (pele-mele) ──────────────────────── */
+.nv-seq-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: var(--sp-3);
+}
+.nv-seq-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--sp-3) var(--sp-4);
+  cursor: pointer;
+  transition: border-color .15s, background .12s, transform .08s;
+  display: flex; flex-direction: column; gap: var(--sp-2);
+}
+.nv-seq-card:hover  { background: var(--surface-2); border-color: var(--border-strong); }
+.nv-seq-card:active { transform: scale(0.99); }
+.nv-seq-card.status-draft     { border-left-color: var(--info); }
+.nv-seq-card.status-populated { border-left-color: var(--warn); }
+.nv-seq-card.status-validated { border-left-color: var(--ok); }
+.nv-seq-card-title {
+  font-size: var(--fs-base); font-weight: 600; color: var(--text);
+  line-height: 1.3;
+}
+.nv-seq-card-axis {
+  font-size: var(--fs-xs); color: var(--text-3);
+  font-family: var(--font-mono);
+}
+.nv-seq-card-synopsis {
+  font-size: var(--fs-sm); color: var(--text-2); line-height: 1.4;
+  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+.nv-seq-card-meta {
+  display: flex; gap: var(--sp-1); flex-wrap: wrap; margin-top: 2px;
+}
+
+/* ─── Zone "Mon film par actes" (3 colonnes drag-and-drop) ──── */
+.nv-acts-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: var(--sp-3);
+}
+@media (max-width: 1099.98px) { .nv-acts-grid { grid-template-columns: 1fr; } }
+.nv-act-col {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--sp-3);
+  min-height: 200px;
+  display: flex; flex-direction: column;
+  transition: border-color .15s, background .15s;
+}
+.nv-act-col.is-drag-over {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.nv-act-col.is-orphan { background: var(--warn-soft); }
+.nv-act-header {
+  display: flex; gap: var(--sp-2); align-items: baseline;
+  padding-bottom: var(--sp-2);
+  margin-bottom: var(--sp-2);
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  font-size: var(--fs-sm); font-weight: 600;
+}
+.nv-act-position {
+  font-size: var(--fs-xs); font-family: var(--font-mono);
+  color: var(--text-3);
+  background: var(--surface-3); padding: 1px 6px; border-radius: var(--r-xs);
+}
+.nv-act-body {
+  display: flex; flex-direction: column; gap: var(--sp-2); flex: 1;
+}
+.nv-act-empty {
+  color: var(--text-4); font-size: var(--fs-xs); font-style: italic;
+  text-align: center; padding: var(--sp-5);
+  border: 1px dashed var(--border); border-radius: var(--r-sm);
+}
+.nv-seq-card[draggable="true"] { cursor: grab; }
+.nv-seq-card[draggable="true"]:active { cursor: grabbing; }
+.nv-seq-card.is-dragging { opacity: 0.5; }
+
+/* Variant compact 1-ligne (zone "Mon film par actes") : titre + chips inline */
+.nv-seq-card.is-row {
+  flex-direction: row;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-2) var(--sp-3);
+}
+.nv-seq-card.is-row .nv-seq-card-title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-sm);
+}
+
+/* ─── Inputs et labels (style coherent fond fonce / texte clair) ── */
+.nv-input {
+  width: 100%;
+  padding: 8px 10px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-sm);
+  outline: none;
+  transition: border-color .12s;
+}
+.nv-input:focus { border-color: var(--accent); }
+.nv-input::placeholder { color: var(--text-4); }
+textarea.nv-input { resize: vertical; min-height: 60px; }
+.nv-label {
+  display: block;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  text-transform: uppercase;
+  letter-spacing: 0.5px;
+  font-weight: 600;
+  margin-bottom: 4px;
+}
+
+/* ─── Notation 5 étoiles cliquables ──────────────────────────── */
+.nv-stars { display: inline-flex; gap: 4px; align-items: center; }
+.nv-star {
+  background: transparent; border: none; cursor: pointer;
+  color: var(--text-4); font-size: 22px; line-height: 1; padding: 2px;
+  transition: color .12s, transform .08s;
+}
+.nv-star:hover { transform: scale(1.15); }
+.nv-star.is-on { color: var(--warn); }
+.nv-stars-clear {
+  margin-left: 8px; font-size: var(--fs-xs); color: var(--text-3);
+  background: transparent; border: none; cursor: pointer;
+  text-decoration: underline; text-underline-offset: 2px;
+}
+.nv-stars-clear:hover { color: var(--text); }
+
+/* ─── Modales (utilise .v2-card en surface) ─────────────────── */
+.nv-modal-overlay {
+  position: fixed; inset: 0; z-index: 1000;
+  background: rgba(0,0,0,0.5);
+  display: none; align-items: center; justify-content: center;
+  padding: var(--sp-4);
+}
+.nv-modal-overlay.is-open { display: flex; }
+.nv-modal {
+  background: var(--surface); border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  max-width: 720px; width: 100%; max-height: 90vh;
+  display: flex; flex-direction: column;
+  overflow: hidden;
+}
+.nv-modal-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--sp-3) var(--sp-4);
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.nv-modal-title { margin: 0; font-size: var(--fs-md); font-weight: 600; color: var(--text); }
+.nv-modal-close {
+  width: 28px; height: 28px; border: none; background: transparent;
+  color: var(--text-3); cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  border-radius: var(--r-xs); font-size: 16px;
+}
+.nv-modal-close:hover { background: var(--surface-3); color: var(--text); }
+.nv-modal-body {
+  flex: 1; overflow-y: auto;
+  padding: var(--sp-4);
+}
+.nv-modal-field { margin-bottom: var(--sp-3); }
+.nv-modal-field label {
+  display: block; font-size: var(--fs-xs); color: var(--text-3);
+  text-transform: uppercase; letter-spacing: 0.5px;
+  font-weight: 600; margin-bottom: 4px;
+}
+.nv-modal-field input[type="text"],
+.nv-modal-field input[type="number"],
+.nv-modal-field textarea,
+.nv-modal-field select {
+  width: 100%; padding: 8px 10px;
+  background: var(--surface-2); border: 1px solid var(--border);
+  border-radius: var(--r-sm); color: var(--text);
+  font-family: var(--font-ui); font-size: var(--fs-sm);
+  outline: none; transition: border-color .12s;
+}
+.nv-modal-field input:focus,
+.nv-modal-field textarea:focus,
+.nv-modal-field select:focus { border-color: var(--accent); }
+.nv-modal-field small { display: block; margin-top: 4px; color: var(--text-4); font-size: var(--fs-xs); }
+.nv-modal-field input[type="file"] {
+  background: var(--surface-2); border: 1px dashed var(--border);
+  border-radius: var(--r-sm); padding: var(--sp-3);
+  width: 100%; color: var(--text-2); font-size: var(--fs-sm);
+  cursor: pointer;
+}
+.nv-modal-actions {
+  display: flex; justify-content: flex-end; gap: var(--sp-2);
+  padding: var(--sp-3) var(--sp-4);
+  border-top: 1px solid var(--border);
+  background: var(--surface-2);
+}
+
+/* ─── Liste archive (modale) ─────────────────────────────────── */
+.nv-archive-item {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: var(--sp-3); padding: var(--sp-2) var(--sp-3);
+  border-bottom: 1px solid var(--border);
+}
+.nv-archive-item:last-child { border-bottom: none; }
+.nv-archive-item-meta {
+  font-size: var(--fs-xs); color: var(--text-4); margin-top: 2px;
+  font-family: var(--font-mono);
+}
+
+/* ─── Tableau historique versions ─────────────────────────────── */
+.nv-version-table {
+  width: 100%; border-collapse: collapse; font-size: var(--fs-sm);
+}
+.nv-version-table th {
+  text-align: left; padding: var(--sp-2); font-weight: 600;
+  color: var(--text-3); font-size: var(--fs-xs);
+  text-transform: uppercase; letter-spacing: 0.5px;
+  border-bottom: 1px solid var(--border);
+}
+.nv-version-table td {
+  padding: var(--sp-2); border-bottom: 1px solid var(--border);
+  color: var(--text-2);
+}
+.nv-version-table code {
+  background: var(--surface-2); padding: 1px 5px;
+  border-radius: var(--r-xs); font-size: var(--fs-xs);
+}

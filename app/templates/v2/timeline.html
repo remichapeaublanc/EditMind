@@ -1,0 +1,392 @@
+{#
+  v2/timeline.html — Timeline de synchronisation temporelle (rendu <canvas>)
+
+  Conversion depuis EditMind_v0_2026-08-01/app/templates/timeline.html,
+  portage vers les primitives v2. Logique métier inchangée : sélection du
+  jour (GET /api/timing/days), chargement des fichiers du jour (GET
+  /api/timing/day/{day_label}), rendu canvas par ligne opérateur/caméra
+  (grille horaire, barres de fichiers colorées par confiance), tooltip au
+  survol avec vignette (GET /api/files/{id}/thumbnail), redimensionnement au
+  resize fenêtre.
+
+  Écarts vs la source :
+  - Le CSS de la source était embarqué dans une balise style à l'intérieur
+    du bloc "scripts" (déjà hors convention en v1) -> extrait vers
+    /static/css/v2/pages/timeline.css (page_css), comme toutes les pages v2.
+  - Sélecteur de jour : les boutons custom .tl-day-btn sont remplacés par le
+    composant standard `.v2-filter-chip` (+ `.on` pour le jour actif,
+    `.v2-filter-chip-count` pour le badge nombre de fichiers), au lieu de
+    dupliquer un composant équivalent — même choix que gps_trackers.html
+    pour ses filtres catégorie.
+  - Légende confiance (points colorés high/medium/estimated/low) : la source
+    dupliquait les 4 hex à la fois dans le HTML (style inline) et dans la
+    constante JS CONF_COLOR. Générée ici uniquement depuis CONF_COLOR (JS),
+    source unique — même rendu, plus de duplication.
+  - GET /api/timing/day/{day_label} (chargement d'un jour) : la source
+    n'avait aucune gestion d'erreur réseau. Ajout de window.v2.loading() /
+    window.v2.error() / window.v2.empty() autour de cet appel, pour rester
+    cohérent avec la discipline des autres pages v2 (ex. searchProximity()
+    dans gps_proximity.html). GET /api/timing/days (liste des jours) reste
+    sans garde particulière en cas d'échec (console.error), comme
+    loadDayLabels() dans gps_proximity.html pour le même type d'appel
+    secondaire de peuplement de liste.
+  - Couleurs de confiance (CONF_COLOR/CONF_BG) et rendu <canvas> (grille,
+    fonds de ligne) : voir exception documentée en tête de timeline.css.
+#}
+{% extends "v2/base.html" %}
+{% block title %}Timeline{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/timeline.css">
+{% endblock %}
+
+{% block content %}
+<div class="tl-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-time">Module Temps</div>
+      <h1 class="v2-page-heading">Timeline</h1>
+      <p class="v2-page-subtitle">Synchronisation temporelle des rushes par opérateur et par caméra.</p>
+    </div>
+  </div>
+
+  {# --- Sélecteur de jour --- #}
+  <div class="v2-card">
+    <div class="tl-day-selector" id="tl-day-selector">
+      <span class="tl-day-label">Jour :</span>
+    </div>
+  </div>
+
+  {# --- Stats + canvas --- #}
+  <div class="v2-card">
+    <div class="tl-stats" id="tl-stats" hidden>
+      <span id="tl-stat-day"></span>
+      <span id="tl-stat-files"></span>
+      <span id="tl-stat-range"></span>
+      <span class="tl-legend" id="tl-conf-legend"></span>
+    </div>
+
+    <div id="tl-status"><div class="v2-empty"><span>Sélectionnez un jour.</span></div></div>
+
+    <div class="tl-container" id="tl-container" hidden>
+      <div class="tl-labels" id="tl-labels"></div>
+      <div class="tl-canvas-wrap" id="tl-canvas-wrap">
+        <canvas id="tl-canvas"></canvas>
+        <div class="tl-tooltip" id="tl-tooltip" style="display:none;"></div>
+        <div class="tl-axis" id="tl-axis"></div>
+      </div>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+    'use strict';
+
+    const ROW_H = 28;
+    const GAP   = 2;
+    const MIN_W = 2;
+
+    // Couleurs de confiance — données de visualisation, non tokenisées (cf. timeline.css)
+    const CONF_COLOR = {
+        high:      '#22c55e',
+        medium:    '#f59e0b',
+        estimated: '#f97316',
+        low:       '#ef4444',
+    };
+    const CONF_BG = {
+        high:      '#14532d',
+        medium:    '#78350f',
+        estimated: '#7c2d12',
+        low:       '#7f1d1d',
+    };
+    const CONF_LABEL = { high: 'high', medium: 'medium', estimated: 'estimated', low: 'low' };
+
+    const el = (id) => document.getElementById(id);
+
+    /* ── Lecture des tokens v2 (le canvas ne peut pas consommer var(--...)) ── */
+    function cssVar(name) {
+        return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+    }
+
+    let dayData   = null;
+    let axisStart = 0;
+    let axisEnd   = 0;
+    let canvasW   = 0;
+    let canvasH   = 0;
+    let fileHitmap = [];
+
+    /* ── Morocco UTC+1 formatter ─────────────────────────────── */
+    function toMorocco(epochSec) {
+        // Add 1h (UTC+1) and format as HH:MM
+        const d = new Date((epochSec + 3600) * 1000);
+        const h = String(d.getUTCHours()).padStart(2, '0');
+        const m = String(d.getUTCMinutes()).padStart(2, '0');
+        return h + ':' + m;
+    }
+    function toMoroccoFull(epochSec) {
+        // Full date+time in Morocco UTC+1
+        const d = new Date((epochSec + 3600) * 1000);
+        const date = d.toISOString().slice(0, 10);
+        const time = d.toISOString().slice(11, 16);
+        return date + ' ' + time;
+    }
+
+    /* ── Légende confiance (générée depuis CONF_COLOR, source unique) ──── */
+    function renderConfLegend() {
+        el('tl-conf-legend').innerHTML = Object.keys(CONF_COLOR).map(k =>
+            `<span class="tl-dot" style="background:${CONF_COLOR[k]}"></span>${CONF_LABEL[k]}`
+        ).join('');
+    }
+
+    /* ── Init ───────────────────────────────────────────────── */
+    async function init() {
+        renderConfLegend();
+        let days;
+        try {
+            days = await fetch('/api/timing/days').then(r => r.json());
+        } catch (e) {
+            console.error('loadDays failed', e);
+            return;
+        }
+        const sel = el('tl-day-selector');
+        days.forEach(d => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = 'v2-filter-chip';
+            btn.dataset.day = d.day_label;
+            btn.innerHTML = `${d.day_label}<span class="v2-filter-chip-count">${d.n_files}</span>`;
+            btn.onclick = () => loadDay(d.day_label);
+            sel.appendChild(btn);
+        });
+        const first = days.find(d => d.n_files > 0);
+        if (first) loadDay(first.day_label);
+    }
+
+    async function loadDay(dayLabel) {
+        document.querySelectorAll('#tl-day-selector .v2-filter-chip').forEach(b => {
+            b.classList.toggle('on', b.dataset.day === dayLabel);
+        });
+        el('tl-stats').hidden = true;
+        el('tl-container').hidden = true;
+        window.v2.loading(el('tl-status'), 'Chargement…');
+
+        try {
+            dayData = await fetch('/api/timing/day/' + dayLabel).then(r => r.json());
+        } catch (e) {
+            console.error('loadDay failed', e);
+            window.v2.error(el('tl-status'), 'Erreur lors du chargement de ce jour.');
+            return;
+        }
+
+        if (!dayData || !dayData.rows || dayData.rows.length === 0) {
+            window.v2.empty(el('tl-status'), 'Aucun fichier pour ce jour.');
+            return;
+        }
+
+        el('tl-status').innerHTML = '';
+
+        /* ⚠️ CRITICAL: show container FIRST so clientWidth > 0 */
+        el('tl-container').hidden = false;
+
+        buildLabels();
+        buildCanvas();   // now wrap.clientWidth is correct
+        buildAxis();
+        buildStats();
+
+        el('tl-stats').hidden = false;
+    }
+
+    /* ── Stats ──────────────────────────────────────────────── */
+    function buildStats() {
+        const t0 = toMoroccoFull(dayData.day_min_epoch);
+        const t1 = toMoroccoFull(dayData.day_max_epoch);
+        const outlierNote = dayData.n_outliers > 0
+            ? ` <span style="color:var(--warn)">(${dayData.n_outliers} hors-plage exclus)</span>` : '';
+
+        el('tl-stat-day').textContent   = `📅 ${dayData.day_label} — ${dayData.shoot_date}`;
+        el('tl-stat-files').textContent = `📁 ${dayData.n_files} fichiers`;
+        el('tl-stat-range').innerHTML   = `⏱ ${t0} → ${t1} UTC+1${outlierNote}`;
+    }
+
+    /* ── Labels ─────────────────────────────────────────────── */
+    function buildLabels() {
+        const labelsEl = el('tl-labels');
+        labelsEl.innerHTML = '';
+        dayData.rows.forEach(row => {
+            const div = document.createElement('div');
+            div.className = 'tl-row-label';
+            div.title = `${row.operator} / ${row.camera} — ${row.n_files} fichiers`;
+            div.innerHTML = `<span class="tl-op">${row.operator}</span><span class="tl-cam">${row.camera}</span>`;
+            labelsEl.appendChild(div);
+        });
+    }
+
+    /* ── Canvas ─────────────────────────────────────────────── */
+    function buildCanvas() {
+        const canvas = el('tl-canvas');
+        const wrap   = el('tl-canvas-wrap');
+        const dpr    = window.devicePixelRatio || 1;
+
+        canvasW = wrap.clientWidth;
+        canvasH = dayData.rows.length * (ROW_H + GAP);
+
+        canvas.style.width  = canvasW + 'px';
+        canvas.style.height = canvasH + 'px';
+        canvas.width  = Math.round(canvasW * dpr);
+        canvas.height = Math.round(canvasH * dpr);
+
+        const ctx = canvas.getContext('2d');
+        ctx.scale(dpr, dpr);
+
+        const PAD_S = 5 * 60; // 5 min padding
+        axisStart = dayData.day_min_epoch - PAD_S;
+        axisEnd   = dayData.day_max_epoch + PAD_S;
+        const span = axisEnd - axisStart;
+
+        fileHitmap = [];
+
+        // Fonds (tokens v2 — cf. cssVar() et exception documentée dans timeline.css)
+        const bgColor    = cssVar('--bg');
+        const rowColor   = cssVar('--surface');
+        const gridColor  = cssVar('--border');
+
+        // Background
+        ctx.fillStyle = bgColor;
+        ctx.fillRect(0, 0, canvasW, canvasH);
+
+        // Hour grid lines
+        const firstHour = Math.ceil(axisStart / 3600) * 3600;
+        ctx.strokeStyle = gridColor;
+        ctx.lineWidth = 1;
+        ctx.globalAlpha = 1;
+        for (let h = firstHour; h <= axisEnd; h += 3600) {
+            const x = ((h - axisStart) / span) * canvasW;
+            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvasH); ctx.stroke();
+        }
+        // 30-min lines (plus discrètes — même couleur, opacité réduite)
+        ctx.globalAlpha = 0.45;
+        for (let h = firstHour - 1800; h <= axisEnd; h += 1800) {
+            if (h % 3600 === 0) continue;
+            const x = ((h - axisStart) / span) * canvasW;
+            ctx.beginPath(); ctx.moveTo(x, 0); ctx.lineTo(x, canvasH); ctx.stroke();
+        }
+        ctx.globalAlpha = 1;
+
+        // Rows
+        dayData.rows.forEach((row, ri) => {
+            const y0 = ri * (ROW_H + GAP);
+
+            // Row background (bandes alternées, une ligne sur deux surlignée)
+            if (ri % 2 === 0) {
+                ctx.fillStyle = rowColor;
+                ctx.fillRect(0, y0, canvasW, ROW_H);
+            }
+
+            // Files as bars
+            row.files.forEach(file => {
+                if (!file.start_epoch || !file.end_epoch) return;
+                const x0 = ((file.start_epoch - axisStart) / span) * canvasW;
+                const x1 = ((file.end_epoch   - axisStart) / span) * canvasW;
+                const bw  = Math.max(MIN_W, x1 - x0);
+
+                ctx.fillStyle = CONF_COLOR[file.confidence] || '#64748b';
+                ctx.fillRect(Math.floor(x0), y0 + 3, Math.ceil(bw), ROW_H - 6);
+
+                // Store hitmap
+                fileHitmap.push({
+                    x0: Math.floor(x0),
+                    x1: Math.floor(x0) + Math.ceil(bw),
+                    y0, y1: y0 + ROW_H,
+                    file, row,
+                });
+            });
+        });
+
+        canvas.onmousemove  = e => onHover(e, canvas, wrap);
+        canvas.onmouseleave = () => { el('tl-tooltip').style.display = 'none'; };
+    }
+
+    /* ── Tooltip ─────────────────────────────────────────────── */
+    function onHover(e, canvas, wrap) {
+        const rect = canvas.getBoundingClientRect();
+        const mx = (e.clientX - rect.left) * (canvas.width / rect.width / (window.devicePixelRatio || 1));
+        const my = (e.clientY - rect.top)  * (canvas.height / rect.height / (window.devicePixelRatio || 1));
+
+        const hit = fileHitmap.find(h => mx >= h.x0 && mx <= h.x1 && my >= h.y0 && my <= h.y1);
+        const tip = el('tl-tooltip');
+        if (!hit) { tip.style.display = 'none'; return; }
+
+        const f = hit.file;
+        const dur = formatDur(f.duration_s);
+        const cc  = CONF_COLOR[f.confidence] || '#64748b';
+        const cb  = CONF_BG[f.confidence]    || cssVar('--surface-3');
+        tip.innerHTML = `
+            <img class="tl-tt-thumb" src="/api/files/${f.id}/thumbnail" alt="" loading="lazy" onerror="this.style.display='none'">
+            <div class="tl-tt-filename">${f.filename}</div>
+            <div class="tl-tt-row">📷 ${hit.row.camera} / ${hit.row.operator}</div>
+            <div class="tl-tt-row">🕐 ${f.start_local} → ${f.end_local} (Maroc UTC+1)</div>
+            <div class="tl-tt-row">📅 ${(f.start_local_dt || '').slice(0,10)}</div>
+            <div class="tl-tt-row">⏱ ${dur}</div>
+            <div class="tl-tt-row">
+                <span class="tl-tt-conf" style="background:${cb};color:${cc}">${f.confidence}</span>
+                <span class="tl-tt-method">${f.method}</span>
+            </div>`;
+
+        // Position: avoid edge overflow
+        const wRect = wrap.getBoundingClientRect();
+        let tx = e.clientX - wRect.left + 14;
+        let ty = e.clientY - wRect.top  - 10;
+        tip.style.display = 'block';
+        if (tx + tip.offsetWidth  > canvasW - 4) tx = e.clientX - wRect.left - tip.offsetWidth - 14;
+        if (ty + tip.offsetHeight > canvasH)      ty = canvasH - tip.offsetHeight - 4;
+        tip.style.left = tx + 'px';
+        tip.style.top  = ty + 'px';
+    }
+
+    /* ── Axis ───────────────────────────────────────────────── */
+    function buildAxis() {
+        const axisEl = el('tl-axis');
+        axisEl.innerHTML = '';
+        axisEl.style.width = canvasW + 'px';
+        const span = axisEnd - axisStart;
+        const firstHour = Math.ceil(axisStart / 3600) * 3600;
+        for (let h = firstHour; h <= axisEnd; h += 3600) {
+            const pct = ((h - axisStart) / span) * 100;
+            const tick = document.createElement('span');
+            tick.className = 'tl-tick';
+            tick.style.left = pct + '%';
+            tick.textContent = toMorocco(h);
+            axisEl.appendChild(tick);
+        }
+    }
+
+    /* ── Resize ─────────────────────────────────────────────── */
+    let _resizeTimer;
+    window.addEventListener('resize', () => {
+        clearTimeout(_resizeTimer);
+        _resizeTimer = setTimeout(() => {
+            if (dayData && !el('tl-container').hidden) {
+                buildCanvas();
+                buildAxis();
+            }
+        }, 200);
+    });
+
+    /* ── Helpers ─────────────────────────────────────────────── */
+    function formatDur(s) {
+        if (!s) return '?';
+        if (s < 60)   return s.toFixed(0) + 's';
+        if (s < 3600) return Math.floor(s/60) + 'min ' + (s%60).toFixed(0) + 's';
+        return Math.floor(s/3600) + 'h ' + Math.floor((s%3600)/60) + 'min';
+    }
+
+    init();
+})();
+</script>
+{% endblock %}

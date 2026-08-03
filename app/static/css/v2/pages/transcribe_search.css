@@ -1,0 +1,72 @@
+/* EditMind v2 — page Recherche transcriptions (transcribe_search.html)
+   Conversion depuis EditMind_v0_2026-08-01/app/templates/transcribe_search.html.
+   Préfixe classes : .ts-
+*/
+
+.ts-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.ts-controls-body {
+  display: grid;
+  grid-template-columns: 2fr 1fr 1fr;
+  gap: var(--sp-4);
+  align-items: end;
+}
+.ts-controls-body .ts-btn-row { display: flex; }
+
+.ts-stats {
+  padding: var(--sp-3) var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  font-size: var(--fs-base);
+  color: var(--text-2);
+}
+.ts-stats[hidden] { display: none; }
+
+.ts-results {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+.ts-result-card {
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+}
+.ts-result-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+.ts-tc {
+  font-family: var(--font-mono);
+  color: var(--accent);
+  background: var(--surface-2);
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.ts-result-excerpt {
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+  color: var(--text);
+}
+.ts-result-excerpt mark {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+.ts-pagination { display: flex; justify-content: center; }
+
+@media (max-width: 900px) {
+  .ts-controls-body { grid-template-columns: 1fr; }
+}

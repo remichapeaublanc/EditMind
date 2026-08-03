@@ -1,0 +1,244 @@
+{#
+  v2/stats.html — Statistiques
+
+  Conversion depuis EditMind_v0 (templates/stats.html), portage vers les
+  primitives v2. Logique métier inchangée : mêmes endpoints (GET /api/stats,
+  GET /api/stats/claims), même bar-chart maison en JS (buildBarChart, ported
+  tel quel — pas de bibliothèque externe), couleurs tokenisées (plus de hex
+  en dur / var(--green) v1).
+#}
+{% extends "v2/base.html" %}
+{% block title %}Statistiques{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/stats.css">
+{% endblock %}
+
+{% block content %}
+<div class="st-page">
+
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">
+        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16V9M9.5 16V4M15 16v-6.5"/></svg>
+        Statistiques
+      </div>
+      <h1 class="v2-page-heading">Vue d'ensemble</h1>
+      <p class="v2-page-subtitle">Vue d'ensemble du corpus et des analyses multimodales.</p>
+    </div>
+  </div>
+
+  {# --- KPI grid --- #}
+  <div class="v2-card">
+    <h2 class="st-section-title">Vue d'ensemble</h2>
+    <div class="v2-stats" id="st-kpi-grid" role="list">
+      <div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>
+    </div>
+  </div>
+
+  {# --- Pipeline progress --- #}
+  <div class="v2-card">
+    <h2 class="st-section-title">Pipeline de traitement</h2>
+    <div id="st-pipeline-bars">
+      <div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>
+    </div>
+  </div>
+
+  {# --- Bar charts --- #}
+  <div class="st-charts-grid">
+
+    <div class="v2-card">
+      <h2 class="st-section-title">Fichiers par opérateur</h2>
+      <div id="st-operator-chart"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></div>
+    </div>
+
+    <div class="v2-card">
+      <h2 class="st-section-title">Types de rush (claims)</h2>
+      <div id="st-rush-type-chart"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></div>
+    </div>
+
+    <div class="v2-card">
+      <h2 class="st-section-title">Distribution des scores narratifs</h2>
+      <div id="st-score-chart"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></div>
+    </div>
+
+    <div class="v2-card">
+      <h2 class="st-section-title">Personnes les plus présentes</h2>
+      <div id="st-persons-chart"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></div>
+    </div>
+
+    <div class="v2-card">
+      <h2 class="st-section-title">Claims par source</h2>
+      <div id="st-source-chart"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></div>
+    </div>
+
+    <div class="v2-card">
+      <h2 class="st-section-title">Distribution de la confiance</h2>
+      <div id="st-confidence-chart"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></div>
+    </div>
+
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+  }
+
+  function formatBytes(bytes) {
+    if (!bytes) return '0 B';
+    const units = ['B', 'Ko', 'Mo', 'Go', 'To'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return (bytes / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + ' ' + units[i];
+  }
+
+  function formatDuration(seconds) {
+    if (!seconds) return '0s';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.round(seconds % 60);
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm' + String(s).padStart(2, '0') + 's';
+    return s + 's';
+  }
+
+  // --- Bar chart maison (ported tel quel depuis EditMind_v0 stats.html) ---
+  function buildBarChart(containerId, items, opts) {
+    opts = opts || {};
+    const container = document.getElementById(containerId);
+    if (!items || items.length === 0) {
+      window.v2.empty(container, 'Pas de données.');
+      return;
+    }
+    let maxVal = Math.max.apply(null, items.map(i => i.value));
+    if (maxVal === 0) maxVal = 1;
+
+    container.innerHTML = items.map(function (item) {
+      const pct = Math.round((item.value / maxVal) * 100);
+      const color = item.color || 'var(--accent)';
+      const suffix = opts.suffix || '';
+      return '<div class="st-bar-row">' +
+        '<div class="st-bar-label" title="' + escapeHtml(item.label) + '">' + escapeHtml(item.label) + '</div>' +
+        '<div class="st-bar-track"><div class="st-bar-fill" style="width:' + pct + '%; background:' + color + ';"></div></div>' +
+        '<div class="st-bar-value">' + escapeHtml(item.value) + suffix + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  // --- Stats globales (GET /api/stats) ---
+  async function loadGlobalStats() {
+    try {
+      const resp = await fetch('/api/stats');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+
+      const kpis = [
+        { label: 'Fichiers', value: data.total },
+        { label: 'Indexés', value: data.indexed },
+        { label: 'Analysés', value: data.analyzed },
+        { label: 'Extraits', value: data.extracted },
+        { label: 'Transcrits', value: data.transcribed },
+        { label: 'Erreurs', value: data.errors },
+        { label: 'Volume total', value: formatBytes(data.total_size_bytes) },
+        { label: 'Durée totale', value: formatDuration(data.total_duration_s) },
+      ];
+      document.getElementById('st-kpi-grid').innerHTML = kpis.map(function (k) {
+        return '<div class="v2-stat-card" role="listitem">' +
+          '<div class="v2-stat-label">' + escapeHtml(k.label) + '</div>' +
+          '<div class="v2-stat-value">' + escapeHtml(String(k.value)) + '</div>' +
+        '</div>';
+      }).join('');
+
+      const pipeline = [
+        { label: 'Indexation', done: data.indexed, total: data.total },
+        { label: 'Analyse', done: data.analyzed, total: data.total },
+        { label: 'Extraction', done: data.extracted, total: data.total },
+        { label: 'Transcription', done: data.transcribed, total: data.total },
+      ];
+      document.getElementById('st-pipeline-bars').innerHTML = pipeline.map(function (p) {
+        const pct = p.total > 0 ? Math.round((p.done / p.total) * 100) : 0;
+        const color = pct >= 95 ? 'var(--ok)' : (pct >= 50 ? 'var(--warn)' : 'var(--danger)');
+        return '<div class="st-bar-row">' +
+          '<div class="st-bar-label">' + escapeHtml(p.label) + '</div>' +
+          '<div class="st-bar-track"><div class="st-bar-fill" style="width:' + pct + '%; background:' + color + ';"></div></div>' +
+          '<div class="st-bar-value">' + p.done + ' / ' + p.total + ' (' + pct + '%)</div>' +
+        '</div>';
+      }).join('');
+
+      const opItems = (data.operators || []).map(op => ({ label: op.operator, value: op.count, color: 'var(--accent)' }));
+      buildBarChart('st-operator-chart', opItems);
+    } catch (e) {
+      console.error('loadGlobalStats failed', e);
+      window.v2.error(document.getElementById('st-kpi-grid'), 'Impossible de charger les statistiques.');
+      window.v2.error(document.getElementById('st-pipeline-bars'), 'Impossible de charger le pipeline.');
+      window.v2.error(document.getElementById('st-operator-chart'), 'Impossible de charger ce graphique.');
+      window.v2.toast('Impossible de charger les statistiques', 'danger');
+    }
+  }
+
+  // --- Stats claims (GET /api/stats/claims) ---
+  const RUSH_TYPE_COLORS = {
+    interview_face_cam: 'var(--m-text)',
+    interview_ambiance: 'var(--info)',
+    debriefing: 'var(--warn)',
+    briefing: 'var(--m-narration)',
+    action_commentee: 'var(--danger)',
+    action_pure: 'var(--m-vision)',
+    ambiance_sonore: 'var(--ok)',
+    moment_fort: 'var(--accent)',
+    transition: 'var(--text-3)',
+    technique: 'var(--m-position)',
+    inutilisable: 'var(--text-4)',
+  };
+  const SCORE_COLORS = { 1: 'var(--danger)', 2: 'var(--warn)', 3: 'var(--info)', 4: 'var(--ok)', 5: 'var(--accent)' };
+  const SOURCE_COLORS = {
+    metadata: 'var(--ok)',
+    llm_text: 'var(--info)',
+    human: 'var(--warn)',
+    ocr: 'var(--m-vision)',
+    llm_vision: 'var(--m-narration)',
+    acoustic: 'var(--m-voice)',
+    face_recognition: 'var(--danger)',
+  };
+  const CONFIDENCE_COLORS = { '0-30': 'var(--danger)', '30-50': 'var(--warn)', '50-70': 'var(--info)', '70-85': 'var(--ok)', '85-100': 'var(--accent)' };
+
+  async function loadClaimsStats() {
+    try {
+      const resp = await fetch('/api/stats/claims');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      const data = await resp.json();
+
+      const rtItems = (data.rush_types || []).map(rt => ({ label: rt.label, value: rt.cnt, color: RUSH_TYPE_COLORS[rt.label] || 'var(--accent)' }));
+      buildBarChart('st-rush-type-chart', rtItems);
+
+      const scoreItems = (data.scores || []).map(s => ({ label: s.score + ' / 5', value: s.cnt, color: SCORE_COLORS[s.score] || 'var(--accent)' }));
+      buildBarChart('st-score-chart', scoreItems);
+
+      const personItems = (data.top_persons || []).map(p => ({ label: p.name + ' (' + Math.round((p.avg_conf || 0) * 100) + '%)', value: p.file_count, color: 'var(--accent)' }));
+      buildBarChart('st-persons-chart', personItems, { suffix: ' rushes' });
+
+      const sourceItems = (data.by_source || []).map(s => ({ label: s.source_type || 'inconnu', value: s.cnt, color: SOURCE_COLORS[s.source_type] || 'var(--text-3)' }));
+      buildBarChart('st-source-chart', sourceItems);
+
+      const confItems = (data.confidence_buckets || []).map(b => ({ label: b.bucket + '%', value: b.cnt, color: CONFIDENCE_COLORS[b.bucket] || 'var(--accent)' }));
+      buildBarChart('st-confidence-chart', confItems);
+    } catch (e) {
+      console.error('loadClaimsStats failed', e);
+      ['st-rush-type-chart', 'st-score-chart', 'st-persons-chart', 'st-source-chart', 'st-confidence-chart'].forEach(function (id) {
+        window.v2.error(document.getElementById(id), 'Impossible de charger ce graphique.');
+      });
+      window.v2.toast('Impossible de charger les statistiques de claims', 'danger');
+    }
+  }
+
+  loadGlobalStats();
+  loadClaimsStats();
+})();
+</script>
+{% endblock %}

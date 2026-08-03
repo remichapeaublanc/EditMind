@@ -1,0 +1,16 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "editmind-client"
+version = "1.0.0"
+description = "Accès PostgreSQL partagé EditMind — l'UNIQUE façon de se connecter à la base, quel que soit le contexte (container, Mac, hôte NAS)."
+requires-python = ">=3.11"
+dependencies = [
+    "psycopg2-binary>=2.9",
+    "python-dotenv>=1.0",
+]
+
+[tool.setuptools.packages.find]
+include = ["editmind_client*"]

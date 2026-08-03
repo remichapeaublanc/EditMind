@@ -1,0 +1,303 @@
+{#
+  v2/validate.html — Validation Hub
+
+  Conversion depuis EditMind_v0 (templates/validate.html), portage vers les
+  primitives v2. Logique métier inchangée : mêmes endpoints (GET
+  /api/validate/queue — routers/voice.py, domaine clusters vocaux —, POST
+  /api/clusters/{id}/assign, GET /api/persons/list). Flashcard un cluster à
+  la fois, raccourcis clavier identiques à la source.
+#}
+{% extends "v2/base.html" %}
+{% block title %}Validation{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/validate.css">
+{% endblock %}
+
+{% block content %}
+<div class="val-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-voice">
+        <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="10" rx="2.5"/><path d="M4 10a6 6 0 0 0 12 0"/><path d="M10 16v2"/></svg>
+        Module Vocale
+      </div>
+      <h1 class="v2-page-heading">Validation Hub</h1>
+      <p class="v2-page-subtitle">Validez les clusters vocaux un par un. Raccourcis : Entrée = confirmer, B = bruit, U = incertain, N = passer, ←→ = échantillons.</p>
+    </div>
+  </div>
+
+  {# --- Compteur + progression --- #}
+  <div class="v2-card val-progress-wrap">
+    <div class="val-counter"><span id="val-count">…</span> décision(s) en attente</div>
+    <div class="val-progress-track"><div class="val-progress-fill" id="val-progress-fill"></div></div>
+  </div>
+
+  {# --- Flashcard --- #}
+  <div class="v2-card val-card" id="val-card">
+    <div class="val-card-header">
+      <div class="val-cluster-id" id="val-cluster-id">Cluster #—</div>
+      <div class="val-cluster-stats" id="val-cluster-stats">—</div>
+    </div>
+
+    {# Audio --- #}
+    <div class="val-audio-section">
+      <div class="val-audio-label">Échantillon audio</div>
+      <audio id="val-audio" controls preload="auto"></audio>
+      <div class="val-audio-nav">
+        <button type="button" class="v2-btn v2-btn-sm ghost" id="val-btn-prev-sample" aria-label="Échantillon précédent">← Préc.</button>
+        <span class="val-sample-index v2-mono v2-tnum" id="val-sample-index">1/1</span>
+        <button type="button" class="v2-btn v2-btn-sm ghost" id="val-btn-next-sample" aria-label="Échantillon suivant">Suiv. →</button>
+      </div>
+      <img id="val-thumb" src="" class="val-thumb" alt="" hidden>
+    </div>
+
+    {# Suggestion IA --- #}
+    <div class="val-suggestion" id="val-suggestion">
+      <div class="val-suggestion-label">Suggestion IA</div>
+      <div id="val-suggestion-name" class="val-suggestion-name">—</div>
+      <div id="val-suggestion-conf" class="val-suggestion-conf"></div>
+    </div>
+
+    {# Assignation --- #}
+    <div class="v2-field">
+      <label class="v2-label" for="val-person-input">Assigner à</label>
+      <div class="val-assign-controls">
+        <input class="v2-input" list="val-persons-dl" id="val-person-input" placeholder="Nom de la personne…" autocomplete="off">
+        <datalist id="val-persons-dl"></datalist>
+        <button type="button" class="v2-btn primary" id="val-btn-confirm">Confirmer</button>
+      </div>
+    </div>
+
+    {# Actions --- #}
+    <div class="val-actions">
+      <button type="button" class="v2-btn v2-btn-md danger-soft" id="val-btn-noise">Bruit (B)</button>
+      <button type="button" class="v2-btn v2-btn-md ghost" style="color:var(--warn);" id="val-btn-uncertain">Incertain (U)</button>
+      <div class="val-actions-spacer"></div>
+      <button type="button" class="v2-btn v2-btn-md ghost" id="val-btn-skip">Passer (N)</button>
+      <a id="val-link-clusters" href="/v2/voice-clusters" class="v2-btn v2-btn-md secondary">Voir dans Clusters</a>
+    </div>
+  </div>
+
+  {# --- État vide --- #}
+  <div class="val-empty-wrap" id="val-empty" hidden>
+    <div class="v2-empty">
+      <span>Toutes les décisions ont été traitées.</span>
+      <a href="/v2/voice-clusters" class="v2-btn primary" style="margin-top:8px;">Voir tous les clusters</a>
+    </div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  const state = {
+    skip: 0,
+    total: 0,
+    cluster: null,
+    sampleIdx: 0,
+    samples: [],
+    persons: [],
+  };
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+
+  async function apiGet(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r.json();
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((data && data.detail) || `POST ${url} -> ${r.status}`);
+    return data;
+  }
+
+  // ===================================================================
+  // Personnes (datalist)
+  // ===================================================================
+  async function loadPersons() {
+    try {
+      state.persons = await apiGet('/api/persons/list');
+      el('val-persons-dl').innerHTML = state.persons.map(p => {
+        const label = p.dossard != null ? `${p.name} #${p.dossard}` : p.name;
+        return `<option value="${escapeHtml(p.name)}" label="${escapeHtml(label)}">`;
+      }).join('');
+    } catch (e) {
+      console.error('loadPersons failed', e);
+    }
+  }
+
+  // ===================================================================
+  // Queue (un cluster à la fois)
+  // ===================================================================
+  async function loadNext() {
+    try {
+      const d = await apiGet(`/api/validate/queue?skip=${state.skip}&limit=1`);
+      if (!d || !d.cluster) { showEmpty(); return; }
+      showCard();
+      state.total = d.total || 0;
+      state.cluster = d.cluster;
+      state.samples = state.cluster.samples || [];
+      state.sampleIdx = 0;
+
+      el('val-count').textContent = state.total.toLocaleString('fr-FR');
+      el('val-progress-fill').style.width = state.total > 0 ? Math.round(state.skip / (state.total + state.skip) * 100) + '%' : '0%';
+
+      el('val-cluster-id').textContent = `Cluster #${state.cluster.id}${state.cluster.label ? ' — ' + state.cluster.label : ''}`;
+
+      const durMin = Math.floor((state.cluster.duration_s || 0) / 60);
+      const durSec = Math.floor((state.cluster.duration_s || 0) % 60);
+      el('val-cluster-stats').textContent =
+        `${durMin}m${String(durSec).padStart(2, '0')}s · ${state.cluster.file_count || 0} fichiers · Pureté ${state.cluster.purity || 0}%`;
+
+      const sugg = state.cluster.top_suggestion;
+      if (sugg && sugg.person_name) {
+        const suggPerson = state.persons.find(p => p.id === sugg.person_id);
+        const suggLabel = suggPerson && suggPerson.dossard != null ? `${sugg.person_name} #${suggPerson.dossard}` : sugg.person_name;
+        el('val-suggestion-name').textContent = suggLabel;
+        el('val-suggestion-conf').textContent = `Confiance : ${Math.round((sugg.confidence || 0) * 100)}%`;
+        el('val-person-input').value = sugg.person_name;
+      } else {
+        el('val-suggestion-name').textContent = 'Aucune suggestion';
+        el('val-suggestion-conf').textContent = '';
+        el('val-person-input').value = '';
+      }
+
+      el('val-link-clusters').href = `/v2/voice-clusters?cluster=${state.cluster.id}`;
+      updateSample();
+    } catch (e) {
+      console.error('loadNext failed', e);
+      window.v2.toast('Erreur de chargement', 'danger');
+    }
+  }
+
+  function updateSample() {
+    const s = state.samples[state.sampleIdx];
+    const audio = el('val-audio');
+    const thumb = el('val-thumb');
+    if (!s) {
+      audio.removeAttribute('src');
+      thumb.hidden = true;
+      el('val-sample-index').textContent = '0/0';
+      return;
+    }
+    audio.src = s.audio_url || '';
+    audio.load();
+    if (s.file_id) {
+      thumb.src = `/api/files/${s.file_id}/thumbnail`;
+      thumb.hidden = false;
+    } else {
+      thumb.hidden = true;
+    }
+    el('val-sample-index').textContent = `${state.sampleIdx + 1}/${state.samples.length}`;
+  }
+
+  function prevSample() { if (state.sampleIdx > 0) { state.sampleIdx -= 1; updateSample(); } }
+  function nextSample() { if (state.sampleIdx < state.samples.length - 1) { state.sampleIdx += 1; updateSample(); } }
+
+  // ===================================================================
+  // Actions
+  // ===================================================================
+  async function assignAndNext() {
+    if (!state.cluster) return;
+    const name = el('val-person-input').value.trim();
+    if (!name) { window.v2.toast('Saisissez un nom.', 'warn'); return; }
+
+    const person = state.persons.find(p => p.name === name);
+    const personId = person ? person.id : null;
+    const newName = person ? null : name;
+
+    try {
+      await apiPost(`/api/clusters/${state.cluster.id}/assign`, { action: 'validated', person_id: personId, new_person_name: newName });
+      if (newName) await loadPersons();
+      window.v2.toast(`Assigné à ${name}`, 'ok');
+      loadNext();
+    } catch (e) {
+      console.error('assign failed', e);
+      window.v2.toast('Erreur lors de l’assignation', 'danger');
+    }
+  }
+
+  async function markNoise() {
+    if (!state.cluster) return;
+    try {
+      await apiPost(`/api/clusters/${state.cluster.id}/assign`, { action: 'rejected' });
+      window.v2.toast('Marqué comme bruit', 'ok');
+      loadNext();
+    } catch (e) {
+      console.error('markNoise failed', e);
+      window.v2.toast('Erreur lors du marquage', 'danger');
+    }
+  }
+
+  async function markUncertain() {
+    if (!state.cluster) return;
+    try {
+      await apiPost(`/api/clusters/${state.cluster.id}/assign`, { action: 'incertain' });
+      window.v2.toast('Marqué comme incertain', 'ok');
+      loadNext();
+    } catch (e) {
+      console.error('markUncertain failed', e);
+      window.v2.toast('Erreur lors du marquage', 'danger');
+    }
+  }
+
+  function skipNext() { state.skip += 1; loadNext(); }
+
+  function showEmpty() {
+    el('val-card').hidden = true;
+    el('val-empty').hidden = false;
+  }
+  function showCard() {
+    el('val-card').hidden = false;
+    el('val-empty').hidden = true;
+  }
+
+  // ===================================================================
+  // Events
+  // ===================================================================
+  el('val-btn-prev-sample').addEventListener('click', prevSample);
+  el('val-btn-next-sample').addEventListener('click', nextSample);
+  el('val-btn-confirm').addEventListener('click', assignAndNext);
+  el('val-btn-noise').addEventListener('click', markNoise);
+  el('val-btn-uncertain').addEventListener('click', markUncertain);
+  el('val-btn-skip').addEventListener('click', skipNext);
+
+  document.addEventListener('keydown', (e) => {
+    if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+    if (e.key === 'Enter') { e.preventDefault(); assignAndNext(); }
+    else if (e.key === 'b' || e.key === 'B') { e.preventDefault(); markNoise(); }
+    else if (e.key === 'u' || e.key === 'U') { e.preventDefault(); markUncertain(); }
+    else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); skipNext(); }
+    else if (e.key === 'ArrowLeft') { e.preventDefault(); prevSample(); }
+    else if (e.key === 'ArrowRight') { e.preventDefault(); nextSample(); }
+  });
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  loadPersons();
+  loadNext();
+
+})();
+</script>
+{% endblock %}

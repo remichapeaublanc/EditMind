@@ -1,0 +1,533 @@
+{#
+  v2/persons.html — Répertoire des personnes identifiées
+
+  Conversion depuis EditMind_v0_2026-08-01/app/templates/persons.html,
+  portage vers les primitives v2. Logique métier inchangée : liste/recherche/
+  tri des personnes, consolidation des empreintes vocales, création rapide,
+  gestion des selfies (upload/lecture/suppression).
+#}
+{% extends "v2/base.html" %}
+{% block title %}Personnes{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/persons.css">
+{% endblock %}
+
+{% block content %}
+<div class="pn-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">Projet</div>
+      <h1 class="v2-page-heading">Personnes</h1>
+      <p class="v2-page-subtitle"><span class="v2-mono v2-tnum" id="pn-count">…</span> personnes identifiées</p>
+    </div>
+    <div class="v2-page-actions">
+      <button type="button" class="v2-btn primary" id="pn-btn-consolidate-all">Consolider tous</button>
+    </div>
+  </div>
+  <div class="v2-hint" id="pn-msg"></div>
+
+  {# --- Filters --- #}
+  <div class="v2-filter-panel">
+    <div class="v2-filter-head">
+      <span class="v2-filter-head-icon">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h14M6 10h8M9 15h2"/></svg>
+      </span>
+      <span class="v2-filter-head-title">Filtres</span>
+    </div>
+    <div class="v2-filter-body pn-filters-body">
+      <div class="v2-field">
+        <label class="v2-label" for="pn-search">Rechercher</label>
+        <input type="text" class="v2-input" id="pn-search" placeholder="Rechercher une personne…">
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="pn-sort">Trier par</label>
+        <select class="v2-select" id="pn-sort">
+          <option value="name">Nom A-Z</option>
+          <option value="dossard">Dossard</option>
+          <option value="cluster_count">Plus de clusters</option>
+          <option value="total_duration">Plus de temps audio</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="pn-per-page">Par page</label>
+        <select class="v2-select" id="pn-per-page">
+          <option value="10">10 / page</option>
+          <option value="25" selected>25 / page</option>
+          <option value="50">50 / page</option>
+          <option value="100">100 / page</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  {# --- Grille --- #}
+  <div id="pn-grid" class="pn-grid"></div>
+
+  {# --- Pagination --- #}
+  <div class="pn-pagination" id="pn-pagination"></div>
+
+  {# --- Créer une personne --- #}
+  <details class="pn-create">
+    <summary>Ajouter une personne</summary>
+    <div class="pn-create-form">
+      <div class="v2-field">
+        <label class="v2-label" for="pn-new-name">Nom</label>
+        <input type="text" class="v2-input" id="pn-new-name" placeholder="Prénom NOM">
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="pn-new-role">Rôle</label>
+        <select class="v2-select" id="pn-new-role">
+          <option value="participant">Participant</option>
+          <option value="staff">Staff</option>
+        </select>
+      </div>
+      <button type="button" class="v2-btn primary" id="pn-btn-create">Créer</button>
+      <span class="pn-create-msg" id="pn-create-msg"></span>
+    </div>
+  </details>
+
+  {# --- Pipeline selfies (widget de suivi, utile si des participants envoient
+       leur selfie en retard) — masqué si aucun selfie n'a jamais été uploadé --- #}
+  <div class="v2-card pn-selfie-pipeline" id="pn-selfie-pipeline" hidden>
+    <div class="pn-selfie-pipeline-head">
+      <h3>Pipeline selfies</h3>
+      <span class="v2-hint" id="pn-selfie-pipeline-status" aria-live="polite"></span>
+    </div>
+    <div class="pn-selfie-pipeline-stats" id="pn-selfie-pipeline-stats" aria-label="Statistiques du pipeline selfies"></div>
+    <div class="pn-selfie-pipeline-actions">
+      <button type="button" class="v2-btn secondary v2-btn-sm" id="pn-selfie-pipeline-gladia-btn" hidden aria-label="Relancer la transcription Gladia pour tous les selfies en attente">Relancer Gladia</button>
+      <button type="button" class="v2-btn secondary v2-btn-sm" id="pn-selfie-pipeline-pyannote-btn" hidden aria-label="Mettre en file Pyannote tous les selfies prêts">Mettre en file Pyannote</button>
+    </div>
+  </div>
+
+</div>
+
+{# --- Modal Selfies --- #}
+<div class="v2-modal-backdrop pn-selfie-modal" id="pn-selfie-backdrop">
+  <div class="v2-modal">
+    <div class="v2-modal-title" id="pn-selfie-title">Selfies</div>
+    <div class="pn-selfie-list" id="pn-selfie-list"></div>
+    <div class="pn-selfie-player" id="pn-selfie-player" hidden>
+      <video id="pn-selfie-video" controls preload="metadata"></video>
+    </div>
+    <div class="pn-selfie-upload">
+      <label class="v2-label" for="pn-selfie-file-input">Ajouter une vidéo selfie</label>
+      <input type="file" id="pn-selfie-file-input" accept="video/*" style="display:none">
+      <div style="display:flex; align-items:center; gap: var(--sp-3);">
+        <button type="button" class="v2-btn secondary v2-btn-sm" id="pn-selfie-choose-btn">Choisir une vidéo</button>
+        <span class="v2-hint" id="pn-selfie-upload-msg"></span>
+      </div>
+    </div>
+    <div class="v2-modal-actions">
+      <button type="button" class="v2-btn secondary" id="pn-selfie-close-btn">Fermer</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  const LS_SORT = 'lrt_persons_sort';
+  const LS_PER_PAGE = 'lrt_per_page';
+
+  const state = {
+    page: 1,
+    perPage: parseInt(localStorage.getItem(LS_PER_PAGE) || '25', 10),
+    total: 0,
+  };
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+  function fmtDur(s) {
+    if (!s) return '—';
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm' + String(sec).padStart(2, '0') + 's';
+    return sec + 's';
+  }
+  function getInitials(name) {
+    return (name || '?').split(' ').map(w => w[0]).join('').toUpperCase().slice(0, 2);
+  }
+  const COUNTRY_FLAGS = { 'FR': '🇫🇷', 'FR-WW': '🇫🇷', 'MA': '🇲🇦', 'ES': '🇪🇸', 'CH': '🇨🇭', 'DE': '🇩🇪', 'IT': '🇮🇹', 'BE': '🇧🇪', 'NL': '🇳🇱', 'PT': '🇵🇹' };
+  function countryFlag(code) {
+    if (!code) return '';
+    const f = COUNTRY_FLAGS[code] || '🏁';
+    const title = code === 'FR-WW' ? 'France (plaque transit)' : code;
+    return `<span class="pn-flag" title="${escapeHtml(title)}">${f}</span>`;
+  }
+
+  // ===================================================================
+  // Load & render
+  // ===================================================================
+  async function loadPersons(page) {
+    if (page) state.page = page;
+    const grid = el('pn-grid');
+    window.v2.loading(grid, 'Chargement des personnes…');
+
+    const params = new URLSearchParams({
+      sort_by: el('pn-sort').value,
+      page: state.page,
+      per_page: state.perPage,
+    });
+    const search = el('pn-search').value.trim();
+    if (search) params.set('search', search);
+
+    try {
+      const data = await fetch('/api/persons?' + params).then(r => r.json());
+      state.total = data.total || 0;
+      el('pn-count').textContent = state.total.toLocaleString('fr-FR');
+      renderPersons(data.items || []);
+      renderPagination();
+    } catch (e) {
+      console.error('loadPersons failed', e);
+      window.v2.error(grid, 'Impossible de charger les personnes.');
+      el('pn-pagination').innerHTML = '';
+    }
+  }
+
+  function renderPersons(persons) {
+    const grid = el('pn-grid');
+    if (!persons.length) {
+      window.v2.empty(grid, 'Aucune personne trouvée.');
+      return;
+    }
+    grid.innerHTML = persons.map(p => {
+      const dossard = p.dossard;
+      const avatar = dossard
+        ? `<div class="v2-avatar bib v2-avatar-md${String(dossard).length >= 3 ? ' is-long' : ''}">${escapeHtml(dossard)}</div>`
+        : `<div class="v2-avatar initials v2-avatar-md" data-name="${escapeHtml(p.name || '')}">${escapeHtml(getInitials(p.name))}</div>`;
+      const dur = fmtDur(p.total_duration_s);
+      const clusters = p.cluster_count || 0;
+      const files = p.file_count || 0;
+      const selfieBadge = p.selfie_count > 0
+        ? `<span class="v2-chip sm danger" title="${p.selfie_count} selfie(s)">📹 ${p.selfie_count}</span>` : '';
+      const flag = countryFlag(p.license_plate_country);
+      const plateBadge = p.license_plate
+        ? `<span class="v2-chip sm neutral" title="Immatriculation (${escapeHtml(p.license_plate_country || '?')})">🔖 ${escapeHtml(p.license_plate)}</span>` : '';
+      const bikeBadge = p.bike_brand
+        ? `<span class="v2-chip sm neutral" title="Moto${p.bike_notes ? ' — ' + escapeHtml(p.bike_notes) : ''}">🏍️ ${escapeHtml(p.bike_brand)}${p.bike_model ? ' ' + escapeHtml(p.bike_model) : ''}</span>` : '';
+      const teamBadge = p.teammate_dossard
+        ? `<span class="v2-chip sm info" title="Équipe ${escapeHtml(p.team_code || '')} avec ${escapeHtml(p.teammate_name || '')}">👥 Équipier #${escapeHtml(p.teammate_dossard)}</span>` : '';
+
+      return `
+        <div class="pn-card">
+          <div class="pn-card-avatar">${avatar}</div>
+          <div class="pn-card-body">
+            <div class="pn-card-name">${escapeHtml(p.name)} ${flag} ${selfieBadge}</div>
+            <div class="pn-card-stats">
+              <span>${clusters} clusters</span>
+              <span>${escapeHtml(dur)}</span>
+              <span>${files} fichiers</span>
+            </div>
+            <div class="pn-card-extras">${plateBadge}${bikeBadge}${teamBadge}</div>
+            <div class="pn-card-actions">
+              <a href="/v2/corpus?person=${encodeURIComponent(p.name)}" class="v2-btn secondary v2-btn-sm">Rushes</a>
+              <a href="/v2/voice-clusters?person_id=${p.id}" class="v2-btn secondary v2-btn-sm">Clusters</a>
+              <button type="button" class="v2-btn secondary v2-btn-sm" data-action="consolidate" data-id="${p.id}" data-name="${escapeHtml(p.name)}">Consolider</button>
+              <button type="button" class="v2-btn secondary v2-btn-sm" data-action="selfies" data-id="${p.id}" data-name="${escapeHtml(p.name)}">📹 Selfies</button>
+            </div>
+          </div>
+        </div>`;
+    }).join('');
+
+    window.v2.autoApplyAvatarHue(grid);
+
+    grid.querySelectorAll('[data-action="consolidate"]').forEach(btn => {
+      btn.addEventListener('click', () => consolidateOne(parseInt(btn.getAttribute('data-id'), 10), btn.getAttribute('data-name')));
+    });
+    grid.querySelectorAll('[data-action="selfies"]').forEach(btn => {
+      btn.addEventListener('click', () => openSelfieModal(parseInt(btn.getAttribute('data-id'), 10), btn.getAttribute('data-name')));
+    });
+  }
+
+  function renderPagination() {
+    const totalPages = Math.max(1, Math.ceil(state.total / state.perPage));
+    window.v2.pagination(el('pn-pagination'), {
+      page: state.page,
+      pages: totalPages,
+      onGoto: (p) => loadPersons(p),
+    });
+  }
+
+  // ===================================================================
+  // Consolidation
+  // ===================================================================
+  async function consolidateAll() {
+    const msg = el('pn-msg');
+    msg.textContent = 'Consolidation en cours…';
+    try {
+      const d = await fetch('/api/persons/consolidate', { method: 'POST' }).then(r => r.json());
+      msg.textContent = `${d.persons_updated || 0} centroïdes recalculés, ${d.clusters_auto_assigned || 0} clusters auto-assignés.`;
+      window.v2.toast('Consolidation terminée', 'ok');
+      loadPersons();
+    } catch (e) {
+      console.error('consolidateAll failed', e);
+      msg.textContent = '';
+      window.v2.toast('Erreur pendant la consolidation', 'danger');
+    }
+  }
+  async function consolidateOne(pid, name) {
+    const msg = el('pn-msg');
+    msg.textContent = `Consolidation de ${name}…`;
+    try {
+      const d = await fetch(`/api/persons/${pid}/consolidate`, { method: 'POST' }).then(r => r.json());
+      msg.textContent = `${name} : centroïde calculé sur ${d.n_speakers_used || 0} speaker(s), ${d.clusters_auto_assigned || 0} clusters auto-assignés.`;
+      window.v2.toast(`${name} consolidé`, 'ok');
+      loadPersons();
+    } catch (e) {
+      console.error('consolidateOne failed', e);
+      msg.textContent = '';
+      window.v2.toast('Erreur pendant la consolidation', 'danger');
+    }
+  }
+  el('pn-btn-consolidate-all').addEventListener('click', consolidateAll);
+
+  // ===================================================================
+  // Create person
+  // ===================================================================
+  async function createPerson() {
+    const name = el('pn-new-name').value.trim();
+    const role = el('pn-new-role').value;
+    const msg = el('pn-create-msg');
+    if (!name) { msg.textContent = 'Nom requis'; return; }
+    try {
+      const r = await fetch('/api/persons', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name, role }),
+      });
+      const d = await r.json();
+      if (!r.ok) { msg.textContent = d.detail || 'Erreur'; return; }
+      msg.textContent = `${d.name} créé.`;
+      el('pn-new-name').value = '';
+      window.v2.toast(`${d.name} créé`, 'ok');
+      loadPersons();
+    } catch (e) {
+      console.error('createPerson failed', e);
+      msg.textContent = 'Erreur réseau';
+    }
+  }
+  el('pn-btn-create').addEventListener('click', createPerson);
+
+  // ===================================================================
+  // Selfies
+  // ===================================================================
+  let selfiePersonId = null;
+
+  async function openSelfieModal(personId, personName) {
+    selfiePersonId = personId;
+    el('pn-selfie-title').textContent = 'Selfies — ' + personName;
+    el('pn-selfie-upload-msg').textContent = '';
+    el('pn-selfie-file-input').value = '';
+    el('pn-selfie-player').hidden = true;
+    el('pn-selfie-backdrop').classList.add('is-visible');
+    await loadSelfieList(personId);
+  }
+  function closeSelfieModal() {
+    el('pn-selfie-backdrop').classList.remove('is-visible');
+    selfiePersonId = null;
+    const vid = el('pn-selfie-video');
+    vid.pause();
+    vid.removeAttribute('src');
+    vid.load();
+    el('pn-selfie-player').hidden = true;
+  }
+  el('pn-selfie-close-btn').addEventListener('click', closeSelfieModal);
+  el('pn-selfie-backdrop').addEventListener('click', (e) => { if (e.target === el('pn-selfie-backdrop')) closeSelfieModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && el('pn-selfie-backdrop').classList.contains('is-visible')) closeSelfieModal(); });
+
+  function playSelfie(personId, selfieId) {
+    const vid = el('pn-selfie-video');
+    vid.src = `/api/persons/${personId}/selfies/${selfieId}/video`;
+    el('pn-selfie-player').hidden = false;
+    vid.load();
+    vid.play().catch(() => {});
+    el('pn-selfie-player').scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  async function loadSelfieList(personId) {
+    const list = el('pn-selfie-list');
+    window.v2.loading(list, 'Chargement…');
+    try {
+      const items = await fetch(`/api/persons/${personId}/selfies`).then(r => r.json());
+      if (!items.length) { window.v2.empty(list, 'Aucun selfie pour le moment.'); return; }
+      list.innerHTML = items.map(s => {
+        const size = s.file_size_bytes ? (s.file_size_bytes / 1024 / 1024).toFixed(1) + ' Mo' : '';
+        const date = s.uploaded_at ? new Date(s.uploaded_at).toLocaleDateString('fr-FR') : '';
+        return `<div class="pn-selfie-item">
+          <div>
+            <div class="pn-selfie-item-name">${escapeHtml(s.original_filename || s.filename)}</div>
+            <div class="pn-selfie-item-meta">${escapeHtml(date)} ${escapeHtml(size)} · pyannote : ${escapeHtml(s.pyannote_status)}</div>
+          </div>
+          <div class="pn-selfie-item-actions">
+            <button type="button" class="v2-btn secondary v2-btn-sm" data-selfie-action="play" data-selfie-id="${s.id}">Voir</button>
+            <button type="button" class="v2-btn danger-soft v2-btn-sm" data-selfie-action="delete" data-selfie-id="${s.id}">Supprimer</button>
+          </div>
+        </div>`;
+      }).join('');
+      list.querySelectorAll('[data-selfie-action="play"]').forEach(btn => {
+        btn.addEventListener('click', () => playSelfie(personId, parseInt(btn.getAttribute('data-selfie-id'), 10)));
+      });
+      list.querySelectorAll('[data-selfie-action="delete"]').forEach(btn => {
+        btn.addEventListener('click', () => deleteSelfie(personId, parseInt(btn.getAttribute('data-selfie-id'), 10)));
+      });
+    } catch (e) {
+      console.error('loadSelfieList failed', e);
+      window.v2.error(list, 'Erreur de chargement.');
+    }
+  }
+
+  el('pn-selfie-choose-btn').addEventListener('click', () => el('pn-selfie-file-input').click());
+  el('pn-selfie-file-input').addEventListener('change', uploadSelfie);
+
+  async function uploadSelfie() {
+    const input = el('pn-selfie-file-input');
+    const msg = el('pn-selfie-upload-msg');
+    if (!input.files.length || !selfiePersonId) return;
+    msg.textContent = 'Envoi en cours…';
+    const form = new FormData();
+    form.append('file', input.files[0]);
+    try {
+      const r = await fetch(`/api/persons/${selfiePersonId}/selfies`, { method: 'POST', body: form });
+      const d = await r.json().catch(() => ({}));
+      if (!r.ok) { msg.textContent = d.detail || 'Erreur'; return; }
+      msg.textContent = 'Uploadé.';
+      input.value = '';
+      await loadSelfieList(selfiePersonId);
+      loadPersons();
+    } catch (e) {
+      console.error('uploadSelfie failed', e);
+      msg.textContent = 'Erreur réseau';
+    }
+  }
+
+  async function deleteSelfie(personId, selfieId) {
+    const ok = await window.v2.confirm({
+      title: 'Supprimer ce selfie ?',
+      message: 'Cette action est définitive.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const r = await fetch(`/api/persons/${personId}/selfies/${selfieId}`, { method: 'DELETE' });
+      if (!r.ok) { window.v2.toast('Erreur lors de la suppression', 'danger'); return; }
+      window.v2.toast('Selfie supprimé', 'ok');
+      await loadSelfieList(personId);
+      loadPersons();
+    } catch (e) {
+      console.error('deleteSelfie failed', e);
+      window.v2.toast('Erreur réseau', 'danger');
+    }
+  }
+
+  // ===================================================================
+  // Pipeline selfies (widget de suivi)
+  // ===================================================================
+  async function loadSelfiePipeline() {
+    const card = el('pn-selfie-pipeline');
+    try {
+      const d = await fetch('/api/selfies/stats').then(r => r.json());
+      if (!d.total) { card.hidden = true; return; }
+      card.hidden = false;
+
+      el('pn-selfie-pipeline-stats').innerHTML = `
+        <span class="v2-chip sm neutral">📹 ${d.total} selfie(s)</span>
+        <span class="v2-chip sm info">📝 Gladia ${d.gladia_done}/${d.total}</span>
+        <span class="v2-chip sm info">🗣️ Pyannote ${d.pyannote_done}/${d.total}</span>
+        <span class="v2-chip sm ok">✅ Empreintes ${d.persons_with_centroid_from_selfie || 0}</span>`;
+
+      const parts = [];
+      if (d.gladia_processing > 0) parts.push(`${d.gladia_processing} en transcription Gladia`);
+      if (d.gladia_pending > 0) parts.push(`${d.gladia_pending} en attente Gladia`);
+      if (d.gladia_error > 0) parts.push(`${d.gladia_error} erreur(s) Gladia`);
+      if (d.pyannote_queued > 0) parts.push(`${d.pyannote_queued} en file Pyannote`);
+      if (d.pyannote_processing > 0) parts.push(`${d.pyannote_processing} en traitement Pyannote`);
+      if (d.pyannote_error > 0) parts.push(`${d.pyannote_error} erreur(s) Pyannote`);
+      if (d.gladia_done === d.total && d.pyannote_done === d.total) parts.push('Pipeline complet');
+      el('pn-selfie-pipeline-status').textContent = parts.join(' · ');
+
+      el('pn-selfie-pipeline-gladia-btn').hidden = !(d.gladia_pending > 0 || d.gladia_error > 0);
+      el('pn-selfie-pipeline-pyannote-btn').hidden = !(d.gladia_done > 0 && d.pyannote_pending > 0);
+    } catch (e) {
+      console.error('loadSelfiePipeline failed', e);
+    }
+  }
+
+  el('pn-selfie-pipeline-gladia-btn').addEventListener('click', async () => {
+    const ok = await window.v2.confirm({
+      title: 'Relancer Gladia ?',
+      message: 'Cette action relance la transcription pour TOUS les selfies en attente ou en erreur.',
+      confirmLabel: 'Relancer',
+    });
+    if (!ok) return;
+    try {
+      const d = await fetch('/api/selfies/process-gladia', { method: 'POST' }).then(r => r.json());
+      window.v2.toast(`${d.count || 0} selfie(s) relancé(s)`, 'ok');
+      loadSelfiePipeline();
+    } catch (e) {
+      console.error('processGladia failed', e);
+      window.v2.toast('Erreur réseau', 'danger');
+    }
+  });
+
+  el('pn-selfie-pipeline-pyannote-btn').addEventListener('click', async () => {
+    const ok = await window.v2.confirm({
+      title: 'Mettre en file Pyannote ?',
+      message: 'Cette action met en file TOUS les selfies dont la transcription Gladia est terminée.',
+      confirmLabel: 'Mettre en file',
+    });
+    if (!ok) return;
+    try {
+      const d = await fetch('/api/selfies/queue-all-pyannote', { method: 'POST' }).then(r => r.json());
+      window.v2.toast(`${d.queued || 0} selfie(s) en file`, 'ok');
+      loadSelfiePipeline();
+    } catch (e) {
+      console.error('queuePyannote failed', e);
+      window.v2.toast('Erreur réseau', 'danger');
+    }
+  });
+
+  // ===================================================================
+  // Events — search, sort, per-page
+  // ===================================================================
+  let searchTimer;
+  el('pn-search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => loadPersons(1), 300);
+  });
+  el('pn-sort').addEventListener('change', () => {
+    localStorage.setItem(LS_SORT, el('pn-sort').value);
+    loadPersons(1);
+  });
+  el('pn-per-page').addEventListener('change', () => {
+    state.perPage = parseInt(el('pn-per-page').value, 10);
+    localStorage.setItem(LS_PER_PAGE, state.perPage);
+    loadPersons(1);
+  });
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  const savedSort = localStorage.getItem(LS_SORT);
+  if (savedSort) el('pn-sort').value = savedSort;
+  el('pn-per-page').value = String(state.perPage);
+
+  loadPersons(1);
+  loadSelfiePipeline();
+
+})();
+</script>
+{% endblock %}

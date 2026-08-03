@@ -1,0 +1,711 @@
+{% extends "v2/base.html" %}
+
+{#
+  voice_errors.html — Détection d'erreurs (portage EditMind_v0 -> EditMind, v1 voice_id_errors.html).
+
+  Deux modes (onglets) sur un seul layout gauche/droite, comme le mode fichier
+  déjà en place dans voice_persons.html :
+    - 'person' : liste des personnes avec suspects -> ses speakers, distance au centroïde
+    - 'file'   : recherche de fichier -> speakers identifiés dans ce fichier
+
+  Endpoints (routers/voice.py, famille /api/voice-id/errors/*) :
+    GET  /api/voice-id/errors/overview
+    GET  /api/voice-id/errors/person/{person_id}
+    GET  /api/voice-id/errors/file/{file_id}
+    GET  /api/voice-id/errors/search-files?q=
+    POST /api/voice-id/errors/unassign   {speaker_id}
+    POST /api/voice-id/errors/confirm    {speaker_id}
+    POST /api/voice-id/errors/unconfirm  {speaker_id}
+    POST /api/voice-id/assign-speaker    {speaker_id, person_id}   (réattribution)
+    GET  /api/voice-id/stats                                      (stats bar)
+    GET  /api/persons/list                                        (cache autocomplete réassignation, via voice_id_common.js)
+#}
+
+{% block title %}Erreurs — Vocale{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/voice_errors.css">
+{% endblock %}
+
+{% block content %}
+<div class="ve-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-voice">
+        <span class="ve-eyebrow-icon">
+          <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="7.5" y="2.5" width="5" height="10" rx="2.5"/><path d="M4 10a6 6 0 0 0 12 0"/><path d="M10 16v2"/></svg>
+        </span>
+        Module Vocale
+      </div>
+      <h1 class="v2-page-heading">Détection d'erreurs</h1>
+      <p class="v2-page-subtitle">Trouvez les attributions vocales suspectes par distance au centroïde. Filtrez par personne ou par fichier, confirmez, désassignez ou réattribuez.</p>
+    </div>
+  </div>
+
+  {# --- Stats bar (même bibliothèque/preset que voice_persons.html) --- #}
+  {% include "v2/_stats_bar.html" with context %}
+
+  {# --- Tabs : Par personne / Par fichier --- #}
+  <div class="ve-tabs" role="tablist" aria-label="Mode d'affichage">
+    <button type="button" class="ve-tab-btn is-active" data-mode="person" role="tab" aria-selected="true">
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="7" r="3"/><path d="M3 17.5a7 7 0 0 1 14 0"/></svg>
+      Par personne
+    </button>
+    <button type="button" class="ve-tab-btn" data-mode="file" role="tab" aria-selected="false">
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 3.5h8l4 4V17H4V3.5z"/><path d="M12 3.5v4h4"/></svg>
+      Par fichier
+    </button>
+  </div>
+
+  {# --- Layout 2 colonnes (contenu swappé en JS selon le mode) --- #}
+  <div class="ve-layout">
+
+    <div class="ve-left">
+      <div class="v2-card" style="padding:0;">
+        <div class="ve-controls">
+          <label class="ve-search">
+            <span class="ve-search-icon" aria-hidden="true">
+              <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="9" cy="9" r="5.5"/><path d="m13 13 4 4"/></svg>
+            </span>
+            <input type="text" id="ve-search-input" placeholder="Filtrer par nom ou dossard…" aria-label="Filtrer par nom ou dossard">
+          </label>
+        </div>
+        <div class="ve-list-head" id="ve-list-count">– personne</div>
+        <div class="ve-list-scroll" id="ve-list" role="list">
+          <div class="ve-empty">Chargement…</div>
+        </div>
+      </div>
+    </div>
+
+    <div class="ve-right" id="ve-right">
+      <div class="v2-card" style="padding:40px; text-align:center;">
+        <div style="font-size:15px; color:var(--text-2);">Sélectionnez une personne pour voir ses speakers</div>
+      </div>
+    </div>
+
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/voice_id_common.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  const state = {
+    mode: 'person',           // 'person' | 'file'
+    overview: [],              // /errors/overview -> persons
+    personQuery: '',
+    selectedPersonId: null,
+    personDetail: null,        // {person, speakers}
+    fileQuery: '',
+    files: [],                 // /errors/search-files résultats
+    selectedFileId: null,
+    fileDetail: null,          // {file, speakers}
+    hideConfirmed: true,       // masquer les speakers confirmés par défaut (parité v1)
+    reassignOpenId: null,
+  };
+  let fileSearchDebounce = null;
+
+  // ===================================================================
+  // Utils
+  // ===================================================================
+  function escapeHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, (s) => ({
+      '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+    }[s]));
+  }
+  async function apiGet(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r.json();
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((data && data.detail) || `POST ${url} -> ${r.status}`);
+    return data;
+  }
+  function shortPath(path) {
+    if (!path) return '';
+    const parts = String(path).split('/');
+    return parts[parts.length - 1] || path;
+  }
+  function distTone(d) {
+    if (d == null) return null;
+    if (d < 0.25) return 'ok';
+    if (d < 0.40) return 'warn';
+    return 'danger';
+  }
+  function distBarHtml(dist) {
+    if (dist == null) return '<div class="ve-no-centroid">Pas de centroïde</div>';
+    const tone = distTone(dist);
+    const pct = Math.min(Math.round(dist * 100), 100);
+    return `
+      <div class="ve-dist-wrap">
+        <div class="ve-dist-bar"><div class="ve-dist-bar-fill tone-${tone}" style="width:${pct}%;"></div></div>
+        <div class="ve-dist-pct tone-${tone}">${pct}%</div>
+      </div>`;
+  }
+
+  // ===================================================================
+  // Stats bar (identique à voice_persons.html — même endpoint /api/voice-id/stats)
+  // ===================================================================
+  async function loadStatsBar() {
+    try {
+      const data = await apiGet('/api/voice-id/stats');
+      syncStatCard('persons_total', `${data.identified_persons || 0}/${data.total_persons || 114}`, null);
+      syncStatCard('speakers_total', String(data.identified_speakers || 0),
+        `/ ${(data.identified_speakers || 0) + (data.unidentified_speakers || 0)}`);
+      syncStatCard('candidates', String(data.pending_candidates || 0), null);
+      syncStatCard('best_score', String(Math.round((data.best_score || 0) * 100)), null);
+      const idSec = Number(data.identified_speech_s || 0);
+      const totSec = Number(data.total_speech_s || 0);
+      const pct = data.pct_identified_speech != null ? data.pct_identified_speech : 0;
+      const toH = (s) => (s / 3600).toFixed(1) + 'h';
+      syncStatCard('avg_score', String(pct), totSec > 0 ? `${toH(idSec)} / ${toH(totSec)}` : null);
+      syncStatCard('validated_today', String(data.validated_today != null ? data.validated_today : '—'), null);
+      syncStatCard('rejected_today', String(data.rejected_today != null ? data.rejected_today : '—'), null);
+    } catch (e) {
+      console.error('loadStatsBar failed', e);
+      window.v2.toast('Impossible de charger les statistiques', 'danger');
+    }
+  }
+  function syncStatCard(id, value, sub) {
+    const card = document.querySelector(`.v2-stat-card[data-id="${id}"]`);
+    if (!card) return;
+    const valEl = card.querySelector('.v2-stat-value');
+    if (valEl && value != null) valEl.textContent = value;
+    if (sub != null) {
+      const subEl = card.querySelector('.v2-stat-sub');
+      if (subEl) subEl.textContent = sub;
+    }
+  }
+
+  // ===================================================================
+  // TABS
+  // ===================================================================
+  function switchMode(mode) {
+    if (state.mode === mode) return;
+    state.mode = mode;
+    document.querySelectorAll('.ve-tab-btn').forEach((b) => {
+      const active = b.getAttribute('data-mode') === mode;
+      b.classList.toggle('is-active', active);
+      b.setAttribute('aria-selected', String(active));
+    });
+    const input = el('ve-search-input');
+    if (mode === 'person') {
+      input.placeholder = 'Filtrer par nom ou dossard…';
+      input.value = state.personQuery;
+      renderPersonList();
+      renderRightPanel();
+    } else {
+      input.placeholder = 'Rechercher un fichier (2 caractères min)…';
+      input.value = state.fileQuery;
+      renderFileList();
+      renderRightPanel();
+    }
+  }
+
+  document.querySelectorAll('.ve-tab-btn').forEach((b) => {
+    b.addEventListener('click', () => switchMode(b.getAttribute('data-mode')));
+  });
+
+  el('ve-search-input').addEventListener('input', (e) => {
+    if (state.mode === 'person') {
+      state.personQuery = e.target.value;
+      renderPersonList();
+    } else {
+      state.fileQuery = e.target.value;
+      clearTimeout(fileSearchDebounce);
+      const q = state.fileQuery.trim();
+      if (q.length < 2) { renderFileList(); return; }
+      fileSearchDebounce = setTimeout(() => searchFiles(q), 300);
+    }
+  });
+
+  // ===================================================================
+  // PERSON TAB — overview + list
+  // ===================================================================
+  async function loadOverview() {
+    window.v2.loading(el('ve-list'), 'Chargement…');
+    try {
+      const data = await apiGet('/api/voice-id/errors/overview');
+      state.overview = data.persons || [];
+      renderPersonList();
+    } catch (e) {
+      console.error('loadOverview failed', e);
+      window.v2.error(el('ve-list'), 'Impossible de charger les personnes.');
+    }
+  }
+
+  function renderPersonList() {
+    if (state.mode !== 'person') return;
+    const listEl = el('ve-list');
+    const countEl = el('ve-list-count');
+    const query = state.personQuery.trim().toLowerCase();
+    let filtered = state.overview;
+    if (query.length > 0) {
+      filtered = filtered.filter((p) =>
+        (p.name && p.name.toLowerCase().indexOf(query) >= 0) ||
+        (p.dossard && String(p.dossard).indexOf(query) >= 0));
+    }
+    countEl.textContent = `${filtered.length} personne${filtered.length > 1 ? 's' : ''}`;
+
+    if (filtered.length === 0) {
+      window.v2.empty(listEl, query ? 'Aucune personne trouvée.' : 'Aucune personne avec speaker suspect.');
+      return;
+    }
+
+    listEl.innerHTML = filtered.map((p) => {
+      const nSuspects = p.n_suspects_hi_purity != null ? p.n_suspects_hi_purity : p.n_suspects;
+      const tone = distTone(p.max_dist);
+      const badges = [];
+      if (nSuspects > 0) badges.push(`<span class="v2-chip danger sm" title="Suspects avec pureté ≥ 70% : vraies anomalies probables">${nSuspects} suspect${nSuspects > 1 ? 's' : ''}</span>`);
+      if (p.n_confirmed > 0) badges.push(`<span class="v2-chip ok sm">✓ ${p.n_confirmed}</span>`);
+      if (tone) badges.push(`<span class="v2-chip ${tone} sm">${Math.round((p.max_dist || 0) * 100)}%</span>`);
+      return `
+        <button type="button" class="ve-row ${p.person_id === state.selectedPersonId ? 'is-active' : ''}" data-person-id="${p.person_id}" role="listitem">
+          <span class="ve-row-main">
+            <span class="ve-row-name">${escapeHtml(p.name || '—')}${p.dossard ? `<span class="ve-row-dossard">#${escapeHtml(String(p.dossard))}</span>` : ''}</span>
+            <div class="ve-row-meta">${p.n_speakers} speaker${p.n_speakers > 1 ? 's' : ''}</div>
+          </span>
+          <span class="ve-row-badges">${badges.join('')}</span>
+        </button>`;
+    }).join('');
+
+    listEl.querySelectorAll('.ve-row').forEach((row) => {
+      row.addEventListener('click', () => selectPerson(parseInt(row.getAttribute('data-person-id'), 10)));
+    });
+  }
+
+  function selectPerson(personId) {
+    state.selectedPersonId = personId;
+    document.querySelectorAll('#ve-list .ve-row').forEach((r) =>
+      r.classList.toggle('is-active', parseInt(r.getAttribute('data-person-id'), 10) === personId));
+    loadPersonDetail(personId);
+  }
+
+  async function loadPersonDetail(personId) {
+    window.v2.loading(el('ve-right'), 'Chargement des speakers…');
+    try {
+      const data = await apiGet(`/api/voice-id/errors/person/${personId}`);
+      state.personDetail = data;
+      renderRightPanel();
+    } catch (e) {
+      console.error('loadPersonDetail failed', e);
+      window.v2.error(el('ve-right'), 'Impossible de charger les speakers de cette personne.');
+    }
+  }
+
+  // ===================================================================
+  // FILE TAB — search + list
+  // ===================================================================
+  function renderFileList() {
+    if (state.mode !== 'file') return;
+    const listEl = el('ve-list');
+    const countEl = el('ve-list-count');
+    if (state.fileQuery.trim().length < 2) {
+      countEl.textContent = '– fichier';
+      window.v2.empty(listEl, 'Tapez au moins 2 caractères…');
+      return;
+    }
+    countEl.textContent = `${state.files.length} fichier${state.files.length > 1 ? 's' : ''}`;
+    if (state.files.length === 0) {
+      window.v2.empty(listEl, 'Aucun fichier trouvé.');
+      return;
+    }
+    listEl.innerHTML = state.files.map((f) => `
+      <button type="button" class="ve-row ${f.file_id === state.selectedFileId ? 'is-active' : ''}" data-file-id="${f.file_id}" role="listitem">
+        <span class="ve-row-main">
+          <span class="ve-row-path" title="${escapeHtml(f.rel_path || '')}">${escapeHtml(shortPath(f.rel_path))}</span>
+          <div class="ve-row-meta">${escapeHtml(f.operator || '—')} · ${escapeHtml(f.shoot_date || '—')} · ${f.n_identified_speakers} identifié(s)</div>
+        </span>
+      </button>`).join('');
+    listEl.querySelectorAll('.ve-row').forEach((row) => {
+      row.addEventListener('click', () => selectFile(parseInt(row.getAttribute('data-file-id'), 10)));
+    });
+  }
+
+  async function searchFiles(query) {
+    window.v2.loading(el('ve-list'), 'Recherche…');
+    try {
+      const data = await apiGet(`/api/voice-id/errors/search-files?q=${encodeURIComponent(query)}`);
+      state.files = data || [];
+      renderFileList();
+    } catch (e) {
+      console.error('searchFiles failed', e);
+      window.v2.error(el('ve-list'), 'Erreur de recherche.');
+    }
+  }
+
+  function selectFile(fileId) {
+    state.selectedFileId = fileId;
+    document.querySelectorAll('#ve-list .ve-row').forEach((r) =>
+      r.classList.toggle('is-active', parseInt(r.getAttribute('data-file-id'), 10) === fileId));
+    loadFileDetail(fileId);
+  }
+
+  async function loadFileDetail(fileId) {
+    window.v2.loading(el('ve-right'), 'Chargement des speakers…');
+    try {
+      const data = await apiGet(`/api/voice-id/errors/file/${fileId}`);
+      state.fileDetail = data;
+      renderRightPanel();
+    } catch (e) {
+      console.error('loadFileDetail failed', e);
+      window.v2.error(el('ve-right'), 'Impossible de charger ce fichier.');
+    }
+  }
+
+  // ===================================================================
+  // RIGHT PANEL — dispatch selon le mode
+  // ===================================================================
+  function renderRightPanel() {
+    const right = el('ve-right');
+    if (state.mode === 'person') {
+      renderPersonRightPanel(right);
+    } else {
+      renderFileRightPanel(right);
+    }
+  }
+
+  function toggleConfirmedBtnHtml(nConfirmed) {
+    if (!nConfirmed) return '';
+    const label = state.hideConfirmed ? `Afficher les ${nConfirmed} confirmés` : `Masquer les ${nConfirmed} confirmés`;
+    return `<button type="button" class="v2-btn v2-btn-sm ok-soft" id="ve-toggle-confirmed">${label}</button>`;
+  }
+
+  function renderPersonRightPanel(right) {
+    const data = state.personDetail;
+    if (!data) {
+      right.innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;"><div style="font-size:15px; color:var(--text-2);">Sélectionnez une personne pour voir ses speakers</div></div>';
+      return;
+    }
+    const person = data.person;
+    const speakers = data.speakers || [];
+    const nConfirmed = speakers.filter((s) => !!s.human_confirmed_at).length;
+    const visible = state.hideConfirmed ? speakers.filter((s) => !s.human_confirmed_at) : speakers;
+
+    right.innerHTML = `
+      <div class="v2-card ve-header-card">
+        <div>
+          <h2 class="ve-header-title">${escapeHtml(person.name || '—')}${person.dossard ? `<span class="ve-dossard"> #${escapeHtml(String(person.dossard))}</span>` : ''}</h2>
+          <div class="ve-header-stats">
+            ${person.n_speakers} speaker${person.n_speakers > 1 ? 's' : ''} · distance moyenne
+            ${person.avg_dist != null ? Math.round(person.avg_dist * 100) + '%' : '—'}
+            ${nConfirmed > 0 ? ` · <span class="ve-stat-ok">✓ ${nConfirmed} confirmé${nConfirmed > 1 ? 's' : ''}</span>` : ''}
+          </div>
+        </div>
+        ${toggleConfirmedBtnHtml(nConfirmed)}
+      </div>
+      <div class="ve-cards" id="ve-cards"></div>
+    `;
+    const toggleBtn = el('ve-toggle-confirmed');
+    if (toggleBtn) toggleBtn.addEventListener('click', () => { state.hideConfirmed = !state.hideConfirmed; renderRightPanel(); });
+
+    const cardsEl = el('ve-cards');
+    if (speakers.length === 0) {
+      window.v2.empty(cardsEl, 'Aucun speaker avec embedding.');
+      return;
+    }
+    if (visible.length === 0) {
+      window.v2.empty(cardsEl, 'Tous les speakers sont confirmés.');
+      return;
+    }
+    cardsEl.innerHTML = visible.map((s) => renderSpeakerCard(s, { context: 'person' })).join('');
+    bindCardActions(cardsEl, { context: 'person' });
+  }
+
+  function renderFileRightPanel(right) {
+    const data = state.fileDetail;
+    if (!data) {
+      right.innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;"><div style="font-size:15px; color:var(--text-2);">Sélectionnez un fichier pour voir ses speakers identifiés</div></div>';
+      return;
+    }
+    const file = data.file;
+    const speakers = data.speakers || [];
+    const nConfirmed = speakers.filter((s) => !!s.human_confirmed_at).length;
+    const sorted = speakers.slice().sort((a, b) => {
+      const aConf = a.human_confirmed_at ? 1 : 0;
+      const bConf = b.human_confirmed_at ? 1 : 0;
+      if (aConf !== bConf) return aConf - bConf;
+      return (b.cosine_dist || 0) - (a.cosine_dist || 0);
+    });
+    const visible = state.hideConfirmed ? sorted.filter((s) => !s.human_confirmed_at) : sorted;
+
+    right.innerHTML = `
+      <div class="v2-card ve-header-card">
+        <div>
+          <h2 class="ve-header-title" style="font-family:var(--font-mono); font-size:14px;">${escapeHtml(shortPath(file.rel_path))}</h2>
+          <div class="ve-header-stats">
+            ${escapeHtml(file.operator || '—')} · ${escapeHtml(file.shoot_date || '—')} · ${speakers.length} speaker(s) identifié(s)
+            ${nConfirmed > 0 ? ` · <span class="ve-stat-ok">✓ ${nConfirmed} confirmé${nConfirmed > 1 ? 's' : ''}</span>` : ''}
+          </div>
+        </div>
+        ${toggleConfirmedBtnHtml(nConfirmed)}
+      </div>
+      <div class="ve-cards" id="ve-cards"></div>
+    `;
+    const toggleBtn = el('ve-toggle-confirmed');
+    if (toggleBtn) toggleBtn.addEventListener('click', () => { state.hideConfirmed = !state.hideConfirmed; renderRightPanel(); });
+
+    const cardsEl = el('ve-cards');
+    if (speakers.length === 0) {
+      window.v2.empty(cardsEl, 'Aucun speaker identifié dans ce fichier.');
+      return;
+    }
+    if (visible.length === 0) {
+      window.v2.empty(cardsEl, 'Tous les speakers sont confirmés.');
+      return;
+    }
+    cardsEl.innerHTML = visible.map((s) => renderSpeakerCard(s, { context: 'file', fileId: file.id })).join('');
+    bindCardActions(cardsEl, { context: 'file', fileId: file.id });
+  }
+
+  // ===================================================================
+  // SPEAKER CARD (partagée person/file)
+  // ===================================================================
+  function renderSpeakerCard(s, opts) {
+    const isConfirmed = !!s.human_confirmed_at;
+    const isFile = opts.context === 'file';
+    // anomaly_level fourni par l'API en mode personne ; en mode fichier on dérive du seuil 0.35
+    const level = s.anomaly_level || (s.cosine_dist != null && s.cosine_dist > 0.35 ? 'medium' : 'normal');
+    let cardClasses = 'v2-card ve-card';
+    if (isConfirmed) cardClasses += ' is-confirmed';
+    else if ((isFile && s.cosine_dist != null && s.cosine_dist > 0.35) || level === 'high') cardClasses += ' is-suspect';
+
+    const confirmBadge = isConfirmed ? '<span class="v2-chip ok sm">✓ Confirmé</span>' : '';
+    let anomalyBadge = '';
+    if (!isConfirmed && !isFile) {
+      if (level === 'high') anomalyBadge = '<span class="v2-chip danger sm" title="Embedding propre (pureté ≥ 70%) mais distance élevée = probable erreur">ANOMALIE</span>';
+      else if (level === 'medium') anomalyBadge = '<span class="v2-chip warn sm" title="Distance élevée mais embedding partiellement pollué — à vérifier">À VÉRIFIER</span>';
+    }
+    const purityBadge = (!isFile && s.purity_pct != null)
+      ? `<span style="font-size:11px; color:var(--text-4);" title="Pureté temporelle : % de temps où ce speaker parle seul">pur ${Math.round(s.purity_pct)}%</span>` : '';
+
+    const wc = !isFile ? window.formatWallClockTime(s.creation_time) : null;
+    const dur = s.total_speech_s != null ? Number(s.total_speech_s).toFixed(1) : '?';
+    const confirmBtn = isConfirmed
+      ? `<button type="button" class="v2-btn v2-btn-sm ok-soft" data-action="unconfirm" data-speaker-id="${s.speaker_id}">✓ Confirmé (annuler)</button>`
+      : `<button type="button" class="v2-btn v2-btn-sm ok" data-action="confirm" data-speaker-id="${s.speaker_id}">Confirmer</button>`;
+
+    // Titre : mode personne -> label seul ; mode fichier -> label -> nom personne
+    const title = isFile
+      ? `${escapeHtml(s.speaker_label)} <span style="color:var(--accent);">→</span> ${escapeHtml(s.person_name || '—')}${s.person_dossard ? `<span style="color:var(--text-3); font-family:var(--font-mono); font-size:11px;"> #${escapeHtml(String(s.person_dossard))}</span>` : ''}`
+      : escapeHtml(s.speaker_label);
+
+    const metaLine = isFile
+      ? `${escapeHtml(s.identification_method || '—')} · <span class="v2-mono v2-tnum">${dur}s</span>`
+      : `${escapeHtml(shortPath(s.filename))} <span class="ve-sep">·</span> ${escapeHtml(s.operator || '—')} <span class="ve-sep">·</span> ${escapeHtml(s.shoot_date || '—')} <span class="ve-sep">·</span> ${escapeHtml(wc)} <span class="ve-sep">·</span> <span class="v2-mono v2-tnum">${dur}s</span>`;
+
+    const quickRow = (!isFile && Array.isArray(s.alternatives) && s.alternatives.length > 0)
+      ? renderQuickReassignRow(s) : '';
+
+    return `
+      <div class="${cardClasses}" data-speaker-id="${s.speaker_id}">
+        <div class="ve-card-head">
+          <div>
+            <div class="ve-card-title">${title} ${confirmBadge} ${anomalyBadge} ${purityBadge}</div>
+            ${!isFile ? `<div class="ve-card-method">${escapeHtml(s.identification_method || '—')}</div>` : ''}
+          </div>
+          ${distBarHtml(s.cosine_dist)}
+        </div>
+        <div class="ve-card-meta">${metaLine}</div>
+        <div class="ve-player-zone" id="ve-player-${s.speaker_id}"></div>
+        <div class="ve-card-actions">
+          <button type="button" class="v2-btn v2-btn-sm secondary" data-action="video" data-speaker-id="${s.speaker_id}" data-file-id="${isFile ? opts.fileId : s.file_id}" data-label="${escapeHtml(s.speaker_label)}">Vidéo</button>
+          <button type="button" class="v2-btn v2-btn-sm secondary" data-action="audio" data-speaker-id="${s.speaker_id}">Audio</button>
+          ${confirmBtn}
+          <button type="button" class="v2-btn v2-btn-sm danger-soft" data-action="unassign" data-speaker-id="${s.speaker_id}">Désassigner</button>
+          <button type="button" class="v2-btn v2-btn-sm secondary" data-action="reassign-toggle" data-speaker-id="${s.speaker_id}">Réattribuer</button>
+        </div>
+        ${quickRow}
+        <div class="ve-reassign-zone" id="ve-reassign-${s.speaker_id}" hidden>
+          <div style="font-size:11.5px; color:var(--info); font-weight:600;">Réattribuer à :</div>
+          <input type="text" placeholder="Tapez un nom ou dossard…" data-reassign-input="${s.speaker_id}">
+          <div class="ve-reassign-results" id="ve-reassign-results-${s.speaker_id}"></div>
+        </div>
+      </div>`;
+  }
+
+  function renderQuickReassignRow(s) {
+    const currentDist = s.cosine_dist;
+    const pills = s.alternatives.map((alt) => {
+      const dossard = alt.dossard != null ? `<span class="ve-alt-pill-dossard">#${escapeHtml(String(alt.dossard))}</span>` : '';
+      const distPct = Math.round((alt.dist || 0) * 100);
+      const weak = alt.centroid_target_reached === false || (alt.centroid_n_speakers != null && alt.centroid_n_speakers < 3);
+      const weakBadge = weak ? '<span class="ve-alt-pill-warn" title="Centroïde peu fiable (moins de 3 speakers)">⚠</span>' : '';
+      const isBetter = currentDist != null && alt.dist < currentDist;
+      return `
+        <button type="button" class="ve-alt-pill ${isBetter ? 'is-better' : ''}" data-action="quick-reassign" data-speaker-id="${s.speaker_id}" data-person-id="${alt.person_id}" data-person-name="${escapeHtml(alt.name || '?')}" title="Distance cosinus : ${(alt.dist || 0).toFixed(3)}. Plus bas = meilleur match.">
+          → ${escapeHtml(alt.name || '?')} ${dossard} ${weakBadge}
+          <span class="ve-alt-pill-dist">${distPct}%</span>
+        </button>`;
+    }).join('');
+    return `<div class="ve-quick"><span class="ve-quick-label">Suggéré</span>${pills}</div>`;
+  }
+
+  // ===================================================================
+  // ACTIONS (délégation d'événements sur .ve-cards)
+  // ===================================================================
+  function bindCardActions(cardsEl, opts) {
+    cardsEl.addEventListener('click', (ev) => {
+      const btn = ev.target.closest('[data-action]');
+      if (!btn) return;
+      const action = btn.getAttribute('data-action');
+      const speakerId = parseInt(btn.getAttribute('data-speaker-id'), 10);
+
+      if (action === 'video') {
+        const fileId = parseInt(btn.getAttribute('data-file-id'), 10);
+        window.playVideo(fileId, btn.getAttribute('data-label'), `ve-player-${speakerId}`);
+      } else if (action === 'audio') {
+        window.playAudio(speakerId, `ve-player-${speakerId}`);
+      } else if (action === 'confirm') {
+        confirmSpeaker(speakerId);
+      } else if (action === 'unconfirm') {
+        unconfirmSpeaker(speakerId);
+      } else if (action === 'unassign') {
+        unassignSpeaker(speakerId);
+      } else if (action === 'reassign-toggle') {
+        toggleReassignZone(speakerId);
+      } else if (action === 'quick-reassign') {
+        const personId = parseInt(btn.getAttribute('data-person-id'), 10);
+        const personName = btn.getAttribute('data-person-name');
+        reassignSpeaker(speakerId, personId, personName);
+      }
+    });
+
+    cardsEl.querySelectorAll('[data-reassign-input]').forEach((input) => {
+      input.addEventListener('input', () => {
+        const speakerId = parseInt(input.getAttribute('data-reassign-input'), 10);
+        filterReassignResults(input.value, speakerId);
+      });
+    });
+  }
+
+  function refreshAfterMutation() {
+    loadStatsBar();
+    if (state.mode === 'person' && state.selectedPersonId) loadPersonDetail(state.selectedPersonId);
+    if (state.mode === 'file' && state.selectedFileId) loadFileDetail(state.selectedFileId);
+    loadOverview();
+  }
+
+  async function confirmSpeaker(speakerId) {
+    try {
+      await apiPost('/api/voice-id/errors/confirm', { speaker_id: speakerId });
+      window.v2.toast('Speaker confirmé (double-check OK)', 'ok');
+      refreshAfterMutation();
+    } catch (e) {
+      window.v2.toast(e.message || 'Erreur', 'danger');
+    }
+  }
+
+  async function unconfirmSpeaker(speakerId) {
+    try {
+      await apiPost('/api/voice-id/errors/unconfirm', { speaker_id: speakerId });
+      window.v2.toast('Confirmation annulée', 'ok');
+      refreshAfterMutation();
+    } catch (e) {
+      window.v2.toast(e.message || 'Erreur', 'danger');
+    }
+  }
+
+  async function unassignSpeaker(speakerId) {
+    const ok = await window.v2.confirm({
+      title: 'Désassigner ce speaker ?',
+      message: 'Il redeviendra non identifié.',
+      confirmLabel: 'Désassigner',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      const data = await apiPost('/api/voice-id/errors/unassign', { speaker_id: speakerId });
+      const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
+      if (card) card.classList.add('ve-slide-out');
+      window.v2.toast(`Speaker désassigné de ${data.previous_person_name}`, 'ok');
+      setTimeout(refreshAfterMutation, 300);
+    } catch (e) {
+      window.v2.toast(e.message || 'Erreur', 'danger');
+    }
+  }
+
+  function toggleReassignZone(speakerId) {
+    document.querySelectorAll('.ve-reassign-zone').forEach((z) => {
+      if (parseInt(z.id.replace('ve-reassign-', ''), 10) !== speakerId) z.hidden = true;
+    });
+    const zone = el(`ve-reassign-${speakerId}`);
+    if (!zone) return;
+    zone.hidden = !zone.hidden;
+    if (!zone.hidden) {
+      const input = zone.querySelector('input');
+      if (input) { input.value = ''; input.focus(); }
+      el(`ve-reassign-results-${speakerId}`).innerHTML = '<div class="ve-reassign-empty">Tapez au moins 2 caractères…</div>';
+    }
+  }
+
+  function filterReassignResults(rawQuery, speakerId) {
+    const resultsEl = el(`ve-reassign-results-${speakerId}`);
+    if (!resultsEl) return;
+    const query = (rawQuery || '').trim().toLowerCase();
+    if (query.length < 2) {
+      resultsEl.innerHTML = '<div class="ve-reassign-empty">Tapez au moins 2 caractères…</div>';
+      return;
+    }
+    const matches = (window.allPersonsCache || []).filter((p) =>
+      (p.name && p.name.toLowerCase().indexOf(query) >= 0) ||
+      (p.dossard && String(p.dossard).indexOf(query) >= 0)
+    ).slice(0, 10);
+
+    if (matches.length === 0) {
+      resultsEl.innerHTML = '<div class="ve-reassign-empty">Aucun résultat</div>';
+      return;
+    }
+    resultsEl.innerHTML = matches.map((p) => `
+      <div class="ve-reassign-row">
+        <span class="ve-reassign-row-name">${escapeHtml(p.name)}${p.dossard ? `<span style="color:var(--text-3); font-family:var(--font-mono); font-size:11px;"> #${escapeHtml(String(p.dossard))}</span>` : ''}</span>
+        <button type="button" class="v2-btn v2-btn-sm ok-soft" data-reassign-pick="${p.id}" data-reassign-name="${escapeHtml(p.name)}">Assigner</button>
+      </div>`).join('');
+    resultsEl.querySelectorAll('[data-reassign-pick]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        reassignSpeaker(speakerId, parseInt(btn.getAttribute('data-reassign-pick'), 10), btn.getAttribute('data-reassign-name'));
+      });
+    });
+  }
+
+  async function reassignSpeaker(speakerId, newPersonId, personName) {
+    try {
+      // 1. désassigner de la personne courante, 2. assigner à la nouvelle
+      await apiPost('/api/voice-id/errors/unassign', { speaker_id: speakerId });
+      await apiPost('/api/voice-id/assign-speaker', { speaker_id: speakerId, person_id: newPersonId });
+      const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
+      if (card) card.classList.add('ve-slide-out');
+      window.v2.toast(`Speaker réattribué à ${personName}`, 'ok');
+      setTimeout(refreshAfterMutation, 300);
+    } catch (e) {
+      window.v2.toast(e.message || 'Erreur lors de la réattribution', 'danger');
+    }
+  }
+
+  // ===================================================================
+  // INIT
+  // ===================================================================
+  document.addEventListener('DOMContentLoaded', () => {
+    loadStatsBar();
+    window.loadPersonsCache();
+    loadOverview();
+  });
+
+})();
+</script>
+{% endblock %}

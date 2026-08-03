@@ -1,0 +1,1552 @@
+{% extends "v2/base.html" %}
+{% block title %}Narratif — Narration{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/narrative.css">
+{% endblock %}
+
+{% block content %}
+<div class="nv-page">
+
+  {# ═══════════════ HEADER v6 (Sprint 2C) ═══════════════ #}
+  <div class="v2-card pad-none nv-pageheader">
+    <div>
+      <h1>
+        <span class="nv-eyebrow-icon">
+          <svg width="22" height="22" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3.5 4h10l3 3v9H3.5V4z"/><path d="M7 9h6M7 13h4"/></svg>
+        </span>
+        Narratif
+      </h1>
+      <div class="nv-stats-inline" id="nv-stats">Chargement des stats…</div>
+    </div>
+    <div class="nv-header-right">
+      <div class="nv-header-ours" style="gap:6px; align-items:center">
+        <label style="font-size:12px; color:var(--text-3)">Séquence :</label>
+        <select id="nv-sel-axis" class="nv-select" style="padding:3px 8px; min-width:140px" title="Choisir la séquence narrative (axe)" onchange="onAxisChange()">
+          <option>—</option>
+        </select>
+        <label style="font-size:12px; color:var(--text-3); margin-left:8px">Version :</label>
+        <select id="nv-sel-version" class="nv-select" style="padding:3px 8px; min-width:80px" title="Choisir la version" onchange="onVersionChange()">
+          <option>—</option>
+        </select>
+      </div>
+      <div class="nv-header-actions">
+        <button class="v2-btn v2-btn-sm secondary" onclick="openHistory()" title="Versions de la séquence sélectionnée + rollback">📜 Historique</button>
+        <button class="v2-btn v2-btn-sm secondary" onclick="openArchives()" title="Séquences archivées">📂 Archives</button>
+        <button class="v2-btn v2-btn-sm secondary" onclick="openExportModal()" title="Télécharger le XML de la séquence/version sélectionnées">📥 Exporter XML</button>
+        <button class="v2-btn v2-btn-sm primary" onclick="openImportModal()" title="Uploader un XML Premiere modifié (auto-détection axe)">📤 Importer XML</button>
+      </div>
+    </div>
+  </div>
+
+  {# ═══════════════ ZONE 1 v6 : MES SÉQUENCES (pêle-mêle filtrable) ═══════════════ #}
+  <div class="v2-card pad-none">
+    <div class="nv-section-head">
+      <div>
+        <div class="nv-section-title">📚 Mes séquences narratives</div>
+        <div class="nv-section-subtitle">
+          <span style="color:var(--info)">● Idée</span>
+          <span style="margin-left:12px; color:var(--warn)">● En construction</span>
+          <span style="margin-left:12px; color:var(--ok)">● Validée</span>
+        </div>
+      </div>
+      <div style="display:flex; gap:8px; align-items:center">
+        <select id="nv-filter-status" class="nv-select" style="padding:3px 8px" onchange="renderSequences()">
+          <option value="all">Tous</option>
+          <option value="draft">Idées uniquement</option>
+          <option value="populated">En construction uniquement</option>
+          <option value="validated">Validées uniquement</option>
+        </select>
+        <button class="v2-btn primary" onclick="openNewIdeaDialog()">+ Nouvelle idée</button>
+      </div>
+    </div>
+    <div class="nv-section-body">
+      <div class="nv-seq-grid" id="nv-seq-list">
+        <div class="nv-seq-pool-empty">Aucune séquence. Crée une idée ou importe un XML.</div>
+      </div>
+    </div>
+  </div>
+
+  {# ═══════════════ ZONE 2 v6 : MON FILM PAR ACTES (drag-and-drop, Sprint 2C.2c) ═══════════════ #}
+  <div class="v2-card pad-none">
+    <div class="nv-section-head">
+      <div>
+        <div class="nv-section-title">🎬 Mon film final</div>
+        <div class="nv-section-subtitle">Séquences validées par acte. Glisser-déposer pour réordonner ou changer d'acte.</div>
+      </div>
+      <button class="v2-btn secondary" onclick="addAct()" title="Ajouter un acte">+ Ajouter un acte</button>
+    </div>
+    <div class="nv-section-body">
+      <div class="nv-acts-grid" id="nv-acts-grid">
+        <div class="nv-seq-pool-empty">Sprint 2C.2c : drag-and-drop à venir.</div>
+      </div>
+    </div>
+  </div>
+
+</div>
+
+{# ═══════════════ MODAL : Nouvelle idée ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-new-idea-overlay">
+  <div class="nv-modal">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title">Nouvelle idée</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-new-idea-overlay')">✕</button>
+    </div>
+    <div class="nv-modal-body">
+      <div class="nv-modal-field">
+        <label for="nv-new-idea-title">Titre — concept résumé en quelques mots</label>
+        <input type="text" id="nv-new-idea-title" class="nv-input" placeholder="Ex: Depart Nicolas" />
+        <small>Sera transformé en slug pour les fichiers (ex: <code>depart-nicolas-v1.1.otio</code>).</small>
+      </div>
+      <div class="nv-modal-field">
+        <label for="nv-new-idea-synopsis">Synopsis — qu'est-ce qu'on veut raconter</label>
+        <textarea id="nv-new-idea-synopsis" class="nv-input" rows="3" placeholder="Ex: Le départ de Nicolas depuis chez lui jusqu'au Maroc."></textarea>
+      </div>
+      <div class="nv-modal-field">
+        <label for="nv-new-idea-acthint">Intention — comment on veut le raconter</label>
+        <textarea id="nv-new-idea-acthint" class="nv-input" rows="2" placeholder="Ex: J'aimerais un axe drôle avec la chute et émotionnel avec l'au revoir."></textarea>
+      </div>
+    </div>
+    <div class="nv-modal-actions">
+      <button class="v2-btn primary" onclick="submitNewIdea()">Créer l'idée</button>
+    </div>
+  </div>
+</div>
+
+
+
+{# ═══════════════ MODAL : Archives ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-archives-overlay">
+  <div class="nv-modal">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title">📂 Archives</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-archives-overlay')">✕</button>
+    </div>
+    <div id="nv-archives-content">
+      <div style="padding:20px; text-align:center; color:var(--text-4);">Chargement…</div>
+    </div>
+  </div>
+</div>
+
+{# ═══════════════ MODAL : Ajouter acte ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-new-act-overlay">
+  <div class="nv-modal">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title">Nouvel acte</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-new-act-overlay')">✕</button>
+    </div>
+    <div class="nv-modal-field">
+      <label for="nv-new-act-title">Titre de l'acte</label>
+      <input type="text" id="nv-new-act-title" placeholder="Ex: Acte 4 — Retour" />
+    </div>
+    <div class="nv-modal-field">
+      <label for="nv-new-act-desc">Description (optionnel)</label>
+      <textarea id="nv-new-act-desc" placeholder="Ce que raconte cette partie du film..."></textarea>
+    </div>
+    <div class="nv-modal-actions">
+      <button class="v2-btn secondary" onclick="closeModal('nv-new-act-overlay')">Annuler</button>
+      <button class="v2-btn primary" onclick="submitNewAct()">Créer l'acte</button>
+    </div>
+  </div>
+</div>
+
+{# ═══════════════ v6.0 MODAL : Export XML avec params (Sprint 2C) ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-modal-export-xml">
+  <div class="nv-modal" style="max-width:640px">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title">📥 Exporter XML</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-modal-export-xml')">✕</button>
+    </div>
+    <div style="padding:0 4px 8px; font-size:13px; color:var(--text-2)">
+      <p style="margin:0 0 4px">Export XMEML de <strong id="nv-export-target">—</strong> (compatible Adobe Premiere Pro).</p>
+    </div>
+    <div class="nv-modal-field">
+      <label style="font-weight:600; margin-bottom:8px;">Cible des chemins de médias</label>
+      <div style="display:flex; flex-direction:column; gap:6px;">
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer">
+          <input type="radio" name="nv-export-mode" id="nv-export-mode-originals" value="originals" onchange="updateExportMode()">
+          <span><strong>Rushes originaux SMB</strong> — fichiers natifs sur le serveur unraid</span>
+        </label>
+        <label style="display:flex; align-items:center; gap:8px; cursor:pointer">
+          <input type="radio" name="nv-export-mode" id="nv-export-mode-proxies" value="proxies" onchange="updateExportMode()">
+          <span><strong>Proxies locaux</strong> — fichiers <code>_proxy.mp4</code> sur la machine de montage</span>
+        </label>
+      </div>
+      <small style="color:var(--text-4); margin-top:6px;">Tous les pathurls seront standardisés vers la cible choisie, peu importe leur état dans l\'archive.</small>
+    </div>
+
+    <div class="nv-modal-field" id="nv-export-rushes-field">
+      <label for="nv-export-rushes-root">Chemin racine SMB (rushes originaux)</label>
+      <input type="text" id="nv-export-rushes-root" placeholder="/Volumes/TEMP/DEMO-SHOOT/RUSHES" />
+      <small style="color:var(--text-4)">Doit pointer juste avant les sous-dossiers <code>2026-XX-XX/</code> et <code>PARTICIPANTS/</code>.</small>
+    </div>
+
+    <div class="nv-modal-field" id="nv-export-proxy-field" style="display:none">
+      <label for="nv-export-proxy-root">Chemin racine des proxies locaux</label>
+      <input type="text" id="nv-export-proxy-root" placeholder="/Users/example/Desktop/LRT/PROXIES" />
+      <small style="color:var(--text-4)">Doit pointer juste avant les sous-dossiers <code>2026-XX-XX/</code> et <code>PARTICIPANTS/</code>. Les musiques externes restent en SMB.</small>
+    </div>
+    <div class="nv-modal-actions">
+      <button class="v2-btn secondary" onclick="closeModal('nv-modal-export-xml')">Annuler</button>
+      <button class="v2-btn primary" onclick="submitExport()">📥 Télécharger</button>
+    </div>
+  </div>
+</div>
+
+{# ═══════════════ v6.0 MODAL : Import XMEML (workflow 2 etapes) ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-modal-import-xml">
+  <div class="nv-modal" style="max-width:720px">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title">📤 Importer un XML édité dans Premiere</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-modal-import-xml')">✕</button>
+    </div>
+    <div class="nv-modal-body" id="nv-import-body">
+
+      {# --- STAGE 1 : choix du fichier --- #}
+      <div id="nv-import-stage1">
+        <div class="nv-modal-field">
+          <label for="nv-import-xml-file">Fichier XML exporté de Premiere</label>
+          <input type="file" id="nv-import-xml-file" accept=".xml" />
+        </div>
+      </div>
+
+      {# --- STAGE 2 : confirmation (rempli dynamiquement par previewImport) --- #}
+      <div id="nv-import-stage2" style="display:none"></div>
+
+    </div>
+    <div class="nv-modal-actions" id="nv-import-actions">
+      <button class="v2-btn primary" id="nv-import-analyze-btn" onclick="previewImport()">Analyser le XML →</button>
+    </div>
+  </div>
+</div>
+
+{# ═══════════════ v6.0 MODAL : Détail séquence (Sprint 2C.2b) ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-modal-seq-detail">
+  <div class="nv-modal" style="max-width:780px">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title" id="nv-seq-detail-title">Détail séquence</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-modal-seq-detail')">✕</button>
+    </div>
+    <div id="nv-seq-detail-body" style="max-height:65vh; overflow-y:auto; padding:8px 4px"></div>
+    <div class="nv-modal-actions" id="nv-seq-detail-actions"></div>
+  </div>
+</div>
+
+{# ═══════════════ v5.1 MODAL : Arbre versions (rollback) ═══════════════ #}
+<div class="nv-modal-overlay" id="nv-modal-version-tree">
+  <div class="nv-modal" style="max-width:900px">
+    <div class="nv-modal-head">
+      <h3 class="nv-modal-title">📜 Historique des versions — par axe narratif</h3>
+      <button class="nv-modal-close" onclick="closeModal('nv-modal-version-tree')">✕</button>
+    </div>
+    <div style="padding:0 4px 12px; font-size:12px; color:var(--text-3)">
+      📥 = XML uploadé comme source · 📤 = XML exporté existant · Clique "Activer" pour revenir sur une version antérieure.
+    </div>
+    <div id="nv-version-tree-body" style="max-height:500px; overflow-y:auto"></div>
+  </div>
+</div>
+
+<script>
+(function() {
+  'use strict';
+  const API = '/v2/narratif/api';
+  let currentCutId = null;       // alias retro-compat (= currentSequenceId)
+  let actsCache = [];
+  let ideasCache = [];
+  let sequencesCache = [];
+
+  // v6.0 (Sprint 2C) : etat selecteurs + persistance localStorage
+  let allSequences = [];          // toutes les sequences is_current (1 par axe)
+  let selectedAxis = null;        // ex "nicolas-depart"
+  let selectedSequenceId = null;  // ex 1
+  const LS_KEY = 'editmind_narrative_v6';
+
+  function lsGet(key, fallback) {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      const obj = raw ? JSON.parse(raw) : {};
+      return obj[key] !== undefined ? obj[key] : fallback;
+    } catch { return fallback; }
+  }
+  function lsSet(key, value) {
+    try {
+      const raw = localStorage.getItem(LS_KEY);
+      const obj = raw ? JSON.parse(raw) : {};
+      obj[key] = value;
+      localStorage.setItem(LS_KEY, JSON.stringify(obj));
+    } catch (e) { console.warn('lsSet failed', e); }
+  }
+
+  // ─── API helpers ────────────────────────────────────────────
+  async function apiGet(path) {
+    const r = await fetch(API + path);
+    if (!r.ok) throw new Error('GET ' + path + ' → ' + r.status);
+    return r.json();
+  }
+  async function apiPost(path, body) {
+    const r = await fetch(API + path, { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {}) });
+    if (!r.ok) throw new Error('POST ' + path + ' → ' + r.status);
+    return r.json();
+  }
+  async function apiPatch(path, body) {
+    const r = await fetch(API + path, { method:'PATCH', headers:{'Content-Type':'application/json'}, body: JSON.stringify(body || {}) });
+    if (!r.ok) throw new Error('PATCH ' + path + ' → ' + r.status);
+    return r.json();
+  }
+  async function apiDelete(path) {
+    const r = await fetch(API + path, { method:'DELETE' });
+    if (!r.ok) throw new Error('DELETE ' + path + ' → ' + r.status);
+    return r.json();
+  }
+
+  function escapeHtml(s) {
+    if (s == null) return '';
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+
+  window.closeModal = function(id) {
+    document.getElementById(id).classList.remove('is-open');
+  };
+
+  // ─── Édition inline (click → input, save on blur/enter) ────
+  function makeEditable(el, onSave, { multiline = false } = {}) {
+    el.title = 'Clique pour éditer';
+    el.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (el.classList.contains('is-editing')) return;
+      const oldValue = el.textContent;
+      const input = document.createElement(multiline ? 'textarea' : 'input');
+      if (!multiline) input.type = 'text';
+      input.value = oldValue === '—' ? '' : oldValue;
+      input.style.width = '100%';
+      input.style.font = 'inherit';
+      input.style.color = 'inherit';
+      input.style.background = 'transparent';
+      input.style.border = 'none';
+      input.style.outline = 'none';
+      input.style.padding = '0';
+      el.textContent = '';
+      el.classList.add('is-editing');
+      el.appendChild(input);
+      input.focus();
+      if (!multiline) input.select();
+      const commit = async () => {
+        if (!el.classList.contains('is-editing')) return;
+        const newVal = input.value.trim();
+        el.classList.remove('is-editing');
+        el.textContent = newVal || '—';
+        if (newVal !== oldValue && newVal !== '') {
+          try { await onSave(newVal); } catch (err) {
+            console.error(err); el.textContent = oldValue;
+            window.v2.toast('Erreur sauvegarde : ' + err.message, 'danger');
+          }
+        }
+      };
+      input.addEventListener('blur', commit);
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' && !multiline) { ev.preventDefault(); commit(); }
+        if (ev.key === 'Escape') { ev.preventDefault(); el.classList.remove('is-editing'); el.textContent = oldValue; }
+      });
+    });
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // LOAD ALL — v6.0 Sprint 2C : utilise /sequences (Strategy D)
+  // ═══════════════════════════════════════════════════════════
+  async function loadAll() {
+    // Promise.allSettled : ne plante pas si l'un des appels echoue (legacy)
+    await Promise.allSettled([loadStats(), loadActs(), loadSequencesData()]);
+    render();
+  }
+
+  async function loadStats() {
+    const s = await apiGet('/stats');
+    const totalArch = s.sequences_archived || 0;
+    document.getElementById('nv-stats').innerHTML = `
+      <span class="">🎬 <strong>${s.sequences_total || 0}</strong> séquence${(s.sequences_total || 0) > 1 ? 's' : ''}
+        (<span style="color:var(--info)">${s.sequences_draft || 0} draft</span>
+        · <span style="color:var(--warn)">${s.sequences_populated || 0} populated</span>
+        · <span style="color:var(--ok)">${s.sequences_validated || 0} validated</span>)</span>
+      <span class="">📽️ <strong>${s.acts || 0}</strong> acte${(s.acts || 0) > 1 ? 's' : ''}</span>
+      <span class="">🎞 <strong>${s.clips_cached || 0}</strong> plans</span>
+      ${totalArch > 0 ? `<span class="" style="color:var(--text-4)">📂 ${totalArch} archivé${totalArch > 1 ? 's' : ''}</span>` : ''}
+    `;
+  }
+
+  // v6.0 : charge la liste des sequences is_current par axe + remplit les selecteurs
+  async function loadSequencesData() {
+    const r = await apiGet('/sequences?only_current=true');
+    allSequences = r.sequences || [];
+    populateAxisSelector();
+    await populateVersionSelector();
+  }
+
+  function populateAxisSelector() {
+    const sel = document.getElementById('nv-sel-axis');
+    if (!sel) return;
+    if (allSequences.length === 0) {
+      sel.innerHTML = '<option value="">(aucune)</option>';
+      selectedAxis = null;
+      selectedSequenceId = null;
+      return;
+    }
+    // Groupes uniques par axe (1 axe = 1 sequence is_current)
+    const axes = [...new Set(allSequences.map(s => s.narrative_axis))].sort();
+    // Restore from localStorage si l'axe existe encore
+    const persisted = lsGet('selectedAxis', null);
+    selectedAxis = (persisted && axes.includes(persisted)) ? persisted : axes[0];
+    sel.innerHTML = axes.map(a => {
+      const seq = allSequences.find(s => s.narrative_axis === a);
+      // Affichage : titre humain uniquement (pas le slug technique)
+      const label = seq?.title || a;
+      return `<option value="${escapeHtml(a)}" ${a === selectedAxis ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    }).join('');
+    // sync selectedSequenceId avec l'axe
+    const seq = allSequences.find(s => s.narrative_axis === selectedAxis);
+    selectedSequenceId = seq?.id || null;
+    currentCutId = selectedSequenceId; // retro-compat
+  }
+
+  async function populateVersionSelector() {
+    const sel = document.getElementById('nv-sel-version');
+    if (!sel || !selectedAxis) {
+      if (sel) sel.innerHTML = '<option>—</option>';
+      return;
+    }
+    // Trouver l'id is_current pour cet axe (pour /sequences/{id}/versions)
+    const currentSeq = allSequences.find(s => s.narrative_axis === selectedAxis);
+    if (!currentSeq) { sel.innerHTML = '<option>—</option>'; return; }
+    let versions = [];
+    try {
+      const r = await apiGet(`/sequences/${currentSeq.id}/versions`);
+      versions = r.versions || [];
+    } catch (e) {
+      console.warn('Failed to load versions', e);
+    }
+    if (versions.length === 0) {
+      sel.innerHTML = `<option value="${currentSeq.id}">${currentSeq.version_string} ★</option>`;
+      selectedSequenceId = currentSeq.id;
+      currentCutId = currentSeq.id;
+      return;
+    }
+    // Restore version persistée pour cet axe (ou is_current par défaut)
+    const persistedVersion = lsGet(`version_${selectedAxis}`, null);
+    let selectedVersionId = currentSeq.id; // default = is_current
+    if (persistedVersion && versions.find(v => v.id === persistedVersion)) {
+      selectedVersionId = persistedVersion;
+    }
+    sel.innerHTML = versions.map(v => {
+      const star = v.is_current ? ' ★' : '';
+      const tag = v.status === 'draft' ? ' (idée)' : '';
+      const label = v.version_string + star + tag;
+      return `<option value="${v.id}" ${v.id === selectedVersionId ? 'selected' : ''}>${escapeHtml(label)}</option>`;
+    }).join('');
+    selectedSequenceId = selectedVersionId;
+    currentCutId = selectedSequenceId;
+  }
+
+  window.onAxisChange = async function() {
+    const sel = document.getElementById('nv-sel-axis');
+    selectedAxis = sel.value;
+    lsSet('selectedAxis', selectedAxis);
+    // Re-sync selectedSequenceId vers l'is_current du nouvel axe immediatement
+    const seq = allSequences.find(s => s.narrative_axis === selectedAxis);
+    selectedSequenceId = seq?.id || null;
+    currentCutId = selectedSequenceId;
+    await populateVersionSelector();
+    // Refresh visuel des cartes (badges actif, etc.) + zone film par actes
+    if (typeof render === 'function') render();
+  };
+
+  window.onVersionChange = function() {
+    const sel = document.getElementById('nv-sel-version');
+    selectedSequenceId = parseInt(sel.value, 10) || null;
+    currentCutId = selectedSequenceId;
+    if (selectedAxis && selectedSequenceId) {
+      lsSet(`version_${selectedAxis}`, selectedSequenceId);
+    }
+    // Refresh : la version active a change, on remet a jour les cartes
+    if (typeof render === 'function') render();
+  };
+
+  // Active une sequence (par id) comme selection courante : sync axe +
+  // version + localStorage + UI selectors. Utilise par les boutons
+  // Importer/Exporter XML places dans le detail d'une sequence pour
+  // contourner la depence au selecteur global.
+  async function activateSequenceInSelector(seqId) {
+    const seq = allSequences.find(s => s.id === seqId);
+    if (!seq) return false;
+    selectedAxis = seq.narrative_axis;
+    selectedSequenceId = seq.id;
+    currentCutId = seq.id;
+    lsSet('selectedAxis', selectedAxis);
+    lsSet(`version_${selectedAxis}`, seq.id);
+    const axisSel = document.getElementById('nv-sel-axis');
+    if (axisSel) axisSel.value = selectedAxis;
+    await populateVersionSelector();
+    if (typeof render === 'function') render();
+    return true;
+  }
+
+  // Boutons "Exporter XML" / "Importer XML" places dans le detail d'une
+  // sequence : on bascule la selection courante puis on ouvre la modale.
+  window.exportFromDetail = async function(seqId) {
+    await activateSequenceInSelector(seqId);
+    closeModal('nv-modal-seq-detail');
+    openExportModal();
+  };
+  window.importFromDetail = async function(seqId) {
+    await activateSequenceInSelector(seqId);
+    closeModal('nv-modal-seq-detail');
+    openImportModal();
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // EXPORT XML — modale avec params rushes_root + proxy
+  // ═══════════════════════════════════════════════════════════
+  window.openExportModal = function() {
+    if (!selectedSequenceId) { window.v2.toast('Aucune séquence sélectionnée.', 'warn'); return; }
+    const targetEl = document.getElementById('nv-export-target');
+    const verSel = document.getElementById('nv-sel-version');
+    const verLabel = verSel?.options[verSel.selectedIndex]?.textContent.replace(' ★','').replace(' [draft]','').trim() || 'version inconnue';
+    if (targetEl) {
+      targetEl.textContent = `${selectedAxis} — ${verLabel}`;
+    }
+    document.getElementById('nv-export-rushes-root').value =
+      lsGet('rushes_root', '/Volumes/TEMP/DEMO-SHOOT/RUSHES');
+    document.getElementById('nv-export-proxy-root').value =
+      lsGet('proxy_root', '/Users/example/Desktop/LRT/PROXIES');
+    const savedMode = lsGet('export_mode', 'originals');
+    document.getElementById('nv-export-mode-originals').checked = (savedMode === 'originals');
+    document.getElementById('nv-export-mode-proxies').checked = (savedMode === 'proxies');
+    updateExportMode();
+    document.getElementById('nv-modal-export-xml').classList.add('is-open');
+  };
+
+  window.updateExportMode = function() {
+    const isProxy = document.getElementById('nv-export-mode-proxies').checked;
+    document.getElementById('nv-export-rushes-field').style.display = isProxy ? 'none' : '';
+    document.getElementById('nv-export-proxy-field').style.display = isProxy ? '' : 'none';
+  };
+
+  window.toggleProxyField = function() {};
+
+  window.submitExport = function() {
+    if (!selectedSequenceId) { window.v2.toast('Aucune séquence sélectionnée.', 'warn'); return; }
+    const mode = document.getElementById('nv-export-mode-proxies').checked ? 'proxies' : 'originals';
+    const rushesRoot = document.getElementById('nv-export-rushes-root').value.trim();
+    const proxyRoot = document.getElementById('nv-export-proxy-root').value.trim();
+
+    lsSet('export_mode', mode);
+    lsSet('rushes_root', rushesRoot);
+    lsSet('proxy_root', proxyRoot);
+
+    const params = new URLSearchParams();
+    params.set('mode', mode);
+    if (mode === 'originals' && rushesRoot) {
+      params.set('rushes_root', rushesRoot);
+    } else if (mode === 'proxies') {
+      if (!proxyRoot) {
+        window.v2.toast('Le chemin racine des proxies est obligatoire en mode proxies.', 'warn');
+        return;
+      }
+      params.set('proxy_root', proxyRoot);
+      if (rushesRoot) params.set('rushes_root', rushesRoot);
+    }
+    const url = `${API}/sequences/${selectedSequenceId}/export_xml?${params.toString()}`;
+    window.location.href = url;
+    closeModal('nv-modal-export-xml');
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // IMPORT XML — auto-detection axe + confirmation si mismatch
+  // ═══════════════════════════════════════════════════════════
+  window.openImportModal = function() {
+    document.getElementById('nv-modal-import-xml').classList.add('is-open');
+  };
+  // Alias retro-compat (l'ancien onclick="openImportXml()" reste fonctionnel)
+  window.openImportXml = window.openImportModal;
+
+  window.submitImport = async function() {
+    await window.submitImportXml();
+  };
+  // submitImportXml reste defini plus bas, on le surcharge si besoin.
+
+  // ═══════════════════════════════════════════════════════════
+  // HISTORIQUE — versions de la sequence selectionnee
+  // ═══════════════════════════════════════════════════════════
+  window.openHistory = async function() {
+    if (!selectedSequenceId) { window.v2.toast('Aucune séquence sélectionnée.', 'warn'); return; }
+    const modal = document.getElementById('nv-modal-version-tree');
+    if (!modal) return;
+    modal.classList.add('is-open');
+    const body = document.getElementById('nv-version-tree-body');
+    body.innerHTML = 'Chargement…';
+    try {
+      const r = await apiGet(`/sequences/${selectedSequenceId}/versions`);
+      const versions = r.versions || [];
+      if (!versions.length) { body.innerHTML = '<em>Aucune version.</em>'; return; }
+      body.innerHTML = `
+        <h4 style="margin:8px 0 12px">Axe : <code>${escapeHtml(r.narrative_axis)}</code></h4>
+        <table style="width:100%; border-collapse:collapse; font-size:13px">
+          <thead><tr style="border-bottom:1px solid var(--border); text-align:left">
+            <th style="padding:6px 8px">Version</th>
+            <th style="padding:6px 8px">Statut</th>
+            <th style="padding:6px 8px">Parent</th>
+            <th style="padding:6px 8px">Créée</th>
+            <th style="padding:6px 8px">Notes</th>
+            <th style="padding:6px 8px"></th>
+          </tr></thead>
+          <tbody>${versions.map(v => `
+            <tr style="border-bottom:1px solid var(--border)">
+              <td style="padding:6px 8px"><strong>${escapeHtml(v.version_string)}</strong>${v.is_current ? ' ★' : ''}</td>
+              <td style="padding:6px 8px">${escapeHtml(v.status)}</td>
+              <td style="padding:6px 8px">${v.parent_sequence_id || '—'}</td>
+              <td style="padding:6px 8px">${v.created_at ? new Date(v.created_at).toLocaleString('fr-FR') : '—'}</td>
+              <td style="padding:6px 8px">${escapeHtml(v.notes || '')}</td>
+              <td style="padding:6px 8px">${v.is_current ? '' : `<button class="v2-btn v2-btn-sm secondary" onclick="activateVersion(${v.id})">Activer</button>`}</td>
+            </tr>`).join('')}</tbody>
+        </table>
+      `;
+    } catch (e) {
+      body.innerHTML = '<em style="color:var(--danger)">Erreur de chargement : ' + escapeHtml(e.message) + '</em>';
+    }
+  };
+
+  window.activateVersion = async function(versionId) {
+    const ok = await window.v2.confirm({
+      title: 'Activer cette version',
+      message: 'Les autres versions de cet axe deviendront inactives.',
+      confirmLabel: 'Activer',
+    });
+    if (!ok) return;
+    try {
+      await apiPost(`/sequences/${versionId}/activate`, {});
+      closeModal('nv-modal-version-tree');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // ZONE "Mes séquences" v6.0 (Sprint 2C.2b) — render + actions
+  // ═══════════════════════════════════════════════════════════
+  window.renderSequences = function() {
+    const container = document.getElementById('nv-seq-list');
+    if (!container) return;
+    const filter = document.getElementById('nv-filter-status')?.value || 'all';
+    const list = filter === 'all'
+      ? allSequences
+      : allSequences.filter(s => s.status === filter);
+    if (list.length === 0) {
+      container.innerHTML = '<div class="nv-seq-pool-empty">' + (filter === 'all'
+        ? 'Aucune séquence. Crée une idée ou importe un XML.'
+        : `Aucune séquence avec le statut « ${escapeHtml(filter)} ».`) + '</div>';
+      return;
+    }
+    container.innerHTML = list.map(renderSequenceCard).join('');
+  };
+
+  function renderSequenceCard(s) {
+    const status = s.status || 'populated';
+    const nClips = s.n_clips || 0;
+    const rating = s.rating_human != null && s.rating_human > 0
+      ? '★'.repeat(s.rating_human) + '☆'.repeat(5 - s.rating_human)
+      : '';
+    const synopsis = s.synopsis || '';
+    return `
+      <div class="nv-seq-card status-${status}" onclick="openSequenceDetail(${s.id})">
+        <div class="nv-seq-card-title">${escapeHtml(s.title || s.narrative_axis || 'Sans titre')} · ${escapeHtml(s.version_string || '')}</div>
+        ${synopsis ? `<div class="nv-seq-card-synopsis">${escapeHtml(synopsis)}</div>` : ''}
+        <div class="nv-seq-card-meta">
+          ${nClips > 0 ? `<span class="v2-chip sm neutral">🎞 ${nClips} plan${nClips>1?'s':''}</span>` : ''}
+          ${rating ? `<span class="v2-chip sm warn" title="Notation humaine">${rating}</span>` : ''}
+          ${s.act_id ? `<span class="v2-chip sm accent">Acte ${s.act_id}</span>` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  window.openSequenceDetail = async function(seqId) {
+    const modal = document.getElementById('nv-modal-seq-detail');
+    const titleEl = document.getElementById('nv-seq-detail-title');
+    const body = document.getElementById('nv-seq-detail-body');
+    const actions = document.getElementById('nv-seq-detail-actions');
+    body.innerHTML = 'Chargement…';
+    actions.innerHTML = '';
+    modal.classList.add('is-open');
+    try {
+      const r = await apiGet(`/sequences/${seqId}`);
+      const seq = r.sequence;
+      const clips = r.clips || [];
+      titleEl.textContent = `📚 ${seq.title || seq.narrative_axis} (${seq.version_string})`;
+
+      const actsOptions = ['<option value="">— aucun —</option>'].concat(
+        actsCache.map(a => `<option value="${a.id}" ${a.id === seq.act_id ? 'selected' : ''}>Acte ${a.position} — ${escapeHtml(a.title || '')}</option>`)
+      ).join('');
+
+      const currentRating = seq.rating_human != null ? seq.rating_human : 0;
+      const starsHtml = [1,2,3,4,5].map(i => `
+        <button type="button" class="nv-star ${i <= currentRating ? 'is-on' : ''}"
+                data-value="${i}" onclick="setStarRating(${i})">★</button>
+      `).join('');
+
+      body.innerHTML = `
+        <div style="display:grid; gap:14px">
+          <div>
+            <label class="nv-label">Titre — concept résumé en quelques mots</label>
+            <input type="text" id="nv-seq-edit-title" class="nv-input" value="${escapeHtml(seq.title || '')}"
+                   placeholder="Ex: Depart Nicolas">
+          </div>
+          <div>
+            <label class="nv-label">Synopsis — qu'est-ce qu'on veut raconter</label>
+            <textarea id="nv-seq-edit-synopsis" class="nv-input" rows="3"
+                      placeholder="Ex: Le départ de Nicolas depuis chez lui jusqu'au Maroc.">${escapeHtml(seq.synopsis || '')}</textarea>
+          </div>
+          <div>
+            <label class="nv-label">Intention — comment on veut le raconter</label>
+            <textarea id="nv-seq-edit-intention" class="nv-input" rows="2"
+                      placeholder="Ex: J'aimerais un axe drôle avec la chute et émotionnel avec l'au revoir.">${escapeHtml(seq.intention || '')}</textarea>
+          </div>
+          <div style="display:grid; grid-template-columns:1fr 1fr; gap:14px; align-items:end">
+            <div>
+              <label class="nv-label">Acte</label>
+              <select id="nv-seq-edit-act" class="nv-input">${actsOptions}</select>
+            </div>
+            <div>
+              <label class="nv-label">Notation</label>
+              <div class="nv-stars" id="nv-seq-edit-stars" data-rating="${currentRating}">
+                ${starsHtml}
+                <button type="button" class="nv-stars-clear" onclick="setStarRating(0)">Effacer</button>
+              </div>
+            </div>
+          </div>
+          <div>
+            <label class="nv-label">Notes</label>
+            <textarea id="nv-seq-edit-notes" class="nv-input" rows="2">${escapeHtml(seq.notes || '')}</textarea>
+          </div>
+          <div style="font-size:var(--fs-xs); color:var(--text-4); font-family:var(--font-mono)">
+            Axe <code>${escapeHtml(seq.narrative_axis)}</code>
+            · Version <code>${escapeHtml(seq.version_string)}</code>
+            · ${clips.length} plan${clips.length>1?'s':''} en cache
+            ${seq.archived_at ? '· <span style="color:var(--danger)">📂 archivée</span>' : ''}
+          </div>
+          ${clips.length > 0 ? `
+            <details style="font-size:var(--fs-sm); color:var(--text-2)">
+              <summary style="cursor:pointer; color:var(--text-3)">🎞 Plans dans la timeline (${clips.length})</summary>
+              <table class="nv-version-table" style="margin-top:8px">
+                <thead><tr><th>Track</th><th>Type</th><th>Pos (s)</th><th>Durée (s)</th><th>Titre</th></tr></thead>
+                <tbody>${clips.map(c => `
+                  <tr>
+                    <td><code>${escapeHtml(c.track_index)}</code></td>
+                    <td>${escapeHtml(c.media_type)}</td>
+                    <td>${(c.timeline_position_s || 0).toFixed(1)}</td>
+                    <td>${(c.duration_s || 0).toFixed(1)}</td>
+                    <td>${escapeHtml(c.title || '')}</td>
+                  </tr>`).join('')}</tbody>
+              </table>
+            </details>
+          ` : ''}
+        </div>
+      `;
+
+      const isValidated = seq.status === 'validated';
+      const isArchived = !!seq.archived_at;
+      // Actions de la modale detail. Import/Export XML ciblent specifiquement
+      // CETTE sequence (pas le selecteur global) -- bascule la selection
+      // courante puis ouvre la modale appropriee.
+      actions.innerHTML = `
+        <button class="v2-btn primary" onclick="submitSequencePatch(${seq.id})">💾 Enregistrer</button>
+        <button class="v2-btn secondary" onclick="exportFromDetail(${seq.id})" title="Télécharger le XML de cette séquence">📥 Exporter XML</button>
+        <button class="v2-btn secondary" onclick="importFromDetail(${seq.id})" title="Importer un XML modifié sur cet axe narratif">📤 Importer XML</button>
+        ${isValidated
+          ? `<button class="v2-btn ok-soft" onclick="unvalidateSequence(${seq.id})">↶ Dévalider</button>`
+          : `<button class="v2-btn ok" onclick="validateSequence(${seq.id})" title="Place la séquence dans la zone Mon film">✓ Valider</button>`}
+        ${isArchived
+          ? `<button class="v2-btn secondary" onclick="unarchiveSequence(${seq.id})">↶ Désarchiver</button>`
+          : `<button class="v2-btn danger" onclick="archiveSequence(${seq.id})">📂 Archiver</button>`}
+      `;
+    } catch (e) {
+      body.innerHTML = '<em style="color:var(--danger)">Erreur : ' + escapeHtml(e.message) + '</em>';
+    }
+  };
+
+  // Notation 5 etoiles : met a jour visuellement + le data-rating
+  window.setStarRating = function(value) {
+    const stars = document.getElementById('nv-seq-edit-stars');
+    if (!stars) return;
+    stars.setAttribute('data-rating', String(value));
+    stars.querySelectorAll('.nv-star').forEach(btn => {
+      const v = parseInt(btn.getAttribute('data-value'), 10);
+      btn.classList.toggle('is-on', v <= value);
+    });
+  };
+
+  window.submitSequencePatch = async function(seqId) {
+    const payload = {
+      title:       document.getElementById('nv-seq-edit-title')?.value.trim() || null,
+      synopsis:    document.getElementById('nv-seq-edit-synopsis')?.value.trim() || null,
+      intention:   document.getElementById('nv-seq-edit-intention')?.value.trim() || null,
+      notes:       document.getElementById('nv-seq-edit-notes')?.value.trim() || null,
+    };
+    const actVal = document.getElementById('nv-seq-edit-act')?.value;
+    payload.act_id = actVal ? parseInt(actVal, 10) : null;
+    // Notation : lue depuis data-rating sur le container .nv-stars (0 = aucune note)
+    const stars = document.getElementById('nv-seq-edit-stars');
+    const r = stars ? parseInt(stars.getAttribute('data-rating') || '0', 10) : 0;
+    payload.rating_human = r > 0 ? r : null;
+
+    try {
+      await apiPatch(`/sequences/${seqId}`, payload);
+      closeModal('nv-modal-seq-detail');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur sauvegarde : ' + e.message, 'danger'); }
+  };
+
+  window.validateSequence = async function(seqId) {
+    try {
+      await apiPost(`/sequences/${seqId}/validate`, {});
+      closeModal('nv-modal-seq-detail');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  window.unvalidateSequence = async function(seqId) {
+    try {
+      await apiPost(`/sequences/${seqId}/unvalidate`, {});
+      closeModal('nv-modal-seq-detail');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  window.archiveSequence = async function(seqId) {
+    const ok = await window.v2.confirm({
+      title: 'Archiver cette séquence',
+      message: 'Elle disparaîtra de la liste mais reste consultable dans Archives.',
+      confirmLabel: 'Archiver',
+    });
+    if (!ok) return;
+    try {
+      await apiPost(`/sequences/${seqId}/archive`, {});
+      closeModal('nv-modal-seq-detail');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  window.unarchiveSequence = async function(seqId) {
+    try {
+      await apiPost(`/sequences/${seqId}/unarchive`, {});
+      closeModal('nv-modal-seq-detail');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  window.deleteSequence = async function(seqId) {
+    const ok = await window.v2.confirm({
+      title: 'Supprimer définitivement',
+      message: 'Cette séquence (BDD + .otio + .xml) sera supprimée. Action irréversible.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiDelete(`/sequences/${seqId}`);
+      closeModal('nv-modal-seq-detail');
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  // ═══════════════════════════════════════════════════════════
+  // ZONE "Mon film par actes" v6.0 (Sprint 2C.2c) — drag-and-drop
+  // ═══════════════════════════════════════════════════════════
+  let draggedSeqId = null;
+
+  window.renderActsGrid = function() {
+    const grid = document.getElementById('nv-acts-grid');
+    if (!grid) return;
+    if (!actsCache.length) {
+      grid.innerHTML = '<div class="nv-seq-pool-empty">Aucun acte. Clique « + Ajouter un acte » pour commencer.</div>';
+      return;
+    }
+
+    // Ne garder que les sequences validees non archivees
+    const validatedSeqs = allSequences.filter(s => s.status === 'validated' && !s.archived_at);
+
+    // Grouper par acte (id) + collecter les orphelines (validated sans act_id)
+    const byAct = new Map();
+    actsCache.forEach(a => byAct.set(a.id, []));
+    const orphans = [];
+    validatedSeqs.forEach(s => {
+      if (s.act_id && byAct.has(s.act_id)) byAct.get(s.act_id).push(s);
+      else orphans.push(s);
+    });
+    // Trier par order_in_act puis par id
+    byAct.forEach(list => list.sort((a, b) =>
+      ((a.order_in_act ?? 999) - (b.order_in_act ?? 999)) || (a.id - b.id)));
+
+    const renderCard = (s, idx) => `
+      <div class="nv-seq-card status-validated is-row"
+           draggable="true"
+           data-seq-id="${s.id}"
+           ondragstart="onSeqDragStart(event, ${s.id})"
+           ondragend="onSeqDragEnd(event)"
+           onclick="openSequenceDetail(${s.id})">
+        <span class="v2-chip sm neutral">#${idx + 1}</span>
+        <div class="nv-seq-card-title">${escapeHtml(s.title || s.narrative_axis || 'Sans titre')} · ${escapeHtml(s.version_string || '')}</div>
+        ${s.n_clips > 0 ? `<span class="v2-chip sm neutral">🎞 ${s.n_clips}</span>` : ''}
+        ${s.rating_human != null && s.rating_human > 0 ? `<span class="v2-chip sm warn">${'★'.repeat(s.rating_human)}</span>` : ''}
+      </div>
+    `;
+
+    let html = actsCache.map(a => {
+      const seqs = byAct.get(a.id) || [];
+      return `
+        <div class="nv-act-col" data-act-id="${a.id}"
+             ondragover="onActDragOver(event)"
+             ondragleave="onActDragLeave(event)"
+             ondrop="onActDrop(event, ${a.id})">
+          <div class="nv-act-header">
+            <span class="nv-act-position">Acte ${a.position}</span>
+            <span class="nv-act-title">${escapeHtml(a.title || '')}</span>
+          </div>
+          <div class="nv-act-body">
+            ${seqs.length > 0
+              ? seqs.map(renderCard).join('')
+              : '<div class="nv-act-empty">Glissez une séquence validée ici</div>'}
+          </div>
+        </div>
+      `;
+    }).join('');
+
+    if (orphans.length > 0) {
+      html += `
+        <div class="nv-act-col is-orphan" data-act-id=""
+             ondragover="onActDragOver(event)"
+             ondragleave="onActDragLeave(event)"
+             ondrop="onActDrop(event, null)">
+          <div class="nv-act-header">
+            <span class="nv-act-title">📥 Sans acte</span>
+            <span style="font-size:11px; color:var(--text-4)">(à classer)</span>
+          </div>
+          <div class="nv-act-body">
+            ${orphans.map(renderCard).join('')}
+          </div>
+        </div>
+      `;
+    }
+
+    grid.innerHTML = html;
+  };
+
+  window.onSeqDragStart = function(event, seqId) {
+    draggedSeqId = seqId;
+    event.dataTransfer.effectAllowed = 'move';
+    event.dataTransfer.setData('text/plain', String(seqId));
+    event.target.classList.add('is-dragging');
+  };
+
+  window.onSeqDragEnd = function(event) {
+    draggedSeqId = null;
+    event.target.classList.remove('is-dragging');
+    document.querySelectorAll('.nv-act-col.is-drag-over').forEach(c => c.classList.remove('is-drag-over'));
+  };
+
+  window.onActDragOver = function(event) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+    event.currentTarget.classList.add('is-drag-over');
+  };
+
+  window.onActDragLeave = function(event) {
+    // Eviter le flicker : ne retirer que si on quitte vraiment la colonne
+    if (!event.currentTarget.contains(event.relatedTarget)) {
+      event.currentTarget.classList.remove('is-drag-over');
+    }
+  };
+
+  window.onActDrop = async function(event, actId) {
+    event.preventDefault();
+    event.currentTarget.classList.remove('is-drag-over');
+    if (!draggedSeqId) return;
+    const seqId = draggedSeqId;
+    draggedSeqId = null;
+
+    // Calculer la position d'insertion : on regarde l'Y des cards de la colonne
+    // cible et on choisit l'index avant la 1ère card dont le centre est au-dessous
+    // du curseur. Si aucune, on insère à la fin.
+    const col = event.currentTarget;
+    const cardsInCol = Array.from(col.querySelectorAll('.nv-seq-card[draggable="true"]'))
+      .filter(c => parseInt(c.getAttribute('data-seq-id'), 10) !== seqId);
+    let insertIdx = cardsInCol.length;
+    const dropY = event.clientY;
+    for (let i = 0; i < cardsInCol.length; i++) {
+      const rect = cardsInCol[i].getBoundingClientRect();
+      if (dropY < rect.top + rect.height / 2) {
+        insertIdx = i;
+        break;
+      }
+    }
+
+    // Construire la liste des updates : la card draggée s'insère à insertIdx
+    // dans la colonne destination. Toutes les cards (y compris la nouvelle)
+    // reçoivent un order_in_act séquentiel 1..N.
+    const newOrder = [];
+    cardsInCol.forEach((c, i) => {
+      const id = parseInt(c.getAttribute('data-seq-id'), 10);
+      const pos = i < insertIdx ? i + 1 : i + 2;
+      newOrder.push({ sequence_id: id, act_id: actId, order_in_act: pos });
+    });
+    newOrder.push({ sequence_id: seqId, act_id: actId, order_in_act: insertIdx + 1 });
+
+    try {
+      await apiPost('/sequences/order', newOrder);
+      await loadAll();
+    } catch (e) {
+      window.v2.toast('Erreur drag-drop : ' + e.message, 'danger');
+    }
+  };
+
+  async function loadActs() {
+    const r = await apiGet('/acts');
+    actsCache = r.acts || [];
+  }
+
+  async function loadIdeas() {
+    const r = await apiGet('/ideas_full');
+    ideasCache = r.ideas || [];
+  }
+
+  async function loadSequences() {
+    const r = await apiGet('/sequences_full');
+    sequencesCache = r.sequences || [];
+  }
+
+  async function loadOurs() {
+    const cur = await apiGet('/cuts/current');
+    const sel = document.getElementById('nv-ours-switch');
+    if (!cur.cut) {
+      document.getElementById('nv-ours-version').textContent = '—';
+      sel.innerHTML = '<option>(aucun)</option>';
+      currentCutId = null;
+      return;
+    }
+    currentCutId = cur.cut.id;
+    document.getElementById('nv-ours-version').textContent = cur.cut.version_string;
+    document.getElementById('nv-timeline-subtitle').textContent =
+      `${cur.cut.n_sequences} séquence${cur.cut.n_sequences > 1 ? 's' : ''} placée${cur.cut.n_sequences > 1 ? 's' : ''} · ${cur.cut.notes || ''}`;
+
+    const tree = await apiGet('/cuts/tree');
+    sel.innerHTML = '';
+    tree.tree.forEach(c => {
+      const opt = document.createElement('option');
+      opt.value = c.id;
+      opt.textContent = c.version + (c.is_current ? ' ★' : '') + (c.parent_cut_id ? ` ← V${c.parent_major}.${c.parent_minor}` : '');
+      if (c.id === currentCutId) opt.selected = true;
+      sel.appendChild(opt);
+    });
+    sel.onchange = async (e) => {
+      await apiPost(`/cuts/${e.target.value}/activate`, {});
+      await loadAll();
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // RENDER — dessine les 3 zones
+  // ═══════════════════════════════════════════════════════════
+  function render() {
+    // v6.0 Sprint 2C.2b : la zone unifiee "Mes sequences" remplace les 3
+    // anciennes zones (renderIdeas/renderSequencesPool/renderTimeline).
+    // Ces 3 fonctions restent definies plus bas pour ne pas casser des
+    // appels eventuels mais ne sont plus invoquees par render().
+    if (typeof window.renderSequences === 'function') {
+      window.renderSequences();
+    }
+    // Zone "Mon film par actes" : Sprint 2C.2c implementera renderActsGrid()
+    if (typeof window.renderActsGrid === 'function') {
+      window.renderActsGrid();
+    }
+  }
+
+  // v6.0 Sprint 2D : 3 anciennes zones (Idees, Sequences pool, Timeline)
+  // remplacees par renderSequences() + renderActsGrid() (Sprint 2C.2b/c).
+  // Anciennes fonctions renderIdeas/buildIdeaCard/renderSequencesPool/
+  // buildSequenceCard/renderTimeline/buildActCol/parsePayload supprimees.
+
+  // ═══════════════════════════════════════════════════════════
+  // ACTIONS
+  // ═══════════════════════════════════════════════════════════
+
+  window.openNewIdeaDialog = function() {
+    document.getElementById('nv-new-idea-title').value = '';
+    document.getElementById('nv-new-idea-synopsis').value = '';
+    document.getElementById('nv-new-idea-acthint').value = '';
+    document.getElementById('nv-new-idea-overlay').classList.add('is-open');
+    document.getElementById('nv-new-idea-title').focus();
+  };
+
+  window.submitNewIdea = async function() {
+    const title = document.getElementById('nv-new-idea-title').value.trim();
+    if (!title) { window.v2.toast('Titre requis', 'warn'); return; }
+    const synopsis = document.getElementById('nv-new-idea-synopsis').value.trim();
+    const acthint = document.getElementById('nv-new-idea-acthint').value.trim();
+    // v6.0 Sprint 2C.2b : endpoint /sequences/idea (ancien /scenes obsolete).
+    // L'axe narratif est genere automatiquement depuis le titre (slugify cote serveur).
+    try {
+      const r = await apiPost('/sequences/idea', {
+        narrative_axis: title,    // sera slugifie par le serveur
+        title,
+        synopsis: synopsis || '',
+        intention: acthint || '', // l'ancien act_hint devient l'intention narrative
+      });
+      closeModal('nv-new-idea-overlay');
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  // v6.0 Sprint 2D : suppression des fonctions JS obsoletes :
+  //   - convertIdeaToSequence (concept "idee separee" disparu, idee = sequence)
+  //   - rateIdea, rateSequence (remplaces par etoiles cliquables dans la
+  //     modale Detail sequence)
+  //   - archiveIdea (concept disparu)
+  //   - archiveSequence ICI ECRASAIT la nouvelle definie en haut (Sprint 2C.2b
+  //     ligne ~1078) : bug fixe en supprimant la duplication
+  //   - blockTypeIcon, renderBlockWithPlans (table narrative_block droppee)
+  //   - openIdeaDetail (modale supprimee)
+  //   - openSeqDetail vieille (remplacee par openSequenceDetail)
+
+  // v6.0 Sprint 2D : openIdeaDetail/openSeqDetail/renderBlockWithPlans
+  // supprimees (modales remplacees par openSequenceDetail unifie).
+
+
+  // ─── Archives ───────────────────────────────────────────────
+
+  window.openArchives = async function() {
+    document.getElementById('nv-archives-overlay').classList.add('is-open');
+    try {
+      // v6.0 Sprint 2C.3 : nouvel endpoint /archived-sequences (concept
+      // unifie : ideas/blocks/sequences -> juste sequences avec archived_at).
+      const r = await apiGet('/archived-sequences');
+      const items = r.sequences || [];
+      const content = document.getElementById('nv-archives-content');
+      if (items.length === 0) {
+        content.innerHTML = '<p style="color:var(--text-4); padding:12px">Aucune séquence archivée.</p>';
+        return;
+      }
+      content.innerHTML = `
+        <h4 style="font-size:11px; text-transform:uppercase; letter-spacing:1px; color:var(--text-4); margin:12px 0 6px">
+          🎬 Séquences archivées (${items.length})
+        </h4>
+        ${items.map(it => `
+          <div class="nv-archive-item">
+            <div>
+              <div><strong>${escapeHtml(it.title || '(sans titre)')}</strong></div>
+              <div class="nv-archive-item-meta">
+                <code>${escapeHtml(it.narrative_axis || '')}</code> · ${escapeHtml(it.version_string || '')}
+                · archivé le ${(it.archived_at || '').slice(0, 16).replace('T', ' ')}
+              </div>
+            </div>
+            <div style="display:flex; gap:6px">
+              <button class="v2-btn v2-btn-sm secondary" onclick="unarchiveSequenceFromArchives(${it.id})">↶ Désarchiver</button>
+              <button class="v2-btn v2-btn-sm danger" onclick="deleteSequenceFromArchives(${it.id})" title="Suppression définitive">🗑</button>
+            </div>
+          </div>
+        `).join('')}
+      `;
+    } catch (err) {
+      document.getElementById('nv-archives-content').innerHTML = `<p style="color:var(--danger);">Erreur : ${escapeHtml(err.message)}</p>`;
+    }
+  };
+
+  window.unarchiveSequenceFromArchives = async function(seqId) {
+    try {
+      await apiPost(`/sequences/${seqId}/unarchive`, {});
+      await openArchives();
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  window.deleteSequenceFromArchives = async function(seqId) {
+    const ok = await window.v2.confirm({
+      title: 'Supprimer définitivement',
+      message: 'Cette séquence (BDD + .otio + .xml) sera supprimée. Action irréversible.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiDelete(`/sequences/${seqId}`);
+      await openArchives();
+      await loadAll();
+    } catch (e) { window.v2.toast('Erreur : ' + e.message, 'danger'); }
+  };
+
+  // Alias retro-compat (l'ancien onclick="unarchive('sequence', id)" reste utilisable)
+  window.unarchive = async function(type, id) {
+    if (type === 'sequence') return window.unarchiveSequenceFromArchives(id);
+    console.warn('Type d\'archive obsolete : ' + type);
+  };
+
+  // ─── Actes dynamiques ───────────────────────────────────────
+
+  window.addAct = function() {
+    document.getElementById('nv-new-act-title').value = '';
+    document.getElementById('nv-new-act-desc').value = '';
+    document.getElementById('nv-new-act-overlay').classList.add('is-open');
+    document.getElementById('nv-new-act-title').focus();
+  };
+
+  window.submitNewAct = async function() {
+    const title = document.getElementById('nv-new-act-title').value.trim();
+    if (!title) { window.v2.toast('Titre requis', 'warn'); return; }
+    const desc = document.getElementById('nv-new-act-desc').value.trim();
+    try {
+      await apiPost('/acts', { title, description: desc || null });
+      closeModal('nv-new-act-overlay');
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  window.deleteAct = async function(actId, title) {
+    const ok = await window.v2.confirm({
+      title: `Supprimer l'acte "${title}"`,
+      message: 'Les séquences de cet acte retourneront dans le pool des non-placées.',
+      confirmLabel: 'Supprimer',
+      danger: true,
+    });
+    if (!ok) return;
+    try {
+      await apiDelete(`/acts/${actId}`);
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  // ─── Versioning ours ────────────────────────────────────────
+
+  window.saveCut = async function() {
+    if (!currentCutId) return;
+    const notes = prompt('Note de cette version (optionnel) :') || '';
+    try {
+      const r = await apiPost(`/cuts/${currentCutId}/save`, { notes: notes || null });
+      window.v2.toast(`Snapshot ${r.version_string} enregistré.`, 'ok');
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  window.forkCut = async function() {
+    if (!currentCutId) return;
+    const ok = await window.v2.confirm({
+      title: 'Nouvelle branche',
+      message: "Créer une nouvelle branche d'ours (version majeure) à partir de l'état actuel ?",
+      confirmLabel: 'Créer',
+    });
+    if (!ok) return;
+    const notes = prompt('Note pour cette nouvelle branche :') || '';
+    try {
+      const r = await apiPost(`/cuts/${currentCutId}/fork`, { notes: notes || null });
+      window.v2.toast(`Nouvelle branche : ${r.version_string}`, 'ok');
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  // ─── Export FCPXML ──────────────────────────────────────────
+
+  window.exportFcpxml = function() {
+    if (!currentCutId) { window.v2.toast('Aucun ours courant.', 'warn'); return; }
+    // Telecharge un .xml XMEML v5 (importable dans Premiere Pro via File > Import).
+    // Parametre ?root = chemin racine des rushs sur le Mac (defaut
+    // /Volumes/TEMP/DEMO-SHOOT).
+    const url = `/v2/narratif/api/cuts/${currentCutId}/export_xml`;
+    window.location.href = url;
+  };
+
+  // ─── v5.1 : Nouvel axe narratif ─────────────────────────────
+
+  window.newAxisCut = async function() {
+    const axis = prompt(
+      'Nom de l\'axe narratif (ex: "nicolas-destructure", "allan-revelation") :\n\n' +
+      'Ça crée un nouvel ours feuille blanche dans un nouvel axe. ' +
+      'Les versions mineures (V{N}.1, V{N}.2...) s\'incrémenteront dans cet axe.'
+    );
+    if (!axis || !axis.trim()) return;
+    const notes = prompt('Note de départ de cet axe (optionnel) :') || '';
+    try {
+      const r = await apiPost('/cuts/new_axis', { narrative_axis: axis.trim(), notes: notes || null });
+      window.v2.toast(`Nouvel axe "${r.narrative_axis}" créé : ${r.version_string}`, 'ok');
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  // ─── v6.0 Sprint 2E : Import XML workflow popup confirmation 3 choix ──
+
+  // Reset complet de la modale a son etat initial (stage 1 : choix fichier)
+  function resetImportModal() {
+    document.getElementById('nv-import-stage1').style.display = '';
+    document.getElementById('nv-import-stage2').style.display = 'none';
+    document.getElementById('nv-import-stage2').innerHTML = '';
+    document.getElementById('nv-import-actions').innerHTML =
+      '<button class="v2-btn primary" id="nv-import-analyze-btn" onclick="previewImport()">Analyser le XML →</button>';
+    const fileInput = document.getElementById('nv-import-xml-file');
+    if (fileInput) fileInput.value = '';
+  }
+
+  window.openImportXml = function() {
+    resetImportModal();
+    document.getElementById('nv-modal-import-xml').classList.add('is-open');
+  };
+  window.openImportModal = window.openImportXml;
+
+  // Surcharge du window.submitImport (alias de Sprint 2C.2a) pour pointer
+  // vers le nouveau workflow en 2 etapes.
+  window.submitImport = function() { window.previewImport(); };
+
+  // STAGE 2 : analyser le XML et afficher la modale de confirmation
+  window.previewImport = async function() {
+    const input = document.getElementById('nv-import-xml-file');
+    if (!input || !input.files || !input.files[0]) {
+      window.v2.toast('Sélectionne un fichier .xml', 'warn');
+      return;
+    }
+    const btn = document.getElementById('nv-import-analyze-btn');
+    if (btn) { btn.disabled = true; btn.textContent = '⏳ Analyse...'; }
+    const fd = new FormData();
+    fd.append('file', input.files[0]);
+    try {
+      const resp = await fetch('/v2/narratif/api/sequences/import_xml/preview', {
+        method: 'POST', body: fd,
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || 'Erreur preview');
+      renderImportConfirmation(data);
+    } catch (err) {
+      window.v2.toast('Erreur analyse : ' + err.message, 'danger');
+      if (btn) { btn.disabled = false; btn.textContent = 'Analyser le XML →'; }
+    }
+  };
+
+  function renderImportConfirmation(preview) {
+    // Cacher stage 1, afficher stage 2 avec le diagnostic
+    document.getElementById('nv-import-stage1').style.display = 'none';
+    const stage2 = document.getElementById('nv-import-stage2');
+    stage2.style.display = '';
+
+    const match = preview.match_in_db;
+    const existing = preview.existing_axes || [];
+    const detectedAxis = preview.detected_axis || '?';
+    const seqName = preview.sequence_name || '?';
+
+    let summaryHtml = '';
+    if (match) {
+      summaryHtml = `
+        <div style="padding:10px 12px; background:var(--ok-soft); border-left:3px solid var(--ok); border-radius:var(--r-sm); margin-bottom:14px">
+          <strong style="color:var(--ok)">✓ Match trouvé</strong>
+          <div style="margin-top:4px; font-size:var(--fs-sm); color:var(--text-2)">
+            L'axe <code>${escapeHtml(detectedAxis)}</code> existe déjà
+            (séquence <strong>${escapeHtml(match.title || detectedAxis)}</strong> en ${escapeHtml(match.version_string)}).
+          </div>
+        </div>
+      `;
+    } else {
+      summaryHtml = `
+        <div style="padding:10px 12px; background:var(--warn-soft); border-left:3px solid var(--warn); border-radius:var(--r-sm); margin-bottom:14px">
+          <strong style="color:var(--warn)">⚠️ Aucun match automatique</strong>
+          <div style="margin-top:4px; font-size:var(--fs-sm); color:var(--text-2)">
+            Cet XML s'appelle <strong>${escapeHtml(seqName)}</strong>
+            (axe slug : <code>${escapeHtml(detectedAxis)}</code>) — aucune séquence existante n'a ce slug.
+          </div>
+        </div>
+      `;
+    }
+
+    // Choix radio : nouveau axe / mettre a jour existant
+    const dropdownOptions = existing.map(s => `
+      <option value="${s.id}">${escapeHtml(s.title || s.narrative_axis)} (${escapeHtml(s.narrative_axis)} · ${escapeHtml(s.version_string)})</option>
+    `).join('');
+
+    // Pre-selection : si match auto, on coche "update existing avec id du match"
+    const presetUpdate = match ? match.id : null;
+
+    stage2.innerHTML = `
+      ${summaryHtml}
+      <div style="font-size:var(--fs-sm); margin-bottom:8px; color:var(--text-2)">Que veux-tu faire ?</div>
+      <div class="nv-modal-field" style="margin-bottom:10px">
+        <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; padding:8px 10px; border:1px solid var(--border); border-radius:var(--r-sm)">
+          <input type="radio" name="nv-import-action" value="new_axis" ${!match ? 'checked' : ''} style="margin-top:3px">
+          <div>
+            <div style="font-weight:600; color:var(--text)">Créer un nouvel axe <code>${escapeHtml(detectedAxis)}</code></div>
+            <div style="font-size:var(--fs-xs); color:var(--text-3); margin-top:2px">Une nouvelle séquence indépendante v1.1</div>
+          </div>
+        </label>
+      </div>
+      <div class="nv-modal-field" style="margin-bottom:10px">
+        <label style="display:flex; align-items:flex-start; gap:8px; cursor:pointer; padding:8px 10px; border:1px solid var(--border); border-radius:var(--r-sm)">
+          <input type="radio" name="nv-import-action" value="update_existing" ${match ? 'checked' : ''} style="margin-top:3px">
+          <div style="flex:1">
+            <div style="font-weight:600; color:var(--text)">Mettre à jour une séquence existante</div>
+            <div style="font-size:var(--fs-xs); color:var(--text-3); margin:4px 0">Crée une nouvelle version majeure v{N+1}.1 sur la séquence choisie</div>
+            <select id="nv-import-target-id" class="nv-input" style="margin-top:4px" ${existing.length === 0 ? 'disabled' : ''}
+                    onchange="document.querySelector('input[name=&quot;nv-import-action&quot;][value=&quot;update_existing&quot;]').checked = true"
+                    onclick="event.stopPropagation(); document.querySelector('input[name=&quot;nv-import-action&quot;][value=&quot;update_existing&quot;]').checked = true">
+              ${existing.length === 0 ? '<option>(aucune séquence existante)</option>' : dropdownOptions}
+            </select>
+          </div>
+        </label>
+      </div>
+    `;
+
+    // Pré-sélectionner le target si match
+    if (presetUpdate) {
+      const sel = document.getElementById('nv-import-target-id');
+      if (sel) sel.value = presetUpdate;
+    }
+
+    // Boutons : Retour + Confirmer
+    document.getElementById('nv-import-actions').innerHTML = `
+      <button class="v2-btn secondary" onclick="resetImportModal()">← Retour</button>
+      <button class="v2-btn primary" onclick="confirmImport()">📤 Confirmer l'import</button>
+    `;
+  }
+  window.resetImportModal = resetImportModal;
+
+  // STAGE 3 : effectuer l'import avec le choix utilisateur
+  window.confirmImport = async function() {
+    const input = document.getElementById('nv-import-xml-file');
+    if (!input || !input.files || !input.files[0]) {
+      window.v2.toast('Fichier perdu — recommence.', 'danger'); resetImportModal(); return;
+    }
+    const action = document.querySelector('input[name="nv-import-action"]:checked')?.value || 'new_axis';
+    const targetId = action === 'update_existing' ? document.getElementById('nv-import-target-id')?.value : null;
+    if (action === 'update_existing' && !targetId) {
+      window.v2.toast('Sélectionne une séquence cible.', 'warn');
+      return;
+    }
+
+    const fd = new FormData();
+    fd.append('file', input.files[0]);
+    if (targetId) fd.append('target_sequence_id', targetId);
+
+    const actions = document.getElementById('nv-import-actions');
+    actions.innerHTML = '<button class="v2-btn primary" disabled>⏳ Import...</button>';
+
+    try {
+      const resp = await fetch('/v2/narratif/api/sequences/import_xml', {
+        method: 'POST', body: fd,
+      });
+      const data = await resp.json();
+      if (!resp.ok) throw new Error(data.detail || 'Erreur import');
+
+      // Affichage du resultat puis reload
+      const stage2 = document.getElementById('nv-import-stage2');
+      const titleDiffers = data.xml_sequence_name && data.sequence_title
+                           && data.xml_sequence_name !== data.sequence_title;
+      stage2.innerHTML = `
+        <div style="padding:14px; background:var(--ok-soft); border-left:3px solid var(--ok); border-radius:var(--r-sm)">
+          <strong style="color:var(--ok)">✅ Import réussi</strong>
+          <div style="margin-top:6px; font-size:var(--fs-sm); color:var(--text-2)">
+            Séquence : <strong>${escapeHtml(data.sequence_title || data.narrative_axis)}</strong><br>
+            Axe : <code>${escapeHtml(data.narrative_axis)}</code><br>
+            Version : <strong>${escapeHtml(data.version_string)}</strong>
+            ${data.was_new_axis ? ' · <span style="color:var(--info)">nouvel axe créé</span>' : ' · <span style="color:var(--text-3)">version majeure ajoutée (métadonnées préservées)</span>'}<br>
+            Plans en cache : <strong>${data.n_clips_cached}</strong>
+            ${titleDiffers ? `<br><span style="color:var(--text-3); font-size:var(--fs-xs)">Note : le XML s'appelait "${escapeHtml(data.xml_sequence_name)}" — la séquence a conservé son titre humain.</span>` : ''}
+          </div>
+        </div>
+      `;
+      actions.innerHTML = '<button class="v2-btn primary" onclick="reloadAfterImport()">✓ Recharger l\'UI</button>';
+    } catch (err) {
+      window.v2.toast('Erreur import : ' + err.message, 'danger');
+      // Repositionner le bouton confirm
+      actions.innerHTML = `
+        <button class="v2-btn secondary" onclick="resetImportModal()">← Retour</button>
+        <button class="v2-btn primary" onclick="confirmImport()">📤 Confirmer l'import</button>
+      `;
+    }
+  };
+
+  window.reloadAfterImport = async function() {
+    document.getElementById('nv-modal-import-xml').classList.remove('is-open');
+    resetImportModal();
+    await loadAll();
+  };
+
+  // Alias retro-compat
+  window.submitImportXml = window.confirmImport;
+
+  // ─── v5.1 : Arbre versions / rollback ──────────────────────
+
+  window.openVersionTree = async function() {
+    try {
+      const tree = await apiGet('/cuts/tree');
+      const modal = document.getElementById('nv-modal-version-tree');
+      const body = document.getElementById('nv-version-tree-body');
+      if (!modal || !body) return;
+
+      const nodes = tree.tree || tree.cuts || tree || [];
+      // Grouper par narrative_axis
+      const byAxis = {};
+      nodes.forEach(n => {
+        const ax = n.narrative_axis || '(sans axe)';
+        (byAxis[ax] = byAxis[ax] || []).push(n);
+      });
+
+      const html = Object.keys(byAxis).sort().map(ax => {
+        const rows = byAxis[ax].sort((a, b) => {
+          if (a.major_version !== b.major_version) return a.major_version - b.major_version;
+          return (a.minor_version || 0) - (b.minor_version || 0);
+        });
+        const items = rows.map(n => {
+          const active = n.is_current ? ' <span style="color:var(--ok);font-weight:bold">● ACTIF</span>' : '';
+          const source = n.xml_source_path ? ` <small title="XML source: ${n.xml_source_path}">📥</small>` : '';
+          const exp = n.xml_export_path ? ` <small title="XML exporté: ${n.xml_export_path}">📤</small>` : '';
+          const btn = n.is_current ? '' : `<button class="v2-btn v2-btn-sm secondary" onclick="activateCut(${n.id})">Activer</button>`;
+          return `
+            <tr>
+              <td style="padding:4px 8px;"><strong>${n.version || n.version_string || '?'}</strong>${source}${exp}</td>
+              <td style="padding:4px 8px;font-size:12px;color:var(--text-3)">${n.notes || ''}</td>
+              <td style="padding:4px 8px;font-size:11px;color:var(--text-4)">${n.created_at ? new Date(n.created_at).toLocaleString() : ''}</td>
+              <td style="padding:4px 8px;">${active} ${btn}</td>
+            </tr>
+          `;
+        }).join('');
+        return `
+          <div style="margin-bottom:20px">
+            <h4 style="margin:8px 0 4px">🌿 ${ax}</h4>
+            <table style="width:100%;border-collapse:collapse;font-size:13px">
+              <thead><tr style="background:var(--surface-2)"><th style="text-align:left;padding:4px 8px">Version</th><th style="text-align:left;padding:4px 8px">Notes</th><th style="text-align:left;padding:4px 8px">Date</th><th style="text-align:left;padding:4px 8px">Action</th></tr></thead>
+              <tbody>${items}</tbody>
+            </table>
+          </div>
+        `;
+      }).join('');
+      body.innerHTML = html || '<p>Aucun ours.</p>';
+      modal.classList.add('is-open');
+    } catch (err) { window.v2.toast('Erreur chargement arbre : ' + err.message, 'danger'); }
+  };
+
+  window.activateCut = async function(cutId) {
+    const ok = await window.v2.confirm({
+      title: 'Activer cette version',
+      message: "L'ours courant bascule sur cette version.",
+      confirmLabel: 'Activer',
+    });
+    if (!ok) return;
+    try {
+      await apiPost(`/cuts/${cutId}/activate`, {});
+      document.getElementById('nv-modal-version-tree').classList.remove('is-open');
+      await loadAll();
+    } catch (err) { window.v2.toast('Erreur : ' + err.message, 'danger'); }
+  };
+
+  // ─── Close modal on outside click ───────────────────────────
+  document.querySelectorAll('.nv-modal-overlay').forEach(o => {
+    o.addEventListener('click', (e) => {
+      if (e.target === o) o.classList.remove('is-open');
+    });
+  });
+
+  // ─── Init ───────────────────────────────────────────────────
+  loadAll().catch(err => {
+    console.error(err);
+    document.getElementById('nv-stats').innerHTML = `<span style="color:var(--danger);">Erreur chargement : ${err.message}</span>`;
+  });
+})();
+</script>
+{% endblock %}

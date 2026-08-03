@@ -1,0 +1,180 @@
+/* EditMind v2 — design tokens
+   Source : /tmp/editmind_design/editmind/project/v2/tokens.css
+   Adaptation : scope sous `.v2` + `html[data-v2="1"]` pour cohabiter avec style.css global.
+   PAS DE RESET GLOBAL ici — la base.html a déjà son propre CSS.
+*/
+
+/* =====================================================================
+   Variables — injectées via .v2 (scope racine) ou html[data-v2="1"]
+   ===================================================================== */
+.v2,
+html[data-v2="1"] {
+  /* ============ SURFACES (bleu nuit plus chaud, plus saturé) ============ */
+  --bg:        oklch(0.18 0.028 265);  /* app background */
+  --surface:   oklch(0.22 0.03 265);   /* cards, panels */
+  --surface-2: oklch(0.26 0.032 265);  /* inputs, hover */
+  --surface-3: oklch(0.31 0.034 265);  /* active, chips */
+
+  --sidebar-bg: oklch(0.15 0.03 265);
+  --header-bg:  oklch(0.2 0.028 265);
+
+  --border:        oklch(0.33 0.025 265 / 0.6);
+  --border-strong: oklch(0.42 0.028 265);
+
+  /* ============ TEXT ============ */
+  --text:    oklch(0.97 0.008 85);   /* warm white */
+  --text-2:  oklch(0.82 0.015 85);
+  --text-3:  oklch(0.64 0.018 85);
+  --text-4:  oklch(0.5 0.018 85);
+
+  /* ============ ACCENT (ambre chaud) ============ */
+  --accent:        oklch(0.78 0.145 68);
+  --accent-hover:  oklch(0.82 0.15 68);
+  --accent-soft:   oklch(0.78 0.145 68 / 0.16);
+  --accent-ring:   oklch(0.78 0.145 68 / 0.35);
+  --on-accent:     oklch(0.18 0.03 68);
+
+  /* ============ SEMANTIC ============ */
+  --ok:           oklch(0.78 0.15 155);
+  --ok-soft:      oklch(0.78 0.15 155 / 0.16);
+  --warn:         oklch(0.8 0.15 75);
+  --warn-soft:    oklch(0.8 0.15 75 / 0.16);
+  --danger:       oklch(0.7 0.17 25);
+  --danger-soft:  oklch(0.7 0.17 25 / 0.16);
+  --info:         oklch(0.74 0.12 255);
+  --info-soft:    oklch(0.74 0.12 255 / 0.16);
+
+  /* ============ MODULES — teintes signatures ============ */
+  --m-text:      oklch(0.74 0.12 250);  /* bleu clair */
+  --m-voice:     oklch(0.78 0.145 68);  /* = accent, c'est le module principal */
+  --m-vision:    oklch(0.76 0.14 35);   /* orange rouge */
+  --m-time:      oklch(0.78 0.15 155);  /* vert */
+  --m-position:  oklch(0.75 0.12 195);  /* teal */
+  --m-narration: oklch(0.77 0.15 335);  /* rose */
+
+  /* ============ TYPE ============ */
+  --font-ui:   'Inter Tight', 'Inter', -apple-system, system-ui, sans-serif;
+  --font-mono: 'JetBrains Mono', ui-monospace, 'SF Mono', monospace;
+
+  /* scale - plus généreuse */
+  --fs-xs:   11px;
+  --fs-sm:   12px;
+  --fs-base: 14px;
+  --fs-md:   15px;
+  --fs-lg:   17px;
+  --fs-xl:   20px;
+  --fs-2xl:  24px;
+  --fs-3xl:  32px;
+  --fs-4xl:  42px;
+
+  /* ============ SPACING ============ */
+  --sp-1:  4px;
+  --sp-2:  8px;
+  --sp-3:  12px;
+  --sp-4:  16px;
+  --sp-5:  20px;
+  --sp-6:  24px;
+  --sp-7:  28px;
+  --sp-8:  32px;
+  --sp-10: 40px;
+  --sp-12: 48px;
+  --sp-16: 64px;
+
+  /* ============ RADIUS (plus doux) ============ */
+  --r-xs:   6px;
+  --r-sm:   8px;
+  --r-md:   12px;
+  --r-lg:   16px;
+  --r-xl:   20px;
+  --r-pill: 999px;
+
+  /* ============ SHADOWS ============ */
+  --shadow-sm: 0 1px 2px rgba(0,0,0,0.3);
+  --shadow:    0 6px 20px rgba(0,0,0,0.35), 0 2px 4px rgba(0,0,0,0.2);
+  --shadow-md: 0 10px 30px rgba(0,0,0,0.4), 0 3px 8px rgba(0,0,0,0.25);
+  --shadow-lg: 0 20px 48px rgba(0,0,0,0.5), 0 4px 12px rgba(0,0,0,0.3);
+
+  /* ============ LAYOUT ============ */
+  --sidebar-w: 248px;
+  --topbar-h:  60px;
+}
+
+/* ---------------------------------------------------------------------
+   Density tweaks — activer via data-density="compact|roomy" sur .v2
+   --------------------------------------------------------------------- */
+.v2[data-density="compact"],
+html[data-v2="1"][data-density="compact"] {
+  --sp-4: 12px; --sp-5: 14px; --sp-6: 18px; --sp-7: 20px; --sp-8: 24px;
+  --fs-base: 13px; --fs-md: 14px; --fs-lg: 15px;
+  --topbar-h: 52px;
+}
+.v2[data-density="roomy"],
+html[data-v2="1"][data-density="roomy"] {
+  --sp-4: 20px; --sp-5: 26px; --sp-6: 32px; --sp-7: 38px; --sp-8: 44px;
+  --fs-base: 15px; --fs-md: 16px; --fs-lg: 18px;
+  --topbar-h: 66px;
+}
+
+/* ---------------------------------------------------------------------
+   Accent toggle — data-accent="cyan" (alternative à l'ambre)
+   --------------------------------------------------------------------- */
+.v2[data-accent="cyan"],
+html[data-v2="1"][data-accent="cyan"] {
+  --accent:        oklch(0.78 0.13 220);
+  --accent-hover:  oklch(0.82 0.13 220);
+  --accent-soft:   oklch(0.78 0.13 220 / 0.16);
+  --accent-ring:   oklch(0.78 0.13 220 / 0.35);
+  --on-accent:     oklch(0.16 0.03 220);
+  --m-voice:       oklch(0.78 0.13 220);
+}
+
+/* ---------------------------------------------------------------------
+   Utilitaires typographiques (prefixés v2- pour éviter collision)
+   --------------------------------------------------------------------- */
+.v2-mono { font-family: var(--font-mono); font-feature-settings: "tnum"; }
+.v2-tnum { font-variant-numeric: tabular-nums; }
+.v2-sr {
+  position: absolute; width: 1px; height: 1px; overflow: hidden;
+  clip: rect(0 0 0 0);
+}
+
+/* ---------------------------------------------------------------------
+   Scrollbars (scopées .v2 uniquement pour ne pas polluer le reste)
+   --------------------------------------------------------------------- */
+.v2 ::-webkit-scrollbar,
+html[data-v2="1"] ::-webkit-scrollbar { width: 10px; height: 10px; }
+.v2 ::-webkit-scrollbar-track,
+html[data-v2="1"] ::-webkit-scrollbar-track { background: transparent; }
+.v2 ::-webkit-scrollbar-thumb,
+html[data-v2="1"] ::-webkit-scrollbar-thumb {
+  background: var(--border);
+  border-radius: 999px;
+  border: 2px solid transparent;
+  background-clip: content-box;
+}
+.v2 ::-webkit-scrollbar-thumb:hover,
+html[data-v2="1"] ::-webkit-scrollbar-thumb:hover {
+  background: var(--border-strong);
+  background-clip: content-box;
+}
+
+/* =====================================================================
+   AJOUTS — 2026-08-02 (Jalon 2, fondation front-end v2)
+   Comble les lacunes identifiées par l'audit (§F) : pas d'échelle
+   z-index ni line-height dans la fondation v2 d'origine.
+   ===================================================================== */
+.v2,
+html[data-v2="1"] {
+  /* ============ Z-INDEX ============ */
+  --z-base:            0;
+  --z-dropdown:        20;
+  --z-sticky:          30;
+  --z-modal-backdrop:  40;
+  --z-modal:           41;
+  --z-toast:           50;
+
+  /* ============ LINE-HEIGHT ============ */
+  --lh-tight:   1.2;
+  --lh-normal:  1.5;
+  --lh-relaxed: 1.7;
+}

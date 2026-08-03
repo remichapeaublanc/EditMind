@@ -1,0 +1,983 @@
+/* EditMind v2 — primitives
+   Traduction CSS des composants React du proto (primitives.jsx).
+   Toutes les classes sont préfixées .v2- pour éviter toute collision
+   avec les classes existantes (.vcl-*, .vva-*, .vid-*, etc.).
+   Nécessite tokens.css chargé avant (ou un ancêtre .v2 / html[data-v2="1"]).
+*/
+
+/* =====================================================================
+   BUTTON — .v2-btn
+   Variantes : .primary .secondary .ghost .ok .ok-soft .danger .danger-soft .info
+   Tailles   : .v2-btn-sm .v2-btn-md (défaut) .v2-btn-lg .v2-btn-xl
+   Modifier  : .v2-btn-full (width 100%)
+   ===================================================================== */
+.v2-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 38px;
+  padding: 0 16px;
+  font-family: var(--font-ui);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface-2);
+  color: var(--text);
+  cursor: pointer;
+  user-select: none;
+  text-decoration: none;
+  transition: transform .08s, background .12s, border-color .12s, color .12s;
+}
+.v2-btn:active { transform: scale(0.97); }
+.v2-btn:disabled,
+.v2-btn[aria-disabled="true"] {
+  opacity: 0.5;
+  cursor: not-allowed;
+  transform: none !important;
+}
+.v2-btn > .v2-btn-icon { display: inline-flex; align-items: center; }
+
+/* Tailles */
+.v2-btn-sm { height: 30px; padding: 0 12px; font-size: 13px; gap: 6px; border-radius: 8px; }
+.v2-btn-md { height: 38px; padding: 0 16px; font-size: 14px; gap: 8px; border-radius: 10px; }
+.v2-btn-lg { height: 46px; padding: 0 20px; font-size: 15px; gap: 10px; border-radius: 12px; }
+.v2-btn-xl { height: 56px; padding: 0 24px; font-size: 16px; gap: 10px; border-radius: 14px; }
+.v2-btn-full { width: 100%; }
+
+/* Variantes */
+.v2-btn.primary {
+  background: var(--accent);
+  color: var(--on-accent);
+  border-color: var(--accent);
+  font-weight: 600;
+}
+.v2-btn.primary:hover { background: var(--accent-hover); border-color: var(--accent-hover); }
+
+.v2-btn.secondary {
+  background: var(--surface-2);
+  color: var(--text);
+  border-color: var(--border);
+  font-weight: 500;
+}
+.v2-btn.secondary:hover { background: var(--surface-3); border-color: var(--border-strong); }
+
+.v2-btn.ghost {
+  background: transparent;
+  color: var(--text-2);
+  border-color: transparent;
+  font-weight: 500;
+}
+.v2-btn.ghost:hover { background: var(--surface-2); color: var(--text); }
+
+.v2-btn.ok {
+  background: var(--ok);
+  color: var(--on-accent);
+  border-color: var(--ok);
+  font-weight: 600;
+}
+.v2-btn.ok-soft {
+  background: var(--ok-soft);
+  color: var(--ok);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.v2-btn.danger {
+  background: var(--danger);
+  color: oklch(0.98 0.02 25);
+  border-color: var(--danger);
+  font-weight: 600;
+}
+.v2-btn.danger-soft {
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+.v2-btn.info {
+  background: var(--info-soft);
+  color: var(--info);
+  border-color: transparent;
+  font-weight: 600;
+}
+
+/* =====================================================================
+   CHIP — .v2-chip
+   Tons    : .neutral .accent .ok .warn .danger .info
+   Taille  : .sm (défaut = md)
+   État    : .selected, + onclick via .is-clickable
+   ===================================================================== */
+.v2-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 28px;
+  padding: 0 12px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 999px;
+  border: 1px solid transparent;
+  background: var(--surface-2);
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: default;
+}
+.v2-chip.sm { height: 22px; padding: 0 8px; font-size: 11px; }
+.v2-chip.is-clickable { cursor: pointer; transition: background .12s, color .12s, border-color .12s; }
+.v2-chip.is-clickable:hover { background: var(--surface-3); }
+
+.v2-chip.neutral { background: var(--surface-2); color: var(--text-2); }
+.v2-chip.neutral.selected { background: var(--surface-3); }
+
+.v2-chip.accent { background: var(--accent-soft); color: var(--accent); }
+.v2-chip.ok     { background: var(--ok-soft); color: var(--ok); }
+.v2-chip.warn   { background: var(--warn-soft); color: var(--warn); }
+.v2-chip.danger { background: var(--danger-soft); color: var(--danger); }
+.v2-chip.info   { background: var(--info-soft); color: var(--info); }
+
+.v2-chip.selected { border-color: var(--accent-ring); }
+
+/* =====================================================================
+   CARD — .v2-card
+   Modifier : .active (bordure accent + ring glow)
+   ===================================================================== */
+.v2-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  padding: var(--sp-5);
+  box-shadow: var(--shadow-sm);
+  transition: border-color .15s, box-shadow .15s;
+}
+.v2-card.active {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring), var(--shadow-sm);
+}
+.v2-card.pad-sm  { padding: var(--sp-3); }
+.v2-card.pad-md  { padding: var(--sp-4); }
+.v2-card.pad-lg  { padding: var(--sp-6); }
+.v2-card.pad-none { padding: 0; }
+
+/* =====================================================================
+   SCORE RING — le SVG est généré en JS, on fournit juste le wrap + tones
+   ===================================================================== */
+.v2-score-wrap {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+.v2-score-wrap svg { position: absolute; inset: 0; transform: rotate(-90deg); }
+.v2-score-label {
+  font-family: var(--font-mono);
+  font-feature-settings: "tnum";
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  line-height: 1;
+}
+.v2-score.high   { color: var(--ok); }
+.v2-score.medium { color: var(--warn); }
+.v2-score.low    { color: var(--danger); }
+/* Stroke colors pour le SVG (à appliquer via classe sur <circle>) */
+.v2-score-track  { stroke-opacity: 0.2; fill: none; }
+.v2-score-fill   { fill: none; stroke-linecap: round; }
+
+/* =====================================================================
+   AVATAR — .v2-avatar
+   Types  : .bib (dossard, carré chaud) .initials (cercle hue)
+   Tailles: .v2-avatar-sm (28) .v2-avatar-md (36 défaut) .v2-avatar-lg (48) .v2-avatar-xl (64)
+   Usage  : pour l'initials hue-based, ajouter inline --av-hue via style="--av-hue: 120"
+   ===================================================================== */
+.v2-avatar {
+  width: 36px;
+  height: 36px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  flex-shrink: 0;
+  position: relative;
+  user-select: none;
+}
+
+.v2-avatar-sm { width: 28px; height: 28px; font-size: 11px; }
+.v2-avatar-md { width: 36px; height: 36px; font-size: 14px; }
+.v2-avatar-lg { width: 48px; height: 48px; font-size: 18px; }
+.v2-avatar-xl { width: 64px; height: 64px; font-size: 24px; }
+
+/* Bib (dossard) : square-ish, gradient warm cream/amber, texte mono */
+.v2-avatar.bib {
+  border-radius: 22%;
+  background: linear-gradient(155deg, oklch(0.96 0.02 85), oklch(0.88 0.03 85));
+  color: oklch(0.18 0.03 265);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-weight: 700;
+  letter-spacing: -0.5px;
+  box-shadow:
+    inset 0 -2px 0 oklch(0.7 0.04 85 / 0.5),
+    inset 0 1px 0 oklch(1 0 0 / 0.6),
+    0 1px 2px rgba(0,0,0,.35);
+}
+.v2-avatar.bib.v2-avatar-sm { font-size: 13px; }
+.v2-avatar.bib.v2-avatar-md { font-size: 18px; }
+.v2-avatar.bib.v2-avatar-lg { font-size: 24px; }
+.v2-avatar.bib.v2-avatar-xl { font-size: 32px; }
+/* Chiffre à 3 digits+ : on réduit pour éviter débordement */
+.v2-avatar.bib.is-long.v2-avatar-md { font-size: 14px; }
+.v2-avatar.bib.is-long.v2-avatar-lg { font-size: 18px; }
+.v2-avatar.bib.is-long.v2-avatar-xl { font-size: 24px; }
+
+/* Initials : cercle, gradient dérivé d'une hue (--av-hue 0..360) */
+.v2-avatar.initials {
+  border-radius: 50%;
+  --av-hue: 80;
+  background: linear-gradient(
+    135deg,
+    oklch(0.38 0.1 var(--av-hue)),
+    oklch(0.5 0.1 calc(var(--av-hue) + 40))
+  );
+  color: oklch(0.95 0.04 var(--av-hue));
+  letter-spacing: 0.2px;
+  box-shadow: inset 0 0 0 1px rgba(255,255,255,.08);
+}
+
+/* =====================================================================
+   SLIDER — .v2-slider (input range stylisé)
+   Le comportement nécessite du JS minimal pour mettre à jour --v
+   (ex: oninput="this.style.setProperty('--v', this.value)")
+   ===================================================================== */
+.v2-slider {
+  position: relative;
+  width: 100%;
+  height: 28px;
+  display: flex;
+  align-items: center;
+  --v-min: 0;
+  --v-max: 1;
+  --v: 0.5;
+}
+.v2-slider-track {
+  position: absolute;
+  left: 0; right: 0;
+  top: 12px;
+  height: 4px;
+  background: var(--surface-3);
+  border-radius: 999px;
+}
+.v2-slider-fill {
+  position: absolute;
+  left: 0;
+  top: 12px;
+  height: 4px;
+  width: calc((var(--v) - var(--v-min)) / (var(--v-max) - var(--v-min)) * 100%);
+  background: var(--accent);
+  border-radius: 999px;
+}
+.v2-slider-thumb {
+  position: absolute;
+  top: 4px;
+  left: calc((var(--v) - var(--v-min)) / (var(--v-max) - var(--v-min)) * 100% - 10px);
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--text);
+  box-shadow: 0 0 0 4px var(--accent-ring), 0 2px 6px rgba(0,0,0,.4);
+  pointer-events: none;
+  transition: left 0s;
+}
+.v2-slider input[type="range"] {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 28px;
+  margin: 0;
+  opacity: 0;
+  cursor: pointer;
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+}
+.v2-slider input[type="range"]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 28px;
+  height: 28px;
+  background: transparent;
+  cursor: pointer;
+}
+
+/* =====================================================================
+   VIDEOBOX — .v2-videobox
+   Placeholder rayé pour previews video/images
+   ===================================================================== */
+.v2-videobox {
+  position: relative;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  border: 1px solid var(--border);
+  background: repeating-linear-gradient(
+    45deg,
+    oklch(0.26 0.03 265),
+    oklch(0.26 0.03 265) 14px,
+    oklch(0.22 0.03 265) 14px,
+    oklch(0.22 0.03 265) 28px
+  );
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.v2-videobox-label {
+  position: absolute;
+  top: 10px;
+  left: 12px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-3);
+  letter-spacing: 0.4px;
+  z-index: 1;
+  pointer-events: none;
+}
+.v2-videobox-play {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  background: rgba(0,0,0,0.55);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  border: 1px solid rgba(255,255,255,0.15);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text);
+  cursor: pointer;
+  transition: transform .12s, background .12s;
+}
+.v2-videobox-play:hover { background: rgba(0,0,0,0.7); transform: scale(1.05); }
+.v2-videobox-play:active { transform: scale(0.95); }
+
+/* =====================================================================
+   TOGGLE — .v2-toggle (structure : wrapper <label> + thumb)
+   ===================================================================== */
+.v2-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  cursor: pointer;
+  user-select: none;
+}
+.v2-toggle-label {
+  font-size: 13px;
+  color: var(--text-2);
+}
+.v2-toggle-switch {
+  width: 36px;
+  height: 20px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  position: relative;
+  transition: background .15s;
+  flex-shrink: 0;
+}
+.v2-toggle.on .v2-toggle-switch { background: var(--accent); }
+.v2-toggle-thumb {
+  position: absolute;
+  top: 2px;
+  left: 2px;
+  width: 16px;
+  height: 16px;
+  border-radius: 50%;
+  background: #fff;
+  box-shadow: 0 1px 3px rgba(0,0,0,.3);
+  transition: left .15s;
+}
+.v2-toggle.on .v2-toggle-thumb { left: 18px; }
+.v2-toggle input[type="checkbox"] {
+  position: absolute;
+  opacity: 0;
+  width: 0; height: 0;
+  pointer-events: none;
+}
+
+/* =====================================================================
+   PAGE TITLE — .v2-page-title
+   Structure : eyebrow + heading + subtitle + actions
+   ===================================================================== */
+.v2-page-title {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+  flex-wrap: wrap;
+}
+.v2-page-title > .v2-page-main {
+  flex: 1;
+  min-width: 0;
+}
+.v2-page-eyebrow {
+  font-size: 11px;
+  text-transform: uppercase;
+  letter-spacing: 1.2px;
+  color: var(--text-3);
+  font-weight: 600;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.v2-page-eyebrow.module-voice     { color: var(--m-voice); }
+.v2-page-eyebrow.module-vision    { color: var(--m-vision); }
+.v2-page-eyebrow.module-text      { color: var(--m-text); }
+.v2-page-eyebrow.module-time      { color: var(--m-time); }
+.v2-page-eyebrow.module-position  { color: var(--m-position); }
+.v2-page-eyebrow.module-narration { color: var(--m-narration); }
+
+.v2-page-heading {
+  margin: 0;
+  font-family: var(--font-ui);
+  font-size: var(--fs-3xl);
+  font-weight: 600;
+  letter-spacing: -0.6px;
+  line-height: 1.1;
+  color: var(--text);
+}
+.v2-page-subtitle {
+  margin: 8px 0 0;
+  font-size: var(--fs-md);
+  color: var(--text-3);
+  max-width: 680px;
+  line-height: 1.5;
+}
+.v2-page-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+
+/* =====================================================================
+   FILTER PANEL — .v2-filter-panel
+   ===================================================================== */
+.v2-filter-panel {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-md);
+  overflow: hidden;
+  animation: v2-fp-in .18s ease-out;
+}
+@keyframes v2-fp-in {
+  from { opacity: 0; transform: translateY(-4px); }
+  to   { opacity: 1; transform: translateY(0); }
+}
+
+.v2-filter-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.v2-filter-head-title {
+  font-size: 13px;
+  font-weight: 700;
+  letter-spacing: -0.1px;
+  color: var(--text);
+}
+.v2-filter-head-icon { color: var(--accent); display: inline-flex; }
+.v2-filter-head-badge {
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--accent);
+  background: var(--accent-soft);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+.v2-filter-head-spacer { flex: 1; }
+.v2-filter-head-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  color: var(--text-3);
+}
+.v2-filter-head-reset {
+  font-size: 12px;
+  color: var(--text-3);
+  background: transparent;
+  border: none;
+  padding: 4px 8px;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.v2-filter-head-close {
+  width: 26px;
+  height: 26px;
+  border-radius: 6px;
+  background: transparent;
+  border: none;
+  color: var(--text-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+}
+.v2-filter-head-close:hover { background: var(--surface-3); color: var(--text); }
+
+.v2-filter-body {
+  padding: 16px;
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 18px;
+}
+
+.v2-filter-group { min-width: 0; }
+.v2-filter-group-label {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 11px;
+  color: var(--text-3);
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  margin-bottom: 8px;
+}
+
+/* Filter chip — un poil plus petit que .v2-chip standard */
+.v2-filter-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.v2-filter-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  line-height: 1;
+  border-radius: 999px;
+  background: var(--surface-2);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+  cursor: pointer;
+  transition: all .12s;
+}
+.v2-filter-chip:hover { background: var(--surface-3); }
+.v2-filter-chip.on {
+  background: var(--accent-soft);
+  color: var(--accent);
+  border-color: var(--accent-ring);
+}
+.v2-filter-chip-count {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  opacity: 0.7;
+  font-weight: 600;
+}
+.v2-filter-chip-toggle-all {
+  margin-top: 8px;
+  font-size: 11px;
+  color: var(--text-3);
+  background: transparent;
+  border: none;
+  padding: 0;
+  cursor: pointer;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+  display: block;
+}
+
+/* Range filter */
+.v2-filter-range { display: block; }
+.v2-filter-range-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  margin-bottom: 8px;
+}
+.v2-filter-range-prefix { font-size: 12px; color: var(--text-2); }
+.v2-filter-range-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 16px;
+  color: var(--accent);
+  font-weight: 600;
+}
+.v2-filter-range-bounds {
+  display: flex;
+  justify-content: space-between;
+  font-size: 10px;
+  color: var(--text-3);
+  margin-top: 4px;
+}
+
+/* =====================================================================
+   STATS BAR — .v2-stats
+   Grille auto-fit minmax(180, 1fr), gap 12
+   Tons via classe (.voice, .vision, .text, .time, .position, .narration)
+   États drag-and-drop : .is-dragging (sur l'élément déplacé), .is-over (drop target)
+   ===================================================================== */
+.v2-stats {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.v2-stat-card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: 14px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  cursor: grab;
+  transition: border-color .12s, box-shadow .12s, transform .12s, opacity .12s;
+}
+.v2-stat-card:hover { border-color: var(--border-strong); }
+.v2-stat-card:active { cursor: grabbing; }
+.v2-stat-card.is-dragging {
+  opacity: 0.4;
+  border-style: dashed;
+}
+.v2-stat-card.is-over {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+  transform: scale(1.02);
+}
+
+.v2-stat-label {
+  font-size: 10.5px;
+  text-transform: uppercase;
+  letter-spacing: 1px;
+  color: var(--text-3);
+  font-weight: 600;
+  line-height: 1.2;
+}
+.v2-stat-value {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.1;
+  color: var(--text);
+}
+.v2-stat-sub {
+  font-size: 11.5px;
+  color: var(--text-3);
+  line-height: 1.3;
+}
+
+/* Tons module pour .v2-stat-value */
+.v2-stat-card.voice     .v2-stat-value { color: var(--m-voice); }
+.v2-stat-card.vision    .v2-stat-value { color: var(--m-vision); }
+.v2-stat-card.text      .v2-stat-value { color: var(--m-text); }
+.v2-stat-card.time      .v2-stat-value { color: var(--m-time); }
+.v2-stat-card.position  .v2-stat-value { color: var(--m-position); }
+.v2-stat-card.narration .v2-stat-value { color: var(--m-narration); }
+.v2-stat-card.accent    .v2-stat-value { color: var(--accent); }
+.v2-stat-card.ok        .v2-stat-value { color: var(--ok); }
+.v2-stat-card.warn      .v2-stat-value { color: var(--warn); }
+.v2-stat-card.danger    .v2-stat-value { color: var(--danger); }
+
+/* =====================================================================
+   RESPONSIVE — @media (max-width: 900px)
+   ===================================================================== */
+@media (max-width: 900px) {
+  .v2-card { padding: var(--sp-4); }
+  .v2-card.pad-lg { padding: var(--sp-5); }
+
+  .v2-page-title { gap: 12px; }
+  .v2-page-heading { font-size: var(--fs-2xl); letter-spacing: -0.4px; }
+  .v2-page-subtitle { font-size: var(--fs-base); max-width: 100%; }
+  .v2-page-actions {
+    width: 100%;
+    flex-wrap: wrap;
+  }
+
+  .v2-filter-head { padding: 10px 12px; flex-wrap: wrap; }
+  .v2-filter-body {
+    padding: 12px;
+    grid-template-columns: 1fr;
+    gap: 14px;
+  }
+  .v2-filter-head-count { display: none; }
+
+  .v2-stats {
+    grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+    gap: 8px;
+  }
+  .v2-stat-card { padding: 12px 14px; }
+  .v2-stat-value { font-size: 22px; }
+
+  .v2-btn-xl { height: 48px; padding: 0 18px; font-size: 15px; }
+  .v2-btn-lg { height: 42px; padding: 0 16px; font-size: 14px; }
+
+  .v2-videobox { border-radius: var(--r-sm); }
+  .v2-videobox-play { width: 52px; height: 52px; }
+}
+
+@media (max-width: 600px) {
+  .v2-page-heading { font-size: var(--fs-xl); }
+  .v2-page-eyebrow { font-size: 10px; letter-spacing: 1px; }
+  .v2-stats { grid-template-columns: repeat(2, 1fr); }
+  .v2-stat-value { font-size: 20px; }
+}
+
+/* =====================================================================
+   AJOUTS — 2026-08-02 (Jalon 2, fondation front-end v2)
+   Primitives de feedback manquantes (audit §F) : alert()/confirm() natifs
+   sur 7 pages v1, toast utilisé une seule fois, aucun état loading/empty/
+   error partagé. Tout est piloté par les tokens (zéro valeur en dur) et
+   utilise l'échelle z-index ajoutée dans tokens.css.
+   ===================================================================== */
+
+/* -----------------------------------------------------------------------
+   MODAL — .v2-modal-backdrop > .v2-modal
+   Remplace les confirm() natifs. Ouverte/fermée en JS via .is-visible
+   (voir shell.js : window.v2.confirm()).
+   ----------------------------------------------------------------------- */
+.v2-modal-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: var(--z-modal-backdrop);
+  background: oklch(0 0 0 / 0.55);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--sp-4);
+  opacity: 0;
+  transition: opacity .15s ease-out;
+}
+.v2-modal-backdrop.is-visible { opacity: 1; }
+
+.v2-modal {
+  position: relative;
+  z-index: var(--z-modal);
+  width: 100%;
+  max-width: 420px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  box-shadow: var(--shadow-lg);
+  padding: var(--sp-6);
+  transform: translateY(6px) scale(0.98);
+  transition: transform .15s ease-out;
+}
+.v2-modal-backdrop.is-visible .v2-modal { transform: none; }
+
+.v2-modal-title {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  color: var(--text);
+  line-height: var(--lh-tight);
+  margin: 0 0 var(--sp-2);
+}
+.v2-modal-message {
+  font-size: var(--fs-base);
+  color: var(--text-2);
+  line-height: var(--lh-normal);
+  margin: 0 0 var(--sp-6);
+}
+.v2-modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+
+/* -----------------------------------------------------------------------
+   TOAST — .v2-toast-container > .v2-toast
+   Empilable, ancré en bas de l'écran. Tons : .info (défaut) .ok .warn .danger
+   Ouvert/fermé en JS via .is-visible (voir shell.js : window.v2.toast()).
+   ----------------------------------------------------------------------- */
+.v2-toast-container {
+  position: fixed;
+  left: 50%;
+  bottom: var(--sp-6);
+  transform: translateX(-50%);
+  z-index: var(--z-toast);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  align-items: center;
+  pointer-events: none;
+}
+.v2-toast {
+  min-width: 220px;
+  max-width: 360px;
+  padding: 10px 16px;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+  box-shadow: var(--shadow-md);
+  opacity: 0;
+  transform: translateY(8px);
+  transition: opacity .18s ease-out, transform .18s ease-out;
+}
+.v2-toast.is-visible { opacity: 1; transform: none; }
+
+.v2-toast.info   { background: var(--info-soft);   border-color: var(--info); }
+.v2-toast.ok     { background: var(--ok-soft);     border-color: var(--ok); }
+.v2-toast.warn   { background: var(--warn-soft);   border-color: var(--warn); }
+.v2-toast.danger { background: var(--danger-soft); border-color: var(--danger); }
+
+/* -----------------------------------------------------------------------
+   LOADING / EMPTY / ERROR — états d'une zone de contenu
+   Injectés via shell.js : window.v2.loading(el) / .empty(el, msg) / .error(el, msg)
+   ----------------------------------------------------------------------- */
+.v2-loading {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-6) var(--sp-4);
+  color: var(--text-3);
+  font-size: var(--fs-base);
+}
+.v2-loading-spinner {
+  width: 18px;
+  height: 18px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 2px solid var(--border);
+  border-top-color: var(--accent);
+  animation: v2-spin .7s linear infinite;
+}
+@keyframes v2-spin { to { transform: rotate(360deg); } }
+
+.v2-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-2);
+  padding: var(--sp-10) var(--sp-4);
+  color: var(--text-3);
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+  text-align: center;
+}
+
+.v2-error {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: var(--sp-4);
+  border-radius: var(--r-md);
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: var(--fs-base);
+  line-height: var(--lh-normal);
+}
+
+/* -----------------------------------------------------------------------
+   FORM FIELDS — .v2-field / .v2-label / .v2-input / .v2-select / .v2-textarea
+   Manquait à la fondation : chaque page v1/v2 redéfinissait ses propres
+   styles d'input. Nécessaire pour que styleguide.html démontre le
+   pattern de formulaire accessible sans <style> embarqué.
+   ----------------------------------------------------------------------- */
+.v2-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v2-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--text-2);
+}
+.v2-hint {
+  font-size: 11px;
+  color: var(--text-4);
+  line-height: var(--lh-normal);
+}
+.v2-input,
+.v2-select,
+.v2-textarea {
+  height: 38px;
+  padding: 0 12px;
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-sm);
+  color: var(--text);
+  font-family: var(--font-ui);
+  font-size: var(--fs-base);
+  outline: none;
+  transition: border-color .12s, box-shadow .12s;
+}
+.v2-textarea {
+  height: auto;
+  min-height: 88px;
+  padding: 10px 12px;
+  line-height: var(--lh-normal);
+  resize: vertical;
+}
+.v2-input::placeholder,
+.v2-textarea::placeholder { color: var(--text-4); }
+.v2-input:focus,
+.v2-select:focus,
+.v2-textarea:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-ring);
+}
+
+/* -----------------------------------------------------------------------
+   STYLEGUIDE DEMO UTILITIES — usage exclusif de styleguide.html
+   (la page n'a pas droit à un <style> embarqué : ces utilitaires évitent
+   ça pour les swatches de couleurs/typo/espacements).
+   ----------------------------------------------------------------------- */
+.v2-swatch-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(128px, 1fr));
+  gap: var(--sp-3);
+}
+.v2-swatch-row {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.v2-swatch {
+  width: 100%;
+  height: 56px;
+  border-radius: var(--r-sm);
+  border: 1px solid var(--border);
+}
+.v2-swatch-name {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-3);
+}
+.v2-type-row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-4);
+  padding: var(--sp-2) 0;
+  border-bottom: 1px solid var(--border);
+}
+.v2-type-row:last-child { border-bottom: none; }
+.v2-sp-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 4px 0;
+}
+.v2-sp-bar {
+  height: 10px;
+  background: var(--accent);
+  border-radius: 4px;
+}

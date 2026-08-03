@@ -1,0 +1,115 @@
+/* EditMind v2 — page Export (export.html)
+   Conversion depuis EditMind_v0_2026-08-01/app/templates/export.html.
+   Préfixe classes : .ex-
+*/
+
+.ex-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-6);
+}
+
+.ex-config-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: var(--sp-4);
+  margin-bottom: var(--sp-4);
+}
+
+.ex-advanced-toggle { display: none; }
+
+.ex-advanced-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(160px, 1fr));
+  gap: var(--sp-4);
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+  margin-bottom: var(--sp-4);
+}
+
+.ex-summary-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: var(--sp-3);
+}
+
+.ex-token-info {
+  margin-top: var(--sp-3);
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface-2);
+  border-radius: var(--r-sm);
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+}
+.ex-token-info[hidden] { display: none; }
+
+.ex-actions { display: flex; gap: var(--sp-2); margin-top: var(--sp-4); flex-wrap: wrap; }
+
+/* ===== Project context card ===== */
+.ex-context-card {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+}
+.ex-context-icon { font-size: 28px; flex-shrink: 0; }
+.ex-context-body { flex: 1; min-width: 0; }
+.ex-context-actions { display: flex; gap: var(--sp-2); flex-shrink: 0; }
+
+/* ===== Format description ===== */
+.ex-format-desc {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  line-height: var(--lh-normal);
+}
+
+/* ===== Preview ===== */
+.ex-preview-head {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  margin-bottom: var(--sp-3);
+}
+.ex-preview-info { font-size: var(--fs-sm); color: var(--text-3); }
+.ex-preview-content {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  padding: var(--sp-4);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-normal);
+  max-height: 600px;
+  overflow: auto;
+  white-space: pre-wrap;
+  word-wrap: break-word;
+  margin: 0;
+}
+
+/* ===== Context editor modal ===== */
+.ex-ctx-modal { max-width: 760px; width: 100%; padding: 0; display: flex; flex-direction: column; max-height: 84vh; }
+.ex-ctx-head {
+  display: flex; align-items: center; justify-content: space-between;
+  padding: var(--sp-4) var(--sp-5);
+  border-bottom: 1px solid var(--border);
+}
+.ex-ctx-status { margin-left: var(--sp-3); font-size: var(--fs-sm); color: var(--text-3); }
+.ex-ctx-actions { display: flex; gap: var(--sp-2); }
+.ex-ctx-editor {
+  flex: 1;
+  margin: 0;
+  padding: var(--sp-5);
+  border: none;
+  background: var(--surface);
+  color: var(--text);
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-relaxed);
+  resize: none;
+  outline: none;
+  min-height: 320px;
+}
+
+@media (max-width: 900px) {
+  .ex-context-card { flex-direction: column; align-items: stretch; text-align: left; }
+  .ex-context-actions { flex-direction: column; }
+}

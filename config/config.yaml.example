@@ -1,0 +1,65 @@
+# EditMind — exemple de configuration applicative.
+#
+# Copier ce fichier vers l'emplacement pointé par app/core/config.py
+# (par défaut /config/config.yaml, surchargeable via la variable
+# d'environnement EDITMIND_CONFIG) et renseigner gladia.api_key.
+#
+# Clés supprimées par rapport à l'ancien EditMind_v0_2026-08-01/config.yaml,
+# confirmées mortes ou recodées en dur dans le code réel — jamais relues
+# depuis la config (référence : audit_archive/2_AUDIT.md §E) :
+#   - paths.database                            ancien chemin SQLite ; remplacé par
+#                                                PostgreSQL via editmind_client
+#   - extract.channels / format / video_extensions   valeurs figées en dur dans le code
+#   - analyze.silence_threshold_db / priority_cameras   jamais relues par le code réel
+#   - gladia.retry_max / retry_backoff_s        jamais relues par le code réel
+#   - quota.monthly_limit_hours (section quota entière)   jamais relue par le code réel
+#
+# Le vocabulaire métier Gladia (custom_vocabulary / custom_spelling, ~200
+# entrées) est externalisé dans config/gladia_vocabulary.yaml, référencé ici
+# via gladia.vocabulary_file, et injecté automatiquement dans
+# gladia.params par app/core/config.py — ne pas le dupliquer ici.
+
+paths:
+  lrt_root: /lrt
+  rushes_dir: RUSHES
+  sounds_dir: SOUNDS
+  extract_dir: EXTRACT
+  transcript_dir: TRANSCRIPT
+  selfies_dir: SELFIES
+
+extract:
+  sample_rate: 48000
+  compression_level: 5
+  parallel_workers: 4
+
+analyze:
+  sample_duration_s: 30
+
+gladia:
+  api_key: CHANGEME
+  max_concurrent: 3
+  delay_between_s: 5
+  vocabulary_file: gladia_vocabulary.yaml
+  params:
+    language_config:
+      languages:
+      - fr
+      code_switching: false
+    diarization: true
+    diarization_config:
+      enhanced: true
+    name_consistency: true
+    summarization: true
+    summarization_config:
+      type: general
+    sentiment_analysis: true
+    subtitles: true
+    subtitles_config:
+      formats:
+      - srt
+    punctuation_enhanced: false
+    sentences: true
+
+web:
+  host: 0.0.0.0
+  port: 9010

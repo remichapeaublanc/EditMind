@@ -1,0 +1,457 @@
+{% extends "v2/base.html" %}
+{% block title %}Export{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/export.css">
+{% endblock %}
+
+{% block content %}
+<div class="ex-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">Module Export</div>
+      <h1 class="v2-page-heading">Export</h1>
+      <p class="v2-page-subtitle">Exporter les transcriptions en différents formats. Optimisé pour l'ingestion par un LLM.</p>
+    </div>
+  </div>
+
+  {# --- Export config --- #}
+  <div class="v2-card">
+    <div class="v2-label" style="margin-bottom: var(--sp-4); font-size: var(--fs-md); color: var(--text);">Configuration de l'export</div>
+
+    <div class="ex-config-grid">
+      <div class="v2-field">
+        <label class="v2-label" for="ex-format">Format</label>
+        <select class="v2-select" id="ex-format">
+          <option value="md_llm">Markdown LLM — Optimisé Claude/Gemini (max 25 fichiers)</option>
+          <option value="md_summary">Markdown Summary (métadonnées + résumés)</option>
+          <option value="md_full">Markdown Full (transcription complète)</option>
+          <option value="md_digest">Markdown Digest (tableau condensé)</option>
+          <option value="json">JSON (structuré)</option>
+          <option value="csv">CSV (tableur)</option>
+          <option value="srt">SRT (sous-titres ZIP)</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ex-mode">Mode</label>
+        <select class="v2-select" id="ex-mode">
+          <option value="single">Fichier unique (tout fusionné)</option>
+          <option value="multi">Multi-fichiers (ZIP, 1 par rush)</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ex-search">Rechercher dans les transcriptions</label>
+        <input type="text" class="v2-input" id="ex-search" placeholder="Un mot, un fichier, un opérateur…">
+      </div>
+    </div>
+
+    <div class="ex-advanced-grid">
+      <div class="v2-field">
+        <label class="v2-label" for="ex-filter-date">Date</label>
+        <select class="v2-select" id="ex-filter-date"><option value="">Toutes les dates</option></select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ex-filter-operator">Opérateur</label>
+        <select class="v2-select" id="ex-filter-operator"><option value="">Tous</option></select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ex-filter-priority">Priorité</label>
+        <select class="v2-select" id="ex-filter-priority">
+          <option value="">Toutes</option>
+          <option value="1">P1 — Haute</option>
+          <option value="2">P2</option>
+          <option value="3">P3</option>
+          <option value="4">P4</option>
+          <option value="5">P5 — Basse</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ex-filter-language">Langue</label>
+        <select class="v2-select" id="ex-filter-language"><option value="">Toutes les langues</option></select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ex-filter-min-speakers">Interlocuteurs min</label>
+        <select class="v2-select" id="ex-filter-min-speakers"><option value="">Tous</option></select>
+      </div>
+    </div>
+
+    <div class="ex-summary-grid">
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Fichiers</div>
+        <div class="v2-stat-value" id="ex-sum-files">—</div>
+      </div>
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Durée totale</div>
+        <div class="v2-stat-value" id="ex-sum-duration">—</div>
+      </div>
+      <div class="v2-stat-card warn">
+        <div class="v2-stat-label">Tokens estimés</div>
+        <div class="v2-stat-value" id="ex-sum-tokens">—</div>
+      </div>
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Taille</div>
+        <div class="v2-stat-value" id="ex-sum-size">—</div>
+      </div>
+    </div>
+
+    <div class="ex-token-info" id="ex-token-info" hidden>
+      <span id="ex-token-info-text"></span>
+    </div>
+
+    <div class="ex-actions">
+      <button type="button" class="v2-btn secondary" id="ex-btn-preview">Aperçu</button>
+      <button type="button" class="v2-btn primary" id="ex-btn-download">Télécharger</button>
+    </div>
+  </div>
+
+  {# --- Project context card --- #}
+  <div class="v2-card ex-context-card">
+    <div class="ex-context-icon" aria-hidden="true">📋</div>
+    <div class="ex-context-body">
+      <strong>Contexte projet</strong>
+      <p class="v2-hint" style="margin: 4px 0 0;">
+        Fichier PROJECT_CONTEXT.md à injecter dans un chat LLM pour fournir le contexte de l'événement.
+        Inclus automatiquement dans le format Markdown LLM.
+      </p>
+    </div>
+    <div class="ex-context-actions">
+      <button type="button" class="v2-btn secondary" id="ex-btn-ctx-edit">Éditer</button>
+      <button type="button" class="v2-btn secondary" id="ex-btn-ctx-download">Télécharger</button>
+    </div>
+  </div>
+
+  {# --- Format description --- #}
+  <div class="v2-card">
+    <div class="ex-format-desc" id="ex-format-desc"></div>
+  </div>
+
+  {# --- Preview --- #}
+  <div class="v2-card">
+    <div class="ex-preview-head">
+      <div class="v2-label" style="font-size: var(--fs-md); color: var(--text);">Aperçu</div>
+      <span class="ex-preview-info" id="ex-preview-info"></span>
+    </div>
+    <div id="ex-preview-loading" hidden></div>
+    <pre class="ex-preview-content" id="ex-preview-content"></pre>
+  </div>
+
+</div>
+
+{# --- Context editor modal --- #}
+<div class="v2-modal-backdrop" id="ex-ctx-backdrop">
+  <div class="v2-modal ex-ctx-modal">
+    <div class="ex-ctx-head">
+      <div>
+        <strong>Éditer le contexte projet</strong>
+        <span class="ex-ctx-status" id="ex-ctx-status"></span>
+      </div>
+      <div class="ex-ctx-actions">
+        <button type="button" class="v2-btn primary v2-btn-sm" id="ex-ctx-save">Sauvegarder</button>
+        <button type="button" class="v2-btn secondary v2-btn-sm" id="ex-ctx-close">Fermer</button>
+      </div>
+    </div>
+    <textarea class="ex-ctx-editor" id="ex-ctx-editor" spellcheck="false" aria-label="Contenu de PROJECT_CONTEXT.md"></textarea>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+  let searchTimer = null;
+
+  const LS_DATE = 'lrt_export_date';
+  const LS_OP = 'lrt_export_operator';
+  const LS_PRIO = 'lrt_export_priority';
+  const LS_LANG = 'lrt_export_language';
+  const LS_SPK = 'lrt_export_min_speakers';
+  const LS_SEARCH = 'lrt_export_search';
+  const LS_FORMAT = 'lrt_export_format';
+  const LS_MODE = 'lrt_export_mode';
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+  function formatBytes(bytes) {
+    if (!bytes) return '0 B';
+    const units = ['B', 'Ko', 'Mo', 'Go', 'To'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return (bytes / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + ' ' + units[i];
+  }
+
+  const FORMAT_DESCRIPTIONS = {
+    md_llm: '<strong>Markdown LLM</strong> — Format optimisé pour l’analyse par Claude ou Gemini. Inclut le contexte projet complet, sentiment + émotion, confiance par utterance (seuil 0.35), identités speakers avec stats, rôle opérateur résolu. Max 25 fichiers.',
+    md_summary: '<strong>Markdown Summary</strong> — Métadonnées + résumé par fichier, sans transcription détaillée. Idéal pour donner à un LLM une vue d’ensemble de tous les rushes avant d’approfondir.',
+    md_full: '<strong>Markdown Full</strong> — Export complet : métadonnées, résumé et transcription intégrale avec timecodes, speakers et sentiments. Le plus riche pour un LLM.',
+    md_digest: '<strong>Markdown Digest</strong> — Tableau condensé, une ligne par fichier. Pour un survol rapide ou comme index.',
+    json: '<strong>JSON</strong> — Export structuré pour traitement automatisé ou intégration dans un pipeline.',
+    csv: '<strong>CSV</strong> — Une ligne par segment de parole. Pour tableurs, filtrage et analyse statistique.',
+    srt: '<strong>SRT (ZIP)</strong> — Archive ZIP contenant tous les fichiers de sous-titres SRT.',
+  };
+
+  function saveFilters() {
+    localStorage.setItem(LS_DATE, el('ex-filter-date').value);
+    localStorage.setItem(LS_OP, el('ex-filter-operator').value);
+    localStorage.setItem(LS_PRIO, el('ex-filter-priority').value);
+    localStorage.setItem(LS_LANG, el('ex-filter-language').value);
+    localStorage.setItem(LS_SPK, el('ex-filter-min-speakers').value);
+    localStorage.setItem(LS_SEARCH, el('ex-search').value);
+    localStorage.setItem(LS_FORMAT, el('ex-format').value);
+    localStorage.setItem(LS_MODE, el('ex-mode').value);
+  }
+
+  function buildExportParams() {
+    saveFilters();
+    const params = new URLSearchParams();
+    params.set('fmt', el('ex-format').value);
+    params.set('mode', el('ex-mode').value);
+    const date = el('ex-filter-date').value;
+    const op = el('ex-filter-operator').value;
+    const prio = el('ex-filter-priority').value;
+    const search = el('ex-search').value;
+    const lang = el('ex-filter-language').value;
+    const minSpk = el('ex-filter-min-speakers').value;
+    if (date) params.set('shoot_date', date);
+    if (op) params.set('operator', op);
+    if (prio) params.set('priority', prio);
+    if (search) params.set('search', search);
+    if (lang) params.set('language', lang);
+    if (minSpk) params.set('min_speakers', minSpk);
+    return params;
+  }
+
+  async function loadFilters() {
+    try {
+      const data = await fetch('/api/filters').then(r => r.json());
+
+      const dateSel = el('ex-filter-date');
+      (data.dates || []).forEach(d => {
+        const o = document.createElement('option'); o.value = d; o.textContent = d;
+        dateSel.appendChild(o);
+      });
+      const savedDate = localStorage.getItem(LS_DATE);
+      if (savedDate) dateSel.value = savedDate;
+
+      const opSel = el('ex-filter-operator');
+      (data.operators || []).forEach(op => {
+        const o = document.createElement('option'); o.value = op; o.textContent = op;
+        opSel.appendChild(o);
+      });
+      const savedOp = localStorage.getItem(LS_OP);
+      if (savedOp) opSel.value = savedOp;
+
+      const langSel = el('ex-filter-language');
+      (data.languages || []).forEach(lang => {
+        const o = document.createElement('option'); o.value = lang; o.textContent = lang;
+        langSel.appendChild(o);
+      });
+      const savedLang = localStorage.getItem(LS_LANG);
+      if (savedLang) langSel.value = savedLang;
+
+      const spkSel = el('ex-filter-min-speakers');
+      const maxSpk = data.max_speakers || 0;
+      for (let i = 1; i <= maxSpk; i++) {
+        const o = document.createElement('option'); o.value = i; o.textContent = i + '+';
+        spkSel.appendChild(o);
+      }
+      const savedSpk = localStorage.getItem(LS_SPK);
+      if (savedSpk) spkSel.value = savedSpk;
+    } catch (e) {
+      console.error('loadFilters failed', e);
+      window.v2.toast('Impossible de charger les filtres', 'danger');
+    }
+  }
+
+  function debounceExport() {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => updateExport(), 400);
+  }
+
+  async function updateExport() {
+    const fmt = el('ex-format').value;
+    el('ex-format-desc').innerHTML = FORMAT_DESCRIPTIONS[fmt] || '';
+
+    const modeSelect = el('ex-mode');
+    const multiOption = modeSelect.querySelector('option[value="multi"]');
+    if (fmt === 'md_digest' || fmt === 'md_llm') {
+      multiOption.disabled = true;
+      if (modeSelect.value === 'multi') modeSelect.value = 'single';
+    } else {
+      multiOption.disabled = false;
+    }
+
+    const params = buildExportParams();
+    params.delete('fmt');
+    try {
+      const data = await fetch(`/api/export/summary?${params}`).then(r => r.json());
+      el('ex-sum-files').textContent = data.count;
+      el('ex-sum-duration').textContent = data.total_duration_fmt || '—';
+    } catch (e) {
+      console.error('export summary failed', e);
+    }
+
+    updatePreview();
+  }
+
+  async function updatePreview() {
+    const fmt = el('ex-format').value;
+    el('ex-format-desc').innerHTML = FORMAT_DESCRIPTIONS[fmt] || '';
+
+    const previewEl = el('ex-preview-content');
+    const infoEl = el('ex-preview-info');
+    window.v2.loading(previewEl, 'Chargement de l’aperçu…');
+
+    const params = buildExportParams();
+    try {
+      const data = await fetch(`/api/export/preview?${params}`).then(r => r.json());
+
+      if (data.error) {
+        window.v2.error(previewEl, data.error);
+        infoEl.textContent = '';
+        el('ex-sum-tokens').textContent = '—';
+        el('ex-sum-size').textContent = '—';
+        return;
+      }
+
+      previewEl.textContent = data.preview;
+
+      const tokens = data.tokens || 0;
+      const chars = data.total_chars || data.preview.length;
+      el('ex-sum-tokens').textContent = tokens > 1000 ? Math.round(tokens / 1000) + 'k' : tokens;
+      el('ex-sum-size').textContent = formatBytes(chars);
+
+      infoEl.textContent = data.truncated
+        ? `(aperçu tronqué — ${formatBytes(chars)} au total)`
+        : `(${data.file_count} fichiers)`;
+
+      updateTokenInfo(tokens);
+    } catch (e) {
+      console.error('preview failed', e);
+      window.v2.error(previewEl, 'Erreur lors du chargement de l’aperçu.');
+    }
+  }
+
+  function updateTokenInfo(tokens) {
+    const bar = el('ex-token-info');
+    const text = el('ex-token-info-text');
+    const fmt = el('ex-format').value;
+
+    if (tokens === 0) { bar.hidden = true; return; }
+    bar.hidden = false;
+
+    const windows = [];
+    if (fmt === 'md_llm') windows.push({ name: 'Claude Opus/Sonnet 4.6 (1M)', size: 1000000 });
+    windows.push({ name: 'Claude Haiku 4.5 (200k)', size: 200000 });
+    windows.push({ name: 'Gemini 2.5 (1M)', size: 1000000 });
+    windows.push({ name: 'GPT-4o (128k)', size: 128000 });
+
+    text.innerHTML = windows.map(w => {
+      const pct = Math.round(tokens / w.size * 100);
+      const color = pct > 90 ? 'var(--danger)' : pct > 50 ? 'var(--warn)' : 'var(--ok)';
+      return `${w.name} : <strong style="color:${color}">${pct}%</strong>`;
+    }).join(' &nbsp;|&nbsp; ');
+  }
+
+  function downloadExport() {
+    const params = buildExportParams();
+    window.location.href = `/api/export/download?${params}`;
+  }
+  function downloadProjectContext() {
+    window.location.href = '/api/export/project-context';
+  }
+
+  async function openContextEditor() {
+    const backdrop = el('ex-ctx-backdrop');
+    const editor = el('ex-ctx-editor');
+    const status = el('ex-ctx-status');
+
+    backdrop.classList.add('is-visible');
+    editor.value = 'Chargement…';
+    editor.readOnly = true;
+    status.textContent = '';
+
+    try {
+      const data = await fetch('/api/export/project-context?download=0').then(r => r.json());
+      editor.value = data.error
+        ? '# Aucun contexte trouvé.\n# Écrivez votre contexte projet ici.'
+        : data.content;
+      editor.readOnly = false;
+      status.textContent = `${editor.value.length} caractères`;
+    } catch (e) {
+      console.error('openContextEditor failed', e);
+      editor.value = 'Erreur de chargement.';
+      window.v2.toast('Impossible de charger le contexte projet', 'danger');
+    }
+  }
+  function closeContextEditor() {
+    el('ex-ctx-backdrop').classList.remove('is-visible');
+  }
+  async function saveContext() {
+    const editor = el('ex-ctx-editor');
+    const status = el('ex-ctx-status');
+    status.textContent = 'Sauvegarde…';
+    try {
+      const data = await fetch('/api/export/project-context', {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: editor.value }),
+      }).then(r => r.json());
+      if (data.ok) {
+        status.textContent = `Sauvegardé (${data.chars} car.)`;
+        window.v2.toast('Contexte projet sauvegardé', 'ok');
+      } else {
+        status.textContent = data.error || 'Erreur';
+        window.v2.toast(data.error || 'Erreur lors de la sauvegarde', 'danger');
+      }
+    } catch (e) {
+      console.error('saveContext failed', e);
+      status.textContent = 'Erreur réseau';
+      window.v2.toast('Erreur réseau lors de la sauvegarde', 'danger');
+    }
+  }
+
+  el('ex-btn-preview').addEventListener('click', updatePreview);
+  el('ex-btn-download').addEventListener('click', downloadExport);
+  el('ex-btn-ctx-edit').addEventListener('click', openContextEditor);
+  el('ex-btn-ctx-download').addEventListener('click', downloadProjectContext);
+  el('ex-ctx-save').addEventListener('click', saveContext);
+  el('ex-ctx-close').addEventListener('click', closeContextEditor);
+  el('ex-ctx-backdrop').addEventListener('click', (e) => { if (e.target === el('ex-ctx-backdrop')) closeContextEditor(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && el('ex-ctx-backdrop').classList.contains('is-visible')) closeContextEditor();
+  });
+
+  el('ex-format').addEventListener('change', updatePreview);
+  el('ex-mode').addEventListener('change', updatePreview);
+  el('ex-search').addEventListener('input', debounceExport);
+  ['ex-filter-date', 'ex-filter-operator', 'ex-filter-priority', 'ex-filter-language', 'ex-filter-min-speakers'].forEach(id => {
+    el(id).addEventListener('change', updateExport);
+  });
+
+  async function init() {
+    const savedPrio = localStorage.getItem(LS_PRIO);
+    const savedSearch = localStorage.getItem(LS_SEARCH);
+    const savedFormat = localStorage.getItem(LS_FORMAT);
+    const savedMode = localStorage.getItem(LS_MODE);
+    if (savedPrio) el('ex-filter-priority').value = savedPrio;
+    if (savedSearch) el('ex-search').value = savedSearch;
+    if (savedFormat) el('ex-format').value = savedFormat;
+    if (savedMode) el('ex-mode').value = savedMode;
+
+    await loadFilters();
+    updateExport();
+  }
+
+  init();
+
+})();
+</script>
+{% endblock %}

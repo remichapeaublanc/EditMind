@@ -1,0 +1,369 @@
+# ARCHITECTURE — EditMind
+
+> Document technique. Décrit ce qui EST dans le code au Jalon 2 (portage backend terminé,
+> couture en cours), pas ce qui était prévu. Toute affirmation ci-dessous est vérifiable dans
+> le code référencé ; les points non tranchés sont signalés comme tels plutôt qu'inventés.
+
+## 1. Vue d'ensemble
+
+EditMind est un moteur de recherche destiné à retrouver un plan précis dans un très gros
+corpus de rushes documentaire (114h de vidéo, projet Documentary Project) à partir d'une
+question en langage naturel : qui parle, quand, où, de quoi. Le produit final — la page de
+recherche elle-même — **n'existe pas encore** (voir §7) ; ce qui existe est la chaîne de
+production des données qu'elle interrogera :
+
+```
+RUSHES vidéo (7 To)
+  → indexation (métadonnées ffprobe, vignettes)
+  → analyse audio (RMS, détection de parole, priorité)
+  → extraction du meilleur canal audio → FLAC
+  → transcription Gladia (cloud) [+ Whisper local en secours]
+  → diarisation PyAnnote (qui parle, en dehors de ce repo — produit des .diar.json)
+  → ingestion + clustering des voix → identification des personnes
+  → consolidation tri-source (Gladia + Whisper + PyAnnote → texte + métadonnées narratives)
+  → embeddings sémantiques
+  → [recherche — pas encore construite]
+```
+
+En parallèle, un module narratif permet de composer un montage (séquences, actes, arcs) à
+partir de ce corpus, avec Premiere Pro comme éditeur externe (échange par XML).
+
+EditMind est la reconstruction propre d'un premier prototype, **EditMind_v0**, dont l'audit
+du 2026-08-01 (`audit_archive/2_AUDIT.md`) a montré un cœur de pipeline sain mais
+contaminé par deux bugs actifs, un monolithe API de 6285 lignes, et une dérive doc/code. Le
+principe de la refonte : reprendre le code sain tel quel, réécrire le contaminé, documenter
+en continu. Voir `docs/DECISIONS/0002-2026-08-02-fondation-editmind.md` pour les choix de
+fondation et `docs/DECISIONS/0003-2026-08-02-portage-backend.md` pour l'éclatement du
+monolithe.
+
+## 2. Infrastructure
+
+- **Un seul container applicatif**, `editmind` (FastAPI, port 9010), construit depuis
+  `Dockerfile` (Python 3.11-slim + ffmpeg + pilote VAAPI Intel pour le transcodage matériel).
+  Le package `editmind_client` (voir §4) est installé dans l'image avant les dépendances web.
+- **PostgreSQL 16 + pgvector séparé**, service `EditMind_v0_DB` (template Unraid Community
+  Applications), **non géré par ce `docker-compose.yaml`** — rattaché uniquement par le réseau
+  Docker externe `editmind_net`, résolu par DNS interne (`PG_HOST=EditMind_v0_DB`). C'est la
+  **même base `editmind_legacy`** que l'ancien projet, conservée telle quelle : les données ne
+  bougent pas, seul le code est reconstruit (décision D5 du plan de refonte, non tranchée pour
+  un éventuel renommage — voir `docs/DECISIONS/0002-*.md`).
+- **Volumes**, avec une logique lecture-seule / lecture-écriture stricte (`docker-compose.yaml`) :
+  - `app/` et `scripts/` : `:ro` — le déploiement se fait par rebuild/pull, pas par édition live
+    du code en place. `scripts/` est monté séparément car les endpoints voix relancent
+    `score_clusters.py` / `compute_candidates.py` / `group_clusters.py` en sous-processus
+    (`/app/scripts/voice/*.py`, voir §5 et la note d'infrastructure de `routers/voice.py`).
+  - `config/` et `data/` : `:rw` (config applicative, vignettes générées, etc.).
+  - `/lrt/RUSHES` et `/lrt/SOUNDS` : **`:ro`** — les rushes sont irremplaçables, le code n'y
+    écrit jamais (correction du bug hérité où l'ancien projet montait `/lrt` entièrement en
+    écriture, `2_AUDIT.md` §E point P0-4).
+  - `/lrt/EXTRACT`, `/lrt/TRANSCRIPT`, `/lrt/TRANSCRIPT_WHISPER`, `/lrt/SELFIES` : `:rw` —
+    données dérivées, régénérables si perdues.
+- **Réseau** : `editmind_net`, externe, non versionné dans ce repo — doit être rattaché à
+  `EditMind_v0_DB` via l'UI Unraid pour que le container la résolve par DNS.
+- **Healthcheck** : sonde HTTP sur `GET /healthz` (définie dans `app/main.py`), intervalle 30s,
+  3 tentatives, `start_period` 20s.
+- **Restart policy** : `on-failure:5` — un service qui échoue en boucle s'arrête après 5
+  tentatives, au lieu de tourner indéfiniment en silence comme l'ancien `unless-stopped`
+  (`2_AUDIT.md` §E ; décision actée en `0002-*.md`).
+- **Ressources** : `mem_limit: 32g`, `mem_reservation: 2g` ; logs JSON rotatifs (10 Mo × 3
+  fichiers) ; accès `/dev/dri` monté pour le transcodage VAAPI.
+- **Deux environnements Python distincts, documentés explicitement** : l'image web
+  (`requirements.txt`, épinglé : FastAPI, psycopg2, numpy/scipy...) ne contient ni les
+  bibliothèques ML (`torch`, `pyannote.audio`, `mlx-whisper`) ni le client Gemma
+  (`google-genai`) — ces dépendances vivent dans `requirements-ml.txt`, installées à la main
+  sur le Mac ou l'hôte NAS pour les scripts batch qui en ont besoin. C'est une séparation
+  assumée (décision `0002-*.md`), pas un oubli.
+
+## 3. Données
+
+PostgreSQL est organisé en **trois schémas** (`migrations/001_baseline.sql`, 60 tables créées
+à la baseline ; 5 supprimées comme mortes et vides par `migrations/003_cleanup_dead_tables.sql`
+après vérification — voir §6 pour le détail de ce nettoyage). Elles se répartissent ainsi :
+
+### `public` — le catalogue (le plus gros schéma)
+
+- **Fichiers/média** : `files` (une ligne par rush — chemin, métadonnées techniques ffprobe,
+  et une colonne `status_*` par étape du pipeline : `status_index`, `status_analyze`,
+  `status_extract`, `status_transcribe`, plus `vision_status`/`audio_status`/`speaker_status`
+  pour les étapes downstream), `jobs`, `video_frames`.
+- **Personnes et claims** : `persons` (identité — nom, rôle, dossard, plaque, et les colonnes
+  `voice_centroid`/`voice_embedding` (vecteurs 256D) utilisées pour l'identification vocale) ;
+  `claims` — le mécanisme central de traçabilité des déductions (voir encadré ci-dessous) ;
+  `llm_analyses`, `decisions`.
+- **Voix** (identification vocale) : `speakers` (une occurrence de voix détectée par
+  PyAnnote), `speaker_clusters` / `speaker_cluster_members` / `speaker_cluster_groups`
+  (regroupement et statut `pending`/`validated`/`incertain`/...), `speaker_candidates`
+  (suggestions scorées speaker→personne), `speaker_segments`, `voice_references`,
+  `speakers_to_embed` (famille legacy, voir `docs/DECISIONS/0003-*.md`).
+- **GPS** : `gps_points`, `gps_tracks`, `gps_trackers`, `gps_copresence` (co-présence
+  pré-calculée entre trackers), `tracker_switches`, `checkpoint_passages`, `trophy_points`,
+  `race_results`, `race_alerts` — spécifiques au contexte course de l'événement filmé.
+- Divers : `locations`, `scenes`/`file_scenes`, `themes`/`file_themes`, `sessions`,
+  `team_members`/`teams`, `person_selfies` (empreintes vocales de référence uploadées),
+  `camera_tc_offsets`/`file_tc_sources`/`file_timing_resolved` (recalage timecode multi-caméra),
+  `premiere_clips`/`premiere_sequences` (import legacy, distinct du schéma `narrative`),
+  `narrative_threads`/`sequence_threads`, `audio_segments`, `operator_tracker_map`.
+
+### `narrative` — le montage (Option C XMEML)
+
+- **`sequence`** : une séquence de montage (axe narratif, version, statut, et surtout
+  `xml_source_path` — le chemin vers le XML d'archive Premiere qui est la **source de vérité**
+  du montage, pas la base).
+- **`cached_clip`** : cache reconstruit à chaque parse du XML, jamais une source primaire.
+- **`act`**, **`narrative_arc`** : structuration narrative (actes, arcs) au-dessus des séquences.
+- 4 autres tables créées à la baseline (`clip_link`, `theme`, `narrative_link`,
+  `verification_report`) étaient mortes (jamais lues ni écrites, confirmées vides) et ont été
+  supprimées par `migrations/003_cleanup_dead_tables.sql`.
+- Voir `docs/DECISIONS/0001-2026-04-26-abandon-otio-option-c.md` pour l'historique de ce choix
+  d'architecture (abandon d'OpenTimelineIO le 26/04/2026) et §6 ci-dessous pour le mécanisme.
+
+### `transcription` — le socle du futur moteur de recherche
+
+- `gladia_segment` / `gladia_summary` : transcription cloud brute.
+- `whisper_segment` : transcription locale (MLX Whisper), utilisée en comparaison/secours.
+- `comparison_flag` : écarts détectés entre Gladia et Whisper (hallucination, divergence
+  majeure...).
+- **`consolidated_segment`** : le texte consolidé final (arbitrage LLM entre les 3 sources),
+  avec `narrative_rating` (score 0-5 d'intérêt narratif), tags, mentions de personnes, et
+  l'embedding sémantique (1024D, `multilingual-e5-large`). C'est la table que le futur moteur
+  de recherche devra interroger — aujourd'hui, ~61 000 segments y sont déjà consolidés
+  (`scripts/transcription/README.md`) mais **aucun endpoint ne les lit encore** (voir §7).
+  Contrainte `UNIQUE (file_id, start_s, end_s)` ajoutée par `migrations/002_*.sql` pour rendre
+  la reprise après crash idempotente (l'ancien projet ne l'avait pas).
+
+### Le principe des `claims`
+
+Table centrale (`public.claims`) : chaque déduction automatique ou humaine sur une entité
+(fichier, personne...) — présence, identité vocale, etc. — est une ligne scorée
+(`confidence`, `source_type`, `status`), **jamais modifiée en place**, seulement rejetée
+(`status = 'rejected'`) ou remplacée par un nouveau claim (`status = 'superseded'`). Ce
+principe protège la traçabilité : on sait toujours quelle source a produit quelle affirmation
+et avec quelle confiance.
+
+**Deux exceptions assumées et documentées** (identifiées par l'audit, `2_AUDIT.md` §D, et
+conservées avec justification écrite au portage) :
+
+1. `PUT /persons/link-claims` (`app/routers/persons.py`) fait un `UPDATE` en place sur
+   `claims.value_ref_id` — mais uniquement pour **résoudre** une référence jusque-là `NULL`
+   vers une personne identifiée, jamais pour réécrire une valeur métier déjà posée
+   (`value_text`/`value_int`/`value_json` ne bougent pas). Traçabilité ajoutée au portage :
+   `validated_by`/`validated_at` sont désormais renseignés (l'ancien code ne les écrivait pas).
+2. `scripts/claims/aggregate_claims.py` écrase `claims.aggregated_confidence` à chaque
+   exécution — mais cette colonne n'est pas la valeur métier du claim, c'est un **champ
+   dérivé** recalculable à tout moment à partir des claims frères actifs du même groupe (comme
+   une colonne matérialisée). L'écraser sans créer de nouveau claim est donc sans perte
+   d'information.
+
+## 4. Backend
+
+FastAPI (`app/main.py`), montage dynamique de **8 routers par domaine** (`app/routers/`), qui
+remplacent le monolithe `routes/api.py` de 6285 lignes de l'ancien projet. Nombre d'endpoints
+par router (compté par `grep -c '@router\.'`) :
+
+| Router | Endpoints | Domaine |
+|---|---|---|
+| `voice.py` | 51 | Clusters, cluster-groups, voice-id, selfies, dashboard erreurs d'identification |
+| `files.py` | 35 | Stats, indexation, analyse, extraction, transcription (déclenchement), export, corpus, vignettes/proxy vidéo, dashboard, timing |
+| `narrative.py` | 24 | Séquences (Option C XMEML), arcs, actes |
+| `persons.py` | 11 | CRUD personnes, résolution de claims (`link-claims`), claims génériques |
+| `gps.py` | 10 | Traces GPS, trackers, co-présence, points trophy |
+| `transcription.py` | 3 | Consultation des transcriptions (résumé, détail, usage) — lecture seule |
+| `search.py` | 1 | Recherche plein texte dans `transcript_preview` (filtres portés par `files.py`) |
+| `pages.py` | 0 | Stub — accueillera les pages HTML Jinja2 v2 (front-end pas encore généralisé, voir §7) |
+
+**Réconciliation des comptages** (question laissée ouverte lors de la rédaction, tranchée
+depuis) : le total de 135 endpoints ne se compare pas directement aux 121 endpoints du
+monolithe `routes/api.py`, parce que les deux ensembles n'ont pas la même origine. Les
+111 endpoints des six routers en `/api` proviennent bien d'`api.py` (121 moins les 9 abandons
+documentés, moins une route qui y était définie deux fois et dont la seconde définition était
+inatteignable). Les 24 endpoints de `narrative.py` proviennent, eux, de deux **autres** fichiers
+de l'ancien projet : `routes/narrative_sequences.py` et `routes/narrative_api.py`. La somme
+111 + 24 = 135 est donc cohérente. Vérification indépendante à l'assemblage réel de
+l'application : 140 routes enregistrées, dont 135 métier et 5 techniques (`/healthz`, `/docs`,
+`/openapi.json` et les montages de fichiers statiques), **zéro doublon de chemin**.
+
+Le détail complet des décisions de rattachement (quel router porte quel endpoint quand
+plusieurs domaines se recoupent) et des endpoints délibérément non portés est dans
+`docs/DECISIONS/0003-2026-08-02-portage-backend.md`.
+
+**Modules** (`app/modules/`) :
+- `indexer.py`, `analyzer.py`, `extractor.py`, `transcriber.py`, `exporter.py` — le pipeline
+  fichiers (voir §5).
+- `voice_helpers.py` — implémentation unique du calcul de centroïde vocal de référence
+  (medoid + cascade de pureté), partagée par les 3 endpoints de `voice.py` qui touchent
+  `persons.voice_centroid` (voir §6, correctif P0-2).
+- `consolidation/` — pipeline de consolidation tri-source (`aligner.py`, `prompt_builder.py`,
+  `llm_client_gemini.py`), voir §5.
+- `narrative/` — `sequence_manager.py` (orchestration BDD ↔ XMEML) et `xml_inject.py`
+  (injection de clips IA en append-only), voir §5 et §6.
+
+**`editmind_client`** (`editmind_client/`) : package pip installable, unique point d'accès à
+PostgreSQL, installable dans les trois contextes d'exécution (container, Mac, hôte NAS). Il
+existe parce que l'ancien projet comptait **25 réimplémentations divergentes** de la connexion
+BDD (4 lignées de copier-coller : variables d'environnement `PG_*` vs `DB_*`, dotenv chargé ou
+non, `RealDictCursor` ou non, autocommit variable — `2_AUDIT.md` §D), avec un bug silencieux
+réel où deux scripts lisaient `DB_HOST` alors que seul `PG_HOST` était injecté et retombaient
+sur une IP en dur. `editmind_client.db` :
+- expose une interface compatible sqlite3 (`conn.execute("... ? ...", params).fetchone()`),
+  conversion automatique des placeholders `?` → `%s` et `datetime('now')` → `NOW()` ;
+- **n'a plus de valeur par défaut pour `PG_HOST`** : son absence lève une `ConfigurationError`
+  explicite plutôt qu'un fallback silencieux.
+- `app/core/db.py` est une simple façade qui ré-exporte `editmind_client` pour l'app et ajoute
+  les utilitaires propres à l'app (vérification du schéma au démarrage, `print_stats()`).
+
+## 5. Les pipelines
+
+### Fichiers / indexation
+
+`app/modules/indexer.py` (scan RUSHES, ffprobe, vignettes) → `analyzer.py` (RMS, détection de
+parole, priorité de transcription 1-5, par canal audio) → `extractor.py` (extraction du
+meilleur canal audio en FLAC, gère les layouts multi-flux/multi-canal et exclut les canaux
+LTC) → `transcriber.py` (upload Gladia, polling, sauvegarde JSON + SRT) → `exporter.py`
+(exports multi-formats : Markdown LLM/complet/résumé/digest, JSON, CSV, SRT). Pilotage exposé
+par `routers/files.py` (`/indexer/*`, `/analyzer/*`, `/extractor/*`, `/transcriber/*`).
+
+### Voix (identification vocale)
+
+Chaîne documentée dans `scripts/voice/README.md`, pas un pipeline entièrement automatisé — un
+démon d'ingestion + des scripts CLI + de la validation humaine dans l'UI :
+
+1. `ingest_diar.py --watch` (ou `--cluster` en one-shot, tourne sur l'hôte NAS) — ingère les
+   `.diar.json` produits par PyAnnote (hors de ce repo) dans `speakers`, puis reclusterise dans
+   `speaker_clusters`.
+2. `populate_speaker_segments.py` — peuple `speaker_segments`, calcule la pureté par segment.
+3. **Validation humaine** des clusters via l'UI (`routers/voice.py`, endpoints `/clusters/*`)
+   → `speaker_clusters.status = 'validated'` + assignation à une `persons.id`.
+4. `recompute_centroids_adaptive.py` (ou `POST /api/persons/{id}/recompute-centroid`, même
+   algorithme) — recalcule les centroïdes medoid après un lot de validations.
+5. `group_clusters.py` — regroupe les clusters proches (union-find) pour faciliter la
+   validation en lot.
+6. `score_clusters.py` puis `compute_candidates.py` — rafraîchissent les suggestions
+   (`speaker_candidates`, scoring composite à 5 signaux : vocal 0.70, GPS 0.10, co-fichier
+   0.10, transcript 0.05, fenêtre horaire opérateur 0.05). Relancés automatiquement en tâche
+   de fond par `/api/persons/consolidate` et `/api/persons/{id}/consolidate`.
+7. `process_selfie_pyannote.py` (Mac uniquement, dépend de `torch`/`pyannote.audio`) —
+   empreinte vocale des selfies de référence uploadés, indépendant du reste de la chaîne.
+
+**Note d'infrastructure non résolue** : les rafraîchissements en tâche de fond de
+`routers/voice.py` lancent `subprocess.run(["python", "/app/scripts/voice/<script>.py"])`, ce
+qui suppose `scripts/voice/` monté dans le container à `/app/scripts/voice`. Le montage est
+présent dans `docker-compose.yaml` actuel (`scripts:/app/scripts:ro`) ; il a été ajouté après
+le portage initial du router — à revérifier au premier déploiement réel.
+
+### Transcription / consolidation
+
+Chaîne documentée dans `scripts/transcription/README.md`. Au 2026-08, **la consolidation des
+~61 000 segments existants est déjà faite en base** — ces scripts servent à la maintenance
+(fichiers ratés, quota API interrompu, nouveaux fichiers), pas à un nouveau batch massif :
+
+1. `ingest_gladia_to_db.py` — charge les JSON Gladia dans `transcription.gladia_segment` +
+   `gladia_summary`.
+2. `mac/whisper_batch.py` (sur le Mac) — transcrit en local via MLX Whisper les fichiers où
+   Gladia est faible/vide.
+3. `ingest_whisper_to_db.py` — charge ces JSON dans `whisper_segment`, calcule les
+   `comparison_flag` (hallucination, divergence majeure) entre Gladia et Whisper.
+4. `consolidate_batch_gemma.py` — pour chaque unité de consolidation (ancrage PyAnnote, ou
+   Gladia en fallback si le fichier n'a pas de PyAnnote — **jamais Whisper seul comme ancre**,
+   voir §6), appelle Gemma (API Google, palier gratuit) pour arbitrer Gladia vs Whisper et
+   écrire le texte consolidé + métadonnées narratives dans `transcription.consolidated_segment`.
+   Reprise à l'unité, pas au fichier entier (contrairement à l'ancien pipeline).
+5. `embed_consolidated_local.py` — embeddings sémantiques 1024D (`multilingual-e5-large`,
+   local Mac) des textes consolidés.
+6. `index_transcript_names.py` — indexe les mentions de personnes connues dans les
+   transcriptions Gladia, utilisé par le scoring d'identification vocale (`compute_candidates.py`).
+
+Pipeline canonique porté : **Gemma uniquement**. Les anciens chemins Haiku/SDK Anthropic
+(`llm_client.py`, `llm_client_sdk.py`, `consolidator.py`) n'ont pas été portés — décision
+assumée : un seul client LLM, un seul script batch (voir `2_AUDIT.md` §A sur les défauts de
+l'ancien chemin Haiku, qui perdait le `narrative_rating` payé à chaque appel).
+
+### Narratif
+
+`modules/narrative/sequence_manager.py` (orchestration BDD ↔ XMEML) expose l'import/export XML
+Premiere (`routers/narrative.py`, `/sequences/import_xml`, `/sequences/{id}/export_xml`), et
+`modules/narrative/xml_inject.py` injecte les clips générés par IA directement dans le XML
+d'archive, en append-only strict. Voir §6 pour l'invariant de non-régression et
+`docs/DECISIONS/0001-*.md` pour l'historique de ce choix d'architecture (« Option C »).
+
+## 6. Points de vigilance hérités
+
+Trois éléments à ne jamais réintroduire par erreur lors d'un futur refactoring — chacun a
+causé un dégât réel ou un risque réel dans l'ancien projet.
+
+### Le reclustering qui écrasait les validations humaines (P0-1)
+
+**Mécanisme du bug** (ancien `app/ingest_diar.py:263-270`) : à chaque cycle de reclustering
+(toutes les 30 minutes en mode `--watch`), la requête qui sélectionne les speakers à
+reclusteriser ne filtrait PAS ceux déjà membres d'un cluster `validated` ou `incertain`. Le
+clustering hiérarchique (scipy `linkage`/`fcluster`) recalculait donc de nouveaux clusters
+pour TOUS les speakers, y compris ceux qu'un humain venait de valider — et l'upsert qui suit
+réaffectait ces speakers validés à de nouveaux clusters `pending`, effaçant silencieusement le
+travail de validation. C'était la cause racine des « ghost clusters » (clusters validés qui se
+retrouvaient vides).
+
+**Correctif porté** (`scripts/voice/ingest_diar.py::run_clustering()`, ligne ~265) : la requête
+de sélection exclut désormais explicitement, via `NOT EXISTS`, tout speaker déjà membre d'un
+cluster dont le statut n'est pas `pending`. Un garde-fou complémentaire (`--allow-orphans`)
+vérifie après le reclustering qu'aucun cluster `validated` ne s'est retrouvé sans membre — si
+c'est le cas, l'exécution lève une exception au lieu de continuer silencieusement (sauf si le
+flag est passé explicitement, pour la période de transition).
+
+**Règle pour l'avenir** : toute modification de `run_clustering()` doit préserver ce `NOT
+EXISTS` — un cluster validé ne doit jamais pouvoir perdre ses membres lors d'une passe de
+clustering suivante.
+
+### La contamination des centroïdes (P0-2)
+
+**Mécanisme du bug** (ancien `app/routes/api.py:2360-2513`) : deux méthodes incompatibles
+écrivaient `persons.voice_centroid` — un medoid filtré (excluant le bruit) sur l'endpoint
+`recompute-centroid`, et une **moyenne pondérée non filtrée par temps de parole** sur les
+endpoints `consolidate`. La seconde écrasait la première sans jamais mettre à jour les
+métadonnées `centroid_*`, et sa pondération par durée amplifiait l'effet d'un seul faux
+positif de longue durée. Ces mêmes endpoints `consolidate` **auto-validaient** aussi les
+clusters `pending` dès que leur similarité au centroïde dépassait 0.90 — sans validation
+humaine.
+
+**Correctif porté** : `app/modules/voice_helpers.py::compute_person_medoid_centroid()` est
+désormais l'**implémentation unique** du calcul de centroïde (medoid + cascade de pureté
+70→50→0), utilisée par les trois endpoints de `routers/voice.py` qui touchent
+`voice_centroid` (`/persons/consolidate`, `/persons/{id}/consolidate`,
+`/persons/{id}/recompute-centroid`). Aucun de ces endpoints ne valide plus automatiquement de
+cluster — ils ne font que calculer et écrire le centroïde ; la validation d'un cluster reste un
+acte humain via `/clusters/{id}/assign`.
+
+**Exception documentée** : `scripts/voice/recompute_centroids_adaptive.py`, qui tourne hors du
+container (Mac/NAS, environnement Python séparé), garde sa propre implémentation autonome du
+même algorithme — elle n'importe pas `app/modules/voice_helpers.py` par construction (pas
+d'accès à `app/modules` hors du container). Les deux implémentations doivent rester
+algorithmiquement alignées si l'une évolue.
+
+**Règle pour l'avenir** : plus jamais de moyenne pondérée non filtrée sur `voice_centroid`, et
+plus jamais d'auto-validation de cluster à un seuil de similarité — un score est une
+suggestion, une validation est un acte humain.
+
+### Gladia ≠ PyAnnote — Gladia ne sert jamais à l'identification vocale
+
+Règle respectée dans tout le code vivant porté : Gladia fournit la transcription (texte), pas
+l'identification de qui parle. L'ancrage de la consolidation tri-source utilise PyAnnote
+(diarisation), avec repli sur Gladia si le fichier n'a pas de données PyAnnote — **jamais
+Whisper seul comme ancre**, car il hallucine sur le silence (`app/modules/consolidation/
+aligner.py`). Un writer legacy dormant de l'ancien projet
+(`scripts/ingest_llm_analysis.py`, qui pouvait réécrire `speaker_identity` par un chemin
+différent) n'a pas été porté, précisément pour éviter qu'il soit un jour rebranché par erreur.
+
+## 7. Ce qui n'existe pas encore
+
+- **Le moteur de recherche montage** — le produit final du projet. `transcription.
+  consolidated_segment` contient déjà ~61 000 segments consolidés avec embeddings 1024D, mais
+  **aucun endpoint, template ou script ne les lit** (vérifié par grep exhaustif au portage,
+  cf. `routers/transcription.py`, docstring). `routers/search.py` n'expose aujourd'hui qu'une
+  recherche plein texte simple sur `files.transcript_preview` (page `transcribe_search` de
+  l'ancien projet) — pas de recherche sémantique, pas de filtres croisés personne/date/lieu.
+  C'est le Chantier 4 du plan de refonte (`audit_archive/3_PLAN_REFONTE_EDITMIND.md`).
+- **Le module vision** — reconnaissance faciale/plaques sur les rushes muets. Rien n'existe,
+  ni dans l'ancien projet ni ici ; explicitement hors de l'enveloppe budgétaire du plan de
+  refonte (Chantier 7, à traiter comme un projet à part).
+- **Le front-end** — `routers/pages.py` est un stub à 0 endpoint (`app/main.py` le monte quand
+  même, comme les 7 autres routers, mais il n'y a encore aucune page HTML servie). La
+  généralisation du design system v2 (Jinja2 + tokens CSS + `shell.js`) aux pages du produit
+  est le Chantier 3 du plan de refonte, pas encore commencé au moment de ce document.

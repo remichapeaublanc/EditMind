@@ -1,0 +1,304 @@
+{#
+  v2/gps_trackers.html — Gestion des trackers GPS
+
+  Conversion depuis EditMind_v0_2026-08-01/app/templates/gps_trackers.html,
+  portage vers les primitives v2. Logique métier inchangée : liste des
+  trackers (GET /api/gps/trackers/raw), filtre catégorie + recherche texte,
+  édition inline du nom affiché (PATCH /api/gps/trackers/{id}).
+
+  Écarts vs la source :
+  - Comportement de filtre catégorie CONSERVÉ tel quel : `_activeCats` part
+    vide, donc aucun tracker n'est visible tant qu'au moins une catégorie
+    n'a pas été activée (commentaire source : "vide par défaut → toutes
+    désactivées à l'arrivée"). Pas un bug corrigé ici, logique métier
+    inchangée par consigne.
+  - Les boutons-filtre catégorie custom (.cat-filter-btn) sont remplacés
+    par le composant standard `.v2-filter-chip` (primitives.css, déjà
+    toggleable via `.on`) au lieu de dupliquer un composant équivalent.
+  - Table -> cards en mobile (CSS custom source) abandonnée, cf. note dans
+    gps_proximity.html : les tableaux v2 restent des tableaux avec scroll
+    horizontal, pas de conversion carte ailleurs dans le projet.
+  - Les indicateurs inline 💾/✓/⚠️ de sauvegarde sont conservés ET complétés
+    par un window.v2.toast() (succès/erreur), pour rester cohérent avec le
+    pattern de feedback des autres pages v2 (cf. analyze.html validateClaim()).
+#}
+{% extends "v2/base.html" %}
+{% block title %}Gestion des trackers{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/gps_trackers.css">
+{% endblock %}
+
+{% block content %}
+<div class="gpt-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-position">Module Position</div>
+      <h1 class="v2-page-heading">Gestion des trackers</h1>
+      <p class="v2-page-subtitle">Renommer les trackers, corriger les noms de véhicules staff.</p>
+    </div>
+  </div>
+
+  {# --- Filtres + tableau --- #}
+  <div class="v2-card" style="padding:0;">
+    <div style="padding: var(--sp-4) var(--sp-4) 0;">
+      <div class="v2-field gpt-search-row">
+        <label class="v2-label" for="gpt-search-input">Rechercher</label>
+        <input type="text" class="v2-input" id="gpt-search-input" placeholder="Nom, dossard, catégorie…">
+      </div>
+    </div>
+
+    <div class="v2-filter-panel" style="border:none; box-shadow:none; margin: var(--sp-4);">
+      <div class="v2-filter-body" style="padding:0; grid-template-columns:1fr;">
+        <div class="v2-filter-group">
+          <div class="v2-filter-group-label">Catégories</div>
+          <div class="v2-filter-chips" id="gpt-cat-filters"></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="gpt-count" id="gpt-count-msg"></div>
+
+    <div class="gpt-table-wrap">
+      <table class="gpt-table" id="gpt-table">
+        <thead>
+          <tr>
+            <th>Catégorie</th>
+            <th class="gpt-num">Dossard</th>
+            <th>Nom affiché</th>
+            <th>Personne liée</th>
+            <th class="gpt-num">Traces</th>
+            <th class="gpt-num">Distance</th>
+          </tr>
+        </thead>
+        <tbody id="gpt-tbody">
+          <tr><td colspan="6"><div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div></td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+
+  <p class="gpt-hint">
+    Cliquez sur ✏️ ou double-cliquez sur un nom pour l'éditer. Appuyez sur <kbd>Entrée</kbd> pour sauvegarder, <kbd>Échap</kbd> pour annuler.
+    Le nom affiché est utilisé dans la carte, la recherche par nom et la page de co-présences.
+  </p>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+  function ready(fn) {
+    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn);
+    else fn();
+  }
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+
+  const CAT_META = {
+    'ultimate':     { tone: 'danger',  label: 'Ultimate'  },
+    '-500':         { tone: 'info',    label: '< 500'     },
+    '500-1000':     { tone: 'ok',      label: '500–1000'  },
+    '+1000':        { tone: 'warn',    label: '> 1000'    },
+    'video':        { tone: 'neutral', label: 'Vidéo'     },
+    'orga':         { tone: 'neutral', label: 'Orga'      },
+    'mecanique':    { tone: 'neutral', label: 'Méca'      },
+    'medical':      { tone: 'neutral', label: 'Médical'   },
+    'accompagnant': { tone: 'neutral', label: 'Accomp.'   },
+  };
+  // Ordre d'importance des catégories (cohérent avec la source / la carte interactive)
+  const CAT_ORDER = ['ultimate', '-500', '500-1000', '+1000', 'video', 'orga', 'mecanique', 'medical', 'accompagnant'];
+
+  let _allTrackers = [];
+  let _activeCats = new Set(); // vide par défaut : voir note en tête de fichier
+
+  // ===================================================================
+  // Chargement (GET /api/gps/trackers/raw)
+  // ===================================================================
+  async function loadTrackers() {
+    const tbody = el('gpt-tbody');
+    try {
+      const rows = await fetch('/api/gps/trackers/raw').then(r => r.json());
+      _allTrackers = rows;
+
+      const present = new Set(rows.map(t => t.category));
+      const cats = CAT_ORDER.filter(c => present.has(c));
+      present.forEach(c => { if (!cats.includes(c)) cats.push(c); });
+
+      renderCatFilters(cats);
+      renderTable();
+    } catch (e) {
+      console.error('loadTrackers failed', e);
+      window.v2.error(tbody, 'Impossible de charger les trackers.');
+    }
+  }
+
+  // ===================================================================
+  // Filtres catégorie (.v2-filter-chip standard, toggle via .on)
+  // ===================================================================
+  function renderCatFilters(cats) {
+    const container = el('gpt-cat-filters');
+    container.innerHTML = cats.map(c => {
+      const meta = CAT_META[c] || { tone: 'neutral', label: c };
+      return `<button type="button" class="v2-filter-chip" data-cat="${c}">${escapeHtml(meta.label)}</button>`;
+    }).join('');
+    container.querySelectorAll('.v2-filter-chip').forEach(btn => {
+      btn.addEventListener('click', () => toggleCat(btn.getAttribute('data-cat'), btn));
+    });
+  }
+
+  function toggleCat(cat, btn) {
+    if (_activeCats.has(cat)) { _activeCats.delete(cat); btn.classList.remove('on'); }
+    else { _activeCats.add(cat); btn.classList.add('on'); }
+    filterTrackers();
+  }
+
+  // ===================================================================
+  // Filtre + rendu
+  // ===================================================================
+  function filterTrackers() {
+    const q = el('gpt-search-input').value.toLowerCase().trim();
+    let visible = 0;
+    document.querySelectorAll('#gpt-tbody tr[data-cat]').forEach(row => {
+      const show = _activeCats.has(row.dataset.cat) && (!q || row.dataset.search.includes(q));
+      row.hidden = !show;
+      if (show) visible++;
+    });
+    el('gpt-count-msg').textContent = `${visible} tracker(s)`;
+  }
+
+  function renderTable() {
+    const tbody = el('gpt-tbody');
+    if (!_allTrackers.length) {
+      tbody.innerHTML = '<tr><td colspan="6"><div class="v2-empty"><span>Aucun tracker.</span></div></td></tr>';
+      return;
+    }
+
+    tbody.innerHTML = _allTrackers.map(t => {
+      const meta = CAT_META[t.category] || { tone: 'neutral', label: t.category };
+      const dist = t.total_distance_km >= 1 ? `${Math.round(t.total_distance_km).toLocaleString('fr')} km` : '—';
+      const searchStr = [t.display_name, t.person_name, t.dossard, t.category].filter(Boolean).join(' ').toLowerCase();
+      const personCell = t.person_name
+        ? `<span style="color:var(--text-3);">${escapeHtml(t.person_name)}</span>`
+        : `<span style="color:var(--text-4);">—</span>`;
+      const dossardCell = t.dossard != null ? '#' + t.dossard : '<span style="color:var(--text-4);">—</span>';
+
+      return `<tr data-id="${t.id}" data-cat="${t.category}" data-search="${escapeHtml(searchStr)}" hidden>
+        <td><span class="v2-chip sm ${meta.tone}">${escapeHtml(meta.label)}</span></td>
+        <td class="gpt-num">${dossardCell}</td>
+        <td class="gpt-name-cell" id="gpt-cell-${t.id}">
+          <span id="gpt-name-text-${t.id}">${escapeHtml(t.display_name || '')}</span>
+          <span class="gpt-edit-hint" data-edit="${t.id}" title="Modifier">✏️</span>
+          <span class="gpt-save-indicator" id="gpt-indicator-${t.id}"></span>
+        </td>
+        <td>${personCell}</td>
+        <td class="gpt-num">${t.track_count}</td>
+        <td class="gpt-num">${dist}</td>
+      </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('.gpt-name-cell').forEach(cell => {
+      cell.addEventListener('dblclick', () => startEdit(parseInt(cell.id.replace('gpt-cell-', ''), 10)));
+    });
+    tbody.querySelectorAll('.gpt-edit-hint').forEach(hint => {
+      hint.addEventListener('click', (ev) => { ev.stopPropagation(); startEdit(parseInt(hint.getAttribute('data-edit'), 10)); });
+    });
+
+    filterTrackers();
+  }
+
+  // ===================================================================
+  // Édition inline (PATCH /api/gps/trackers/{id})
+  // ===================================================================
+  function startEdit(id) {
+    const cell = el('gpt-cell-' + id);
+    const nameEl = el('gpt-name-text-' + id);
+    const current = nameEl.textContent;
+    if (cell.querySelector('.gpt-name-edit-input')) return; // déjà en cours
+
+    nameEl.style.display = 'none';
+    cell.querySelector('.gpt-edit-hint').style.display = 'none';
+    const input = document.createElement('input');
+    input.type = 'text';
+    input.value = current;
+    input.className = 'gpt-name-edit-input';
+    cell.insertBefore(input, cell.querySelector('.gpt-save-indicator'));
+    input.focus();
+    input.select();
+
+    input.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter')  { e.preventDefault(); commitEdit(id, input.value, input, nameEl, cell); }
+      if (e.key === 'Escape') { cancelEdit(input, nameEl, cell); }
+    });
+    input.addEventListener('blur', () => {
+      setTimeout(() => { if (cell.querySelector('.gpt-name-edit-input')) cancelEdit(input, nameEl, cell); }, 200);
+    });
+  }
+
+  function cancelEdit(input, nameEl, cell) {
+    input.remove();
+    nameEl.style.display = '';
+    cell.querySelector('.gpt-edit-hint').style.display = '';
+  }
+
+  async function commitEdit(id, newName, input, nameEl, cell) {
+    newName = newName.trim();
+    const indicator = el('gpt-indicator-' + id);
+    input.remove();
+    nameEl.style.display = '';
+    cell.querySelector('.gpt-edit-hint').style.display = '';
+
+    if (!newName || newName === nameEl.textContent) return;
+
+    indicator.textContent = '…';
+
+    try {
+      const r = await fetch(`/api/gps/trackers/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ display_name: newName }),
+      }).then(r => r.json());
+
+      if (r.id) {
+        nameEl.textContent = r.display_name || newName;
+        const tracker = _allTrackers.find(t => t.id === id);
+        if (tracker) {
+          tracker.display_name = r.display_name || newName;
+          const row = document.querySelector(`#gpt-tbody tr[data-id="${id}"]`);
+          if (row) {
+            row.dataset.search = [tracker.display_name, tracker.person_name, tracker.dossard, tracker.category]
+              .filter(Boolean).join(' ').toLowerCase();
+          }
+        }
+        indicator.textContent = '✓';
+        window.v2.toast('Nom du tracker mis à jour', 'ok');
+      } else {
+        throw new Error('Réponse inattendue');
+      }
+    } catch (e) {
+      console.error('commitEdit failed', e);
+      indicator.textContent = '⚠️';
+      window.v2.toast('Erreur lors de la sauvegarde', 'danger');
+    }
+    setTimeout(() => { indicator.textContent = ''; }, 2500);
+  }
+
+  // ===================================================================
+  // Bindings + Init
+  // ===================================================================
+  el('gpt-search-input').addEventListener('input', filterTrackers);
+
+  ready(loadTrackers);
+})();
+</script>
+{% endblock %}

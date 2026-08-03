@@ -1,0 +1,771 @@
+{% extends "v2/base.html" %}
+{% block title %}Analyse{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/analyze.css">
+{% endblock %}
+
+{% block content %}
+<div class="an-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">Module Préparation</div>
+      <h1 class="v2-page-heading">Analyse</h1>
+      <p class="v2-page-subtitle">Analyse RMS audio, détection de parole et classification de priorité (1 = haute, 5 = basse).</p>
+    </div>
+    <div class="v2-page-actions an-actions">
+      <button type="button" class="v2-btn primary" id="an-btn-analyze-all">Analyser tous les fichiers en attente</button>
+      <button type="button" class="v2-btn secondary" id="an-btn-analyze-selected" disabled>Analyser la sélection</button>
+      <button type="button" class="v2-btn danger-soft" id="an-btn-reanalyze">Re-analyser tout</button>
+    </div>
+  </div>
+
+  {# --- Progress --- #}
+  <div class="v2-card" id="an-progress-section" hidden>
+    <div class="v2-label" style="margin-bottom: var(--sp-3);">Progression</div>
+    <div class="an-progress-track">
+      <div class="an-progress-fill" id="an-progress-fill" style="width:0%;"></div>
+    </div>
+    <div class="an-progress-info">
+      <span id="an-progress-text">0 / 0</span>
+      <span id="an-progress-current"></span>
+    </div>
+    <div class="an-progress-errors" id="an-progress-errors"></div>
+  </div>
+
+  {# --- Priority summary --- #}
+  <div class="v2-card">
+    <div class="v2-label" style="margin-bottom: var(--sp-3);">Résumé par priorité</div>
+    <div id="an-priority-summary"></div>
+  </div>
+
+  {# --- File listing --- #}
+  <div class="v2-card" style="padding:0;">
+    <div style="padding: var(--sp-4) var(--sp-4) 0;">
+      <div class="v2-field an-search-row">
+        <label class="v2-label" for="an-search-input">Rechercher</label>
+        <input type="text" class="v2-input" id="an-search-input" placeholder="Fichier, carte, opérateur…">
+      </div>
+    </div>
+
+    <div class="v2-filter-panel" style="border:none; box-shadow:none; margin: var(--sp-4);">
+      <div class="v2-filter-body" style="padding: 0;">
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="an-filter-date">Date</label>
+          <select class="v2-select" id="an-filter-date">
+            <option value="">Toutes les dates</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="an-filter-camera">Caméra</label>
+          <select class="v2-select" id="an-filter-camera">
+            <option value="">Toutes les caméras</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="an-filter-operator">Opérateur</label>
+          <select class="v2-select" id="an-filter-operator">
+            <option value="">Tous les opérateurs</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="an-filter-priority">Priorité</label>
+          <select class="v2-select" id="an-filter-priority">
+            <option value="">Toutes priorités</option>
+            <option value="1">P1 — Haute</option>
+            <option value="2">P2</option>
+            <option value="3">P3</option>
+            <option value="4">P4</option>
+            <option value="5">P5 — Basse</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="an-filter-status">Statut</label>
+          <select class="v2-select" id="an-filter-status">
+            <option value="">Tous les statuts</option>
+            <option value="pending">En attente</option>
+            <option value="done">Analysé</option>
+            <option value="error">Erreur</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="an-pagination" id="an-pagination-top" style="padding: 0 var(--sp-4);"></div>
+
+    <div class="an-table-wrap">
+      <table class="an-table" id="an-files-table">
+        <thead>
+          <tr>
+            <th class="an-check-col"><input type="checkbox" id="an-select-all" aria-label="Sélectionner tous les fichiers"></th>
+            <th></th>
+            <th class="is-sortable" data-sort="filename">Fichier</th>
+            <th class="is-sortable" data-sort="shoot_date">Date</th>
+            <th class="is-sortable" data-sort="operator">Opérateur</th>
+            <th class="is-sortable" data-sort="camera">Caméra</th>
+            <th class="is-sortable" data-sort="duration_s">Durée</th>
+            <th class="is-sortable" data-sort="audio_rms_db">RMS</th>
+            <th class="is-sortable" data-sort="audio_has_speech">Parole</th>
+            <th class="is-sortable" data-sort="audio_priority">Priorité</th>
+            <th class="is-sortable" data-sort="status_analyze">Analyse</th>
+          </tr>
+        </thead>
+        <tbody id="an-files-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="an-pagination" id="an-pagination-bottom" style="padding: var(--sp-4);"></div>
+  </div>
+
+</div>
+
+{# --- Detail drawer (info / claims / transcription) --- #}
+<div class="an-drawer-backdrop" id="an-drawer-backdrop"></div>
+<div class="an-drawer" id="an-drawer" role="dialog" aria-modal="true" aria-labelledby="an-drawer-title">
+  <div class="an-drawer-head">
+    <div class="an-drawer-title" id="an-drawer-title">—</div>
+    <button type="button" class="an-drawer-close" id="an-drawer-close" aria-label="Fermer">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+  </div>
+  <div class="an-drawer-tabs">
+    <button type="button" class="an-drawer-tab is-active" data-tab="info">Infos</button>
+    <button type="button" class="an-drawer-tab" data-tab="claims">Claims</button>
+    <button type="button" class="an-drawer-tab" data-tab="transcript">Transcription</button>
+  </div>
+  <div class="an-drawer-body">
+    <div id="an-tab-info"></div>
+    <div id="an-tab-claims" hidden></div>
+    <div id="an-tab-transcript" hidden></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  // ===================================================================
+  // STATE
+  // ===================================================================
+  const state = {
+    currentPage: 0,
+    pageSize: parseInt(localStorage.getItem('lrt_per_page'), 10) || 10,
+    total: 0,
+    selectedIds: new Set(),
+    allFileIds: [],
+    sortField: 'audio_priority',
+    sortOrder: 'asc',
+    pollTimer: null,
+    filesCache: {},
+    openFileId: null,
+    audio: null,
+  };
+
+  // ===================================================================
+  // API helpers
+  // ===================================================================
+  async function apiGet(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r.json();
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? 'null' : JSON.stringify(body),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((data && data.detail) || `POST ${url} -> ${r.status}`);
+    return data;
+  }
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+  function formatDuration(seconds) {
+    if (!seconds) return '—';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.round(seconds % 60);
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm' + String(s).padStart(2, '0') + 's';
+    return s + 's';
+  }
+  function formatBytes(bytes) {
+    if (!bytes) return '—';
+    const units = ['B', 'Ko', 'Mo', 'Go', 'To'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return (bytes / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + ' ' + units[i];
+  }
+
+  let searchDebounce = null;
+  function debounceSearch(fn, delay) {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(fn, delay || 300);
+  }
+
+  // ===================================================================
+  // Filters
+  // ===================================================================
+  async function loadFilters() {
+    try {
+      const data = await apiGet('/api/filters');
+      const dateSel = el('an-filter-date');
+      (data.dates || []).forEach(d => {
+        const o = document.createElement('option'); o.value = d; o.textContent = d;
+        dateSel.appendChild(o);
+      });
+      const camSel = el('an-filter-camera');
+      (data.cameras || []).forEach(c => {
+        const o = document.createElement('option'); o.value = c; o.textContent = c;
+        camSel.appendChild(o);
+      });
+      const opSel = el('an-filter-operator');
+      (data.operators || []).forEach(op => {
+        const o = document.createElement('option'); o.value = op; o.textContent = op;
+        opSel.appendChild(o);
+      });
+    } catch (e) {
+      console.error('loadFilters failed', e);
+      window.v2.toast('Impossible de charger les filtres', 'danger');
+    }
+    loadFiles();
+  }
+
+  function buildParams() {
+    const params = new URLSearchParams({
+      limit: state.pageSize,
+      offset: state.currentPage * state.pageSize,
+      sort: state.sortField,
+      order: state.sortOrder,
+    });
+    const search = el('an-search-input').value.trim();
+    const date = el('an-filter-date').value;
+    const cam = el('an-filter-camera').value;
+    const op = el('an-filter-operator').value;
+    const prio = el('an-filter-priority').value;
+    const status = el('an-filter-status').value;
+    if (search) params.set('search', search);
+    if (date) params.set('shoot_date', date);
+    if (cam) params.set('camera', cam);
+    if (op) params.set('operator', op);
+    if (prio) params.set('priority', prio);
+    if (status) params.set('status', 'analyze_' + status);
+    return params;
+  }
+
+  // ===================================================================
+  // File listing
+  // ===================================================================
+  const PRIORITY_LABELS = { 1: 'P1', 2: 'P2', 3: 'P3', 4: 'P4', 5: 'P5' };
+  const PRIORITY_TONE = { 1: 'danger', 2: 'warn', 3: 'neutral', 4: 'neutral', 5: 'ok' };
+  const STATUS_LABELS = { pending: 'En attente', done: 'OK', error: 'Erreur' };
+  const STATUS_TONE = { pending: 'neutral', done: 'ok', error: 'danger' };
+
+  async function loadFiles() {
+    const tbody = el('an-files-tbody');
+    window.v2.loading(tbody.closest('.an-table-wrap') || tbody, 'Chargement des fichiers…');
+    try {
+      const data = await apiGet('/api/files?' + buildParams());
+      state.total = data.total;
+      state.allFileIds = data.files.map(f => f.id);
+      data.files.forEach(f => { state.filesCache[f.id] = f; });
+      renderFilesTable(data.files);
+      updatePagination();
+      updateSortIndicators();
+      const allChecked = state.allFileIds.length > 0 && state.allFileIds.every(id => state.selectedIds.has(id));
+      el('an-select-all').checked = allChecked;
+      el('an-btn-analyze-selected').disabled = state.selectedIds.size === 0;
+    } catch (e) {
+      console.error('loadFiles failed', e);
+      window.v2.error(tbody, 'Impossible de charger les fichiers.');
+    }
+  }
+
+  function renderFilesTable(files) {
+    const tbody = el('an-files-tbody');
+    if (!files.length) {
+      tbody.innerHTML = '<tr><td colspan="11"><div class="v2-empty">Aucun fichier.</div></td></tr>';
+      return;
+    }
+    tbody.innerHTML = files.map(f => {
+      const checked = state.selectedIds.has(f.id) ? 'checked' : '';
+      const rms = f.audio_rms_db != null ? f.audio_rms_db.toFixed(1) + ' dB' : '—';
+      const speech = f.audio_has_speech ? 'Oui' : (f.status_analyze === 'done' ? 'Non' : '—');
+      const speechClass = f.audio_has_speech ? 'an-speech-yes' : '';
+      const prio = f.audio_priority != null ? PRIORITY_LABELS[f.audio_priority] : '—';
+      const prioTone = f.audio_priority != null ? PRIORITY_TONE[f.audio_priority] : 'neutral';
+      const statusLabel = STATUS_LABELS[f.status_analyze] || f.status_analyze;
+      const statusTone = STATUS_TONE[f.status_analyze] || 'neutral';
+      const selected = f.id === state.openFileId ? ' is-selected' : '';
+      const thumb = f.thumbnail_path
+        ? `<img src="/data/${escapeHtml(f.thumbnail_path)}" class="an-thumb" loading="lazy" alt="">`
+        : `<span class="an-no-thumb">—</span>`;
+      return `
+        <tr class="${selected}" data-file-id="${f.id}">
+          <td class="an-check-col" data-role="check"><input type="checkbox" value="${f.id}" ${checked} aria-label="Sélectionner ${escapeHtml(f.filename)}"></td>
+          <td>${thumb}</td>
+          <td class="an-filename-cell" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.filename)}</td>
+          <td>${escapeHtml(f.shoot_date || '—')}</td>
+          <td>${escapeHtml(f.operator || '—')}</td>
+          <td>${escapeHtml(f.camera || '—')}</td>
+          <td>${f.duration_s ? formatDuration(f.duration_s) : '—'}</td>
+          <td class="v2-mono v2-tnum">${rms}</td>
+          <td class="${speechClass}">${speech}</td>
+          <td><span class="v2-chip sm ${prioTone}">${prio}</span></td>
+          <td><span class="v2-chip sm ${statusTone}">${escapeHtml(statusLabel)}</span></td>
+        </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('tr[data-file-id]').forEach(tr => {
+      const id = parseInt(tr.getAttribute('data-file-id'), 10);
+      const checkbox = tr.querySelector('td[data-role="check"] input');
+      checkbox.addEventListener('click', (ev) => ev.stopPropagation());
+      checkbox.addEventListener('change', () => toggleFile(id, checkbox.checked));
+      tr.addEventListener('click', () => openDrawer(id));
+    });
+  }
+
+  function toggleFile(id, checked) {
+    if (checked) state.selectedIds.add(id); else state.selectedIds.delete(id);
+    const allChecked = state.allFileIds.length > 0 && state.allFileIds.every(fid => state.selectedIds.has(fid));
+    el('an-select-all').checked = allChecked;
+    el('an-btn-analyze-selected').disabled = state.selectedIds.size === 0;
+  }
+
+  el('an-select-all').addEventListener('change', (ev) => {
+    const checked = ev.target.checked;
+    state.allFileIds.forEach(id => { if (checked) state.selectedIds.add(id); else state.selectedIds.delete(id); });
+    loadFiles();
+  });
+
+  // ===================================================================
+  // Sort
+  // ===================================================================
+  function updateSortIndicators() {
+    document.querySelectorAll('#an-files-table th.is-sortable').forEach(th => {
+      th.innerHTML = th.textContent.replace(/\s*[▲▼]$/, '');
+      if (th.getAttribute('data-sort') === state.sortField) {
+        th.innerHTML += ' <span class="an-sort-arrow">' + (state.sortOrder === 'asc' ? '▲' : '▼') + '</span>';
+      }
+    });
+  }
+  document.querySelectorAll('#an-files-table th.is-sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const field = th.getAttribute('data-sort');
+      if (state.sortField === field) {
+        state.sortOrder = state.sortOrder === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortField = field;
+        state.sortOrder = 'asc';
+      }
+      state.currentPage = 0;
+      loadFiles();
+    });
+  });
+
+  // ===================================================================
+  // Pagination (via v2.pagination — cf. shell.js)
+  // ===================================================================
+  function updatePagination() {
+    const totalPages = Math.max(1, Math.ceil(state.total / state.pageSize));
+    [el('an-pagination-top'), el('an-pagination-bottom')].forEach(container => {
+      if (!container) return;
+      if (typeof window.v2.pagination === 'function') {
+        window.v2.pagination(container, {
+          page: state.currentPage + 1,
+          pages: totalPages,
+          onGoto: (p) => { state.currentPage = Math.max(0, Math.min(p - 1, totalPages - 1)); loadFiles(); },
+        });
+      } else {
+        // v2.pagination() pas encore disponible dans shell.js au moment du test — fallback minimal.
+        container.innerHTML = `<span class="v2-hint">Page ${state.currentPage + 1} / ${totalPages} — ${state.total} fichier(s)</span>`;
+      }
+    });
+  }
+
+  // ===================================================================
+  // Priority summary
+  // ===================================================================
+  const PRIORITY_INFO = {
+    1: { label: 'P1 — Haute', desc: 'Parole très probable' },
+    2: { label: 'P2', desc: 'Parole probable' },
+    3: { label: 'P3', desc: 'Contenu incertain' },
+    4: { label: 'P4', desc: 'Peu probable' },
+    5: { label: 'P5 — Basse', desc: 'Silence / bruit' },
+  };
+
+  async function loadSummary() {
+    const container = el('an-priority-summary');
+    try {
+      const data = await apiGet('/api/analyzer/summary');
+      if (!data.analyzed) {
+        window.v2.empty(container, 'Aucun fichier analysé pour le moment.');
+        return;
+      }
+      let html = `<div style="display:flex; gap: var(--sp-4); flex-wrap:wrap; margin-bottom: var(--sp-4); font-size: var(--fs-sm); color: var(--text-3);">
+        <span><span class="v2-mono v2-tnum">${data.analyzed}</span> analysés</span>
+        <span><span class="v2-mono v2-tnum">${data.pending}</span> en attente</span>
+        ${data.errors > 0 ? `<span style="color:var(--danger);"><span class="v2-mono v2-tnum">${data.errors}</span> erreurs</span>` : ''}
+      </div>`;
+      html += '<div class="v2-stats">';
+      (data.priorities || []).forEach(p => {
+        const info = PRIORITY_INFO[p.audio_priority] || { label: 'P' + p.audio_priority, desc: '' };
+        html += `
+          <div class="v2-stat-card">
+            <div class="v2-stat-label">${escapeHtml(info.label)}</div>
+            <div class="v2-stat-value">${p.count}</div>
+            <div class="v2-stat-sub">${p.with_speech} avec parole · ${formatDuration(p.duration)}</div>
+            <div class="an-priority-desc">${escapeHtml(info.desc)}</div>
+          </div>`;
+      });
+      html += '</div>';
+      container.innerHTML = html;
+    } catch (e) {
+      console.error('loadSummary failed', e);
+      window.v2.error(container, 'Impossible de charger le résumé.');
+    }
+  }
+
+  // ===================================================================
+  // Analysis actions
+  // ===================================================================
+  async function startAnalysis() {
+    const btn = el('an-btn-analyze-all');
+    btn.disabled = true;
+    btn.textContent = 'Analyse en cours…';
+    try {
+      await apiPost('/api/analyzer/start', null);
+      el('an-progress-section').hidden = false;
+      startPolling(pollProgress);
+    } catch (e) {
+      console.error('startAnalysis failed', e);
+      window.v2.toast('Impossible de démarrer l’analyse', 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Analyser tous les fichiers en attente';
+    }
+  }
+
+  async function startAnalysisSelected() {
+    if (state.selectedIds.size === 0) return;
+    const btn = el('an-btn-analyze-selected');
+    btn.disabled = true;
+    try {
+      await apiPost('/api/analyzer/start', Array.from(state.selectedIds));
+      el('an-progress-section').hidden = false;
+      startPolling(pollProgress);
+    } catch (e) {
+      console.error('startAnalysisSelected failed', e);
+      window.v2.toast('Impossible de démarrer l’analyse', 'danger');
+      btn.disabled = false;
+    }
+  }
+
+  async function startReAnalysis() {
+    const ok = await window.v2.confirm({
+      title: 'Re-analyser tous les fichiers ?',
+      message: 'Les priorités seront recalculées avec le nouvel algorithme (analyse par canal).',
+      confirmLabel: 'Re-analyser',
+      danger: true,
+    });
+    if (!ok) return;
+
+    const btn = el('an-btn-reanalyze');
+    btn.disabled = true;
+    btn.textContent = 'Re-analyse en cours…';
+    el('an-btn-analyze-all').disabled = true;
+    el('an-btn-analyze-selected').disabled = true;
+
+    try {
+      await apiPost('/api/analyzer/re-analyze', null);
+      el('an-progress-section').hidden = false;
+      startPolling(pollReAnalyzeProgress);
+    } catch (e) {
+      console.error('startReAnalysis failed', e);
+      window.v2.toast('Impossible de démarrer la re-analyse', 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Re-analyser tout';
+      el('an-btn-analyze-all').disabled = false;
+    }
+  }
+
+  function startPolling(fn) {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(fn, 2000);
+  }
+
+  async function pollCommon(afterDone) {
+    const data = await apiGet('/api/analyzer/progress');
+    const pct = data.total > 0 ? Math.round((data.done / data.total) * 100) : 0;
+    el('an-progress-fill').style.width = pct + '%';
+    el('an-progress-text').textContent = data.done + ' / ' + data.total;
+    el('an-progress-current').textContent = data.current ? data.current.split('/').pop() : '';
+
+    if (data.errors && data.errors.length > 0) {
+      el('an-progress-errors').innerHTML = data.errors.slice(-10)
+        .map(e => `<div class="an-progress-error-item">${escapeHtml(e)}</div>`).join('');
+    }
+    if (data.done % 50 === 0 || !data.running) loadSummary();
+
+    if (!data.running && data.total > 0) {
+      clearInterval(state.pollTimer);
+      state.pollTimer = null;
+      afterDone();
+      loadFiles();
+      loadSummary();
+    }
+  }
+
+  function pollProgress() {
+    pollCommon(() => {
+      el('an-btn-analyze-all').disabled = false;
+      el('an-btn-analyze-all').textContent = 'Analyser tous les fichiers en attente';
+      el('an-btn-analyze-selected').disabled = state.selectedIds.size === 0;
+    }).catch(e => console.error('pollProgress failed', e));
+  }
+
+  function pollReAnalyzeProgress() {
+    pollCommon(() => {
+      el('an-btn-reanalyze').disabled = false;
+      el('an-btn-reanalyze').textContent = 'Re-analyser tout';
+      el('an-btn-analyze-all').disabled = false;
+      el('an-btn-analyze-selected').disabled = state.selectedIds.size === 0;
+    }).catch(e => console.error('pollReAnalyzeProgress failed', e));
+  }
+
+  el('an-btn-analyze-all').addEventListener('click', startAnalysis);
+  el('an-btn-analyze-selected').addEventListener('click', startAnalysisSelected);
+  el('an-btn-reanalyze').addEventListener('click', startReAnalysis);
+
+  // ===================================================================
+  // Detail drawer
+  // ===================================================================
+  const CLAIM_TYPE_LABELS = {
+    'camera_operator': 'Opérateur caméra', 'camera_type': 'Type de caméra',
+    'shoot_date': 'Date de tournage', 'duration_seconds': 'Durée', 'language': 'Langue',
+    'initial_priority': 'Priorité initiale', 'rush_type': 'Type de rush',
+    'narrative_score': 'Score narratif', 'content_quality': 'Qualité du contenu',
+    'editorial_rec': 'Recommandation éditoriale', 'person_present': 'Personnes présentes',
+    'emotion': 'Émotions', 'location': 'Lieux', 'key_moment': 'Moments clés',
+    'speaker_identity': 'Identité locuteur', 'correlated_with': 'Corrélations',
+    'rush_context': 'Contexte du rush',
+  };
+  function statusBadge(status) {
+    if (!status) return '—';
+    const label = { done: 'OK', pending: 'En attente', error: 'Erreur' }[status] || status;
+    const tone = { done: 'ok', pending: 'neutral', error: 'danger' }[status] || 'neutral';
+    return `<span class="v2-chip sm ${tone}">${escapeHtml(label)}</span>`;
+  }
+
+  async function openDrawer(fileId) {
+    state.openFileId = fileId;
+    document.querySelectorAll('#an-files-table tr[data-file-id]').forEach(tr => {
+      tr.classList.toggle('is-selected', parseInt(tr.getAttribute('data-file-id'), 10) === fileId);
+    });
+
+    let file = state.filesCache[fileId];
+    if (!file) {
+      try { file = await apiGet('/api/files/' + fileId); state.filesCache[fileId] = file; }
+      catch (e) { window.v2.toast('Impossible de charger ce fichier', 'danger'); return; }
+    }
+
+    el('an-drawer-title').textContent = file.filename;
+    renderInfoTab(file);
+    renderClaimsTab(fileId);
+    renderTranscriptTab(fileId, file);
+    switchTab('info');
+
+    el('an-drawer-backdrop').classList.add('is-open');
+    el('an-drawer').classList.add('is-open');
+  }
+
+  function closeDrawer() {
+    state.openFileId = null;
+    el('an-drawer-backdrop').classList.remove('is-open');
+    el('an-drawer').classList.remove('is-open');
+    document.querySelectorAll('#an-files-table tr.is-selected').forEach(tr => tr.classList.remove('is-selected'));
+    if (state.audio) { state.audio.pause(); state.audio.src = ''; state.audio = null; }
+  }
+  el('an-drawer-close').addEventListener('click', closeDrawer);
+  el('an-drawer-backdrop').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+
+  function switchTab(tab) {
+    document.querySelectorAll('.an-drawer-tab').forEach(b => b.classList.toggle('is-active', b.getAttribute('data-tab') === tab));
+    ['info', 'claims', 'transcript'].forEach(t => { el('an-tab-' + t).hidden = t !== tab; });
+  }
+  document.querySelectorAll('.an-drawer-tab').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  });
+
+  function renderInfoTab(f) {
+    const rows = [
+      ['Fichier', escapeHtml(f.filename)],
+      ['Chemin', `<span style="font-size:11px; word-break:break-all;">${escapeHtml(f.rel_path)}</span>`],
+      ['Opérateur', escapeHtml(f.operator || '—')],
+      ['Caméra', escapeHtml(f.camera || '—')],
+      ['Date', escapeHtml(f.shoot_date || '—')],
+      ['Durée', f.duration_s ? formatDuration(f.duration_s) : '—'],
+      ['Résolution', escapeHtml(f.video_resolution || '—')],
+      ['FPS', f.video_fps || '—'],
+      ['Audio', f.audio_channels ? f.audio_channels + ' canaux' : 'Aucun'],
+      ['LTC', f.has_ltc ? 'Oui' : 'Non'],
+      ['Taille', f.file_size_bytes ? formatBytes(f.file_size_bytes) : '—'],
+      ['Priorité', f.audio_priority ? `<span class="v2-chip sm ${PRIORITY_TONE[f.audio_priority] || 'neutral'}">P${f.audio_priority}</span>` : '—'],
+      ['Indexation', statusBadge(f.status_index)],
+      ['Analyse', statusBadge(f.status_analyze)],
+      ['Extraction', statusBadge(f.status_extract)],
+      ['Transcription', statusBadge(f.status_transcribe)],
+    ];
+    el('an-tab-info').innerHTML = '<div class="an-info-grid">' +
+      rows.map(([label, value]) => `<div class="an-info-label">${label}</div><div class="an-info-value">${value}</div>`).join('') +
+      '</div>';
+  }
+
+  async function renderClaimsTab(fileId) {
+    const container = el('an-tab-claims');
+    window.v2.loading(container, 'Chargement des claims…');
+    try {
+      const data = await apiGet('/api/files/' + fileId + '/claims');
+      if (!data.total) { window.v2.empty(container, 'Aucun claim pour ce fichier.'); return; }
+      let html = '';
+      for (const claimType in data.groups) {
+        const label = CLAIM_TYPE_LABELS[claimType] || claimType;
+        const claims = data.groups[claimType];
+        html += `<div class="an-claim-group"><div class="an-claim-group-title">${escapeHtml(label)} (${claims.length})</div>`;
+        claims.forEach(c => {
+          const value = c.value_text || (c.value_int != null ? String(c.value_int) : '') || (c.value_float != null ? String(c.value_float) : '') || '—';
+          const conf = Math.round((c.confidence || 0) * 100);
+          const confTone = conf >= 80 ? 'ok' : conf >= 50 ? 'warn' : 'danger';
+          let actions = '';
+          if (c.status === 'auto') {
+            actions = `<div class="an-claim-actions">
+              <button type="button" class="v2-btn v2-btn-sm ok-soft" data-claim-action="confirm" data-claim-id="${c.id}" aria-label="Confirmer">✓</button>
+              <button type="button" class="v2-btn v2-btn-sm danger-soft" data-claim-action="reject" data-claim-id="${c.id}" aria-label="Rejeter">✕</button>
+            </div>`;
+          } else {
+            actions = `<span class="v2-chip sm ${c.status === 'confirmed' ? 'ok' : 'danger'}">${c.status === 'confirmed' ? 'Confirmé' : 'Rejeté'}</span>`;
+          }
+          html += `<div class="an-claim-item">
+            <span class="an-claim-value">${escapeHtml(value)}</span>
+            <span class="v2-chip sm neutral">${escapeHtml(c.source_type)}</span>
+            <span class="v2-chip sm ${confTone}">${conf}%</span>
+            ${actions}
+          </div>`;
+        });
+        html += '</div>';
+      }
+      container.innerHTML = html;
+      container.querySelectorAll('[data-claim-action]').forEach(btn => {
+        btn.addEventListener('click', () => validateClaim(fileId, parseInt(btn.getAttribute('data-claim-id'), 10), btn.getAttribute('data-claim-action')));
+      });
+    } catch (e) {
+      console.error('renderClaimsTab failed', e);
+      window.v2.error(container, 'Impossible de charger les claims.');
+    }
+  }
+
+  async function validateClaim(fileId, claimId, action) {
+    try {
+      const data = await apiPost('/api/claims/' + claimId + '/validate', { action });
+      if (data.status === 'ok') {
+        window.v2.toast(action === 'confirm' ? 'Claim confirmé' : 'Claim rejeté', 'ok');
+        renderClaimsTab(fileId);
+      }
+    } catch (e) {
+      console.error('validateClaim failed', e);
+      window.v2.toast('Erreur lors de la validation du claim', 'danger');
+    }
+  }
+
+  function formatTimestamp(seconds) {
+    if (seconds == null) return '';
+    const m = Math.floor(seconds / 60), s = Math.floor(seconds % 60);
+    return m + ':' + String(s).padStart(2, '0');
+  }
+
+  async function renderTranscriptTab(fileId, file) {
+    const container = el('an-tab-transcript');
+    if (file.status_transcribe !== 'done') {
+      window.v2.empty(container, 'Fichier non transcrit.');
+      return;
+    }
+    window.v2.loading(container, 'Chargement de la transcription…');
+    try {
+      const data = await apiGet('/api/transcriber/detail/' + fileId);
+      let html = '';
+      const meta = [];
+      if (data.transcript_language) meta.push('Langue : ' + data.transcript_language);
+      if (data.language_confidence != null) meta.push('Confiance : ' + Math.round(data.language_confidence * 100) + '%');
+      if (data.speaker_count) meta.push(data.speaker_count + ' locuteur' + (data.speaker_count > 1 ? 's' : ''));
+      if (meta.length) html += `<div class="an-transcript-meta">${escapeHtml(meta.join(' — '))}</div>`;
+
+      if (data.summary) {
+        html += `<div class="an-info-label" style="margin-bottom:4px;">Résumé</div>
+          <div class="v2-card pad-sm" style="margin-bottom: var(--sp-4); font-size: var(--fs-sm);">${escapeHtml(typeof data.summary === 'string' ? data.summary : JSON.stringify(data.summary))}</div>`;
+      }
+
+      if (data.audio_url) {
+        html += `<div class="an-audio-player"><audio id="an-detail-audio" controls preload="metadata" src="${escapeHtml(data.audio_url)}"></audio></div>`;
+      }
+
+      const utterances = data.utterances || [];
+      if (utterances.length) {
+        html += utterances.map(u => {
+          const time = formatTimestamp(u.start) + ' → ' + formatTimestamp(u.end);
+          const speaker = u.speaker != null ? 'Locuteur ' + u.speaker : '';
+          const conf = u.confidence != null ? `<span class="v2-mono v2-tnum" style="font-size:10px; margin-left:4px; color:var(--text-4);">${Math.round(u.confidence * 100)}%</span>` : '';
+          return `<div class="an-utterance" data-start="${u.start}">
+            <div class="an-utterance-meta">${escapeHtml(speaker)} <span class="v2-mono v2-tnum">${time}</span>${conf}</div>
+            <div class="an-utterance-text">${escapeHtml(u.text)}</div>
+          </div>`;
+        }).join('');
+      } else if (data.full_transcript) {
+        html += `<div style="white-space:pre-wrap;">${escapeHtml(data.full_transcript)}</div>`;
+      } else {
+        html += '<div class="v2-hint">Aucune transcription disponible.</div>';
+      }
+
+      container.innerHTML = html;
+      state.audio = el('an-detail-audio');
+      container.querySelectorAll('.an-utterance').forEach(row => {
+        row.addEventListener('click', () => {
+          const start = parseFloat(row.getAttribute('data-start'));
+          if (state.audio && state.audio.src) { state.audio.currentTime = start; state.audio.play(); }
+        });
+      });
+    } catch (e) {
+      console.error('renderTranscriptTab failed', e);
+      window.v2.error(container, 'Impossible de charger la transcription.');
+    }
+  }
+
+  // ===================================================================
+  // Events — search & filters
+  // ===================================================================
+  el('an-search-input').addEventListener('input', () => {
+    debounceSearch(() => { state.currentPage = 0; loadFiles(); });
+  });
+  ['an-filter-date', 'an-filter-camera', 'an-filter-operator', 'an-filter-priority', 'an-filter-status'].forEach(id => {
+    el(id).addEventListener('change', () => { state.currentPage = 0; loadFiles(); });
+  });
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  loadFilters();
+  loadSummary();
+
+})();
+</script>
+{% endblock %}

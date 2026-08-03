@@ -1,0 +1,173 @@
+{#
+  v2/_sidebar.html — Sidebar responsive (desktop sticky + mobile drawer)
+  Traduction fidèle du composant Sidebar du proto React shell.jsx.
+
+  Variables Jinja attendues :
+    - current_page : ID de la page active (ex: 'dashboard', 'voice-persons')
+
+  Le drawer mobile est contrôlé via window.v2.sidebar (shell.js).
+  Les groupes expandables sont gérés via data-v2-group="<id>" + JS toggle.
+
+  Registre de navigation adapté au nouveau projet EditMind (Jalon 2,
+  2026-08-02) — couvre les pages cibles listées dans le plan de refonte.
+#}
+
+{# ===== ICÔNES SVG INLINE ===== #}
+{% macro icon_dashboard(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2.5" y="2.5" width="6.5" height="6.5" rx="1.5"/><rect x="11" y="2.5" width="6.5" height="6.5" rx="1.5"/><rect x="2.5" y="11" width="6.5" height="6.5" rx="1.5"/><rect x="11" y="11" width="6.5" height="6.5" rx="1.5"/></svg>{% endmacro %}
+{% macro icon_text(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 5h12M10 5v10M7 15h6"/></svg>{% endmacro %}
+{% macro icon_voice(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="10" rx="2.5"/><path d="M4 10a6 6 0 0 0 12 0"/><path d="M10 16v2"/></svg>{% endmacro %}
+{% macro icon_time(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 1.8"/></svg>{% endmacro %}
+{% macro icon_position(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 17.5s6-5.5 6-10.5a6 6 0 0 0-12 0c0 5 6 10.5 6 10.5Z"/><circle cx="10" cy="7" r="2"/></svg>{% endmacro %}
+{% macro icon_narration(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3.5 4h10l3 3v9H3.5V4z"/><path d="M7 9h6M7 13h4"/></svg>{% endmacro %}
+{% macro icon_people(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="7.5" cy="7" r="3"/><path d="M2 17a5.5 5.5 0 0 1 11 0"/><circle cx="14.5" cy="7.5" r="2.5"/><path d="M13 17h5a3 3 0 0 0-1.5-2.6"/></svg>{% endmacro %}
+{% macro icon_export(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v10"/><path d="M6 6.5l4-4 4 4"/><path d="M3 13.5v3a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-3"/></svg>{% endmacro %}
+{% macro icon_search(size=15) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="8.5" cy="8.5" r="5.5"/><path d="m17.5 17.5-5-5"/></svg>{% endmacro %}
+{% macro icon_chevd(size=12) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m4 7.5 6 6 6-6"/></svg>{% endmacro %}
+{% macro icon_x(size=16) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 5l10 10M15 5L5 15"/></svg>{% endmacro %}
+{% macro icon_pipeline(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 2.5 7 10 11l7.5-4L10 3Z"/><path d="M2.5 11 10 15l7.5-4"/><path d="M2.5 15 10 19l7.5-4"/></svg>{% endmacro %}
+{% macro icon_stats(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16V9M10 16V4M16 16v-7"/></svg>{% endmacro %}
+{% macro icon_styleguide(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3M4.9 4.9l2.1 2.1M13 13l2.1 2.1M15.1 4.9 13 7M7 13l-2.1 2.1"/></svg>{% endmacro %}
+
+{# Structure NAV — registre des pages cibles du nouveau projet EditMind #}
+{% set nav_groups = [
+  {'id': 'voice', 'module': 'voice', 'label': 'Vocale', 'children': [
+    {'id': 'voice-persons',    'label': 'Personnes à compléter'},
+    {'id': 'voice-candidates', 'label': 'Candidats multiples'},
+    {'id': 'voice-discovery',  'label': 'Découverte'},
+    {'id': 'voice-clusters',   'label': 'Clusters'},
+    {'id': 'voice-errors',     'label': 'Erreurs'},
+  ]},
+  {'id': 'text', 'module': 'text', 'label': 'Texte', 'children': [
+    {'id': 'transcribe',        'label': 'Transcription'},
+    {'id': 'transcribe-search', 'label': 'Recherche'},
+  ]},
+  {'id': 'pipeline', 'module': 'pipeline', 'label': 'Pipeline', 'children': [
+    {'id': 'indexer',     'label': 'Indexation'},
+    {'id': 'preparation', 'label': 'Préparation'},
+    {'id': 'extract',     'label': 'Extraction'},
+    {'id': 'analyze',     'label': 'Analyse'},
+    {'id': 'validate',    'label': 'Validation'},
+    {'id': 'corpus',      'label': 'Corpus'},
+  ]},
+  {'id': 'time', 'module': 'time', 'label': 'Temporel', 'children': [
+    {'id': 'timeline', 'label': 'Timeline'},
+  ]},
+  {'id': 'position', 'module': 'position', 'label': 'Position', 'children': [
+    {'id': 'gps',           'label': 'GPS / GPX'},
+    {'id': 'gps-map',       'label': 'Carte'},
+    {'id': 'gps-proximity', 'label': 'Proximité'},
+    {'id': 'gps-trackers',  'label': 'Trackers'},
+  ]},
+  {'id': 'narration', 'module': 'narration', 'label': 'Narration', 'children': [
+    {'id': 'narratif', 'label': 'Narratif'},
+  ]},
+] %}
+
+{# Macros pour mapper module -> icône macro #}
+{% macro module_icon(module, size=17) %}
+  {%- if module == 'dashboard' -%}{{ icon_dashboard(size) }}
+  {%- elif module == 'text' -%}{{ icon_text(size) }}
+  {%- elif module == 'voice' -%}{{ icon_voice(size) }}
+  {%- elif module == 'pipeline' -%}{{ icon_pipeline(size) }}
+  {%- elif module == 'time' -%}{{ icon_time(size) }}
+  {%- elif module == 'position' -%}{{ icon_position(size) }}
+  {%- elif module == 'narration' -%}{{ icon_narration(size) }}
+  {%- elif module == 'people' -%}{{ icon_people(size) }}
+  {%- elif module == 'export' -%}{{ icon_export(size) }}
+  {%- elif module == 'stats' -%}{{ icon_stats(size) }}
+  {%- elif module == 'styleguide' -%}{{ icon_styleguide(size) }}
+  {%- endif -%}
+{% endmacro %}
+
+{# ==================== OVERLAY MOBILE (affiché uniquement quand drawer ouvert) ==================== #}
+<div class="v2-sidebar-overlay" data-v2-overlay hidden aria-hidden="true"></div>
+
+{# ==================== SIDEBAR ASIDE ==================== #}
+<aside class="v2-sidebar" data-v2-sidebar role="navigation" aria-label="Navigation principale">
+
+  {# Header : logo + titre + close (mobile) #}
+  <div class="v2-sidebar-header">
+    <div class="v2-sidebar-logo" aria-hidden="true">
+      <svg width="20" height="20" viewBox="0 0 20 20" fill="none">
+        <path d="M5 15V5h4l3 5 3-5h3" stroke="var(--on-accent)" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>
+      </svg>
+    </div>
+    <div class="v2-sidebar-brand">
+      <div class="v2-sidebar-brand-title">EditMind</div>
+      <div class="v2-sidebar-brand-sub">Documentary Project</div>
+    </div>
+    <button type="button" class="v2-sidebar-close" data-v2-sidebar-close aria-label="Fermer le menu">
+      {{ icon_x(16) }}
+    </button>
+  </div>
+
+  {# Search input #}
+  <div class="v2-sidebar-search-wrap">
+    <div class="v2-sidebar-search">
+      <span class="v2-sidebar-search-icon" aria-hidden="true">{{ icon_search(15) }}</span>
+      <input type="search" class="v2-sidebar-search-input" placeholder="Rechercher" aria-label="Rechercher">
+    </div>
+  </div>
+
+  {# Nav #}
+  <nav class="v2-sidebar-nav">
+
+    {# === Accueil === #}
+    {% set dash_active = (current_page == 'dashboard') %}
+    <a href="/" class="v2-nav-item{% if dash_active %} is-active{% endif %}" data-v2-nav-item aria-current="{% if dash_active %}page{% else %}false{% endif %}">
+      <span class="v2-nav-icon" style="{% if dash_active %}color: var(--text-2);{% endif %}">{{ module_icon('dashboard', 17) }}</span>
+      <span class="v2-nav-label">Accueil</span>
+    </a>
+
+    {# === Section Modules === #}
+    <div class="v2-nav-section">Modules</div>
+
+    {% for g in nav_groups %}
+      {% set has_active = g.children | selectattr('id', 'equalto', current_page) | list | length > 0 %}
+      <div class="v2-nav-group" data-v2-group="{{ g.id }}"{% if has_active %} data-v2-has-active="1"{% endif %}>
+        <button type="button" class="v2-nav-group-head{% if has_active %} is-active{% endif %}" data-v2-group-toggle aria-expanded="{% if has_active %}true{% else %}false{% endif %}">
+          <span class="v2-nav-icon v2-nav-icon--module-{{ g.module }}">{{ module_icon(g.module, 17) }}</span>
+          <span class="v2-nav-label">{{ g.label }}</span>
+          <span class="v2-nav-chev" aria-hidden="true">{{ icon_chevd(12) }}</span>
+        </button>
+        <div class="v2-nav-group-body" data-v2-group-body>
+          <div class="v2-nav-group-rail" style="background: var(--m-{{ g.module }});"></div>
+          {% for c in g.children %}
+            {% set child_active = (current_page == c.id) %}
+            <a href="/v2/{{ c.id }}" class="v2-nav-child{% if child_active %} is-active{% endif %}" data-v2-nav-item aria-current="{% if child_active %}page{% else %}false{% endif %}">
+              {{ c.label }}
+            </a>
+          {% endfor %}
+        </div>
+      </div>
+    {% endfor %}
+
+    {# === Section Projet === #}
+    <div class="v2-nav-section">Projet</div>
+
+    {% set persons_active = (current_page == 'persons') %}
+    <a href="/v2/persons" class="v2-nav-item{% if persons_active %} is-active{% endif %}" data-v2-nav-item aria-current="{% if persons_active %}page{% else %}false{% endif %}">
+      <span class="v2-nav-icon">{{ module_icon('people', 17) }}</span>
+      <span class="v2-nav-label">Personnes</span>
+    </a>
+
+    {% set stats_active = (current_page == 'stats') %}
+    <a href="/v2/stats" class="v2-nav-item{% if stats_active %} is-active{% endif %}" data-v2-nav-item aria-current="{% if stats_active %}page{% else %}false{% endif %}">
+      <span class="v2-nav-icon">{{ module_icon('stats', 17) }}</span>
+      <span class="v2-nav-label">Statistiques</span>
+    </a>
+
+    {% set export_active = (current_page == 'export') %}
+    <a href="/v2/export" class="v2-nav-item{% if export_active %} is-active{% endif %}" data-v2-nav-item aria-current="{% if export_active %}page{% else %}false{% endif %}">
+      <span class="v2-nav-icon">{{ module_icon('export', 17) }}</span>
+      <span class="v2-nav-label">Export</span>
+    </a>
+
+    {% set styleguide_active = (current_page == 'styleguide') %}
+    <a href="/styleguide" class="v2-nav-item{% if styleguide_active %} is-active{% endif %}" data-v2-nav-item aria-current="{% if styleguide_active %}page{% else %}false{% endif %}">
+      <span class="v2-nav-icon">{{ module_icon('styleguide', 17) }}</span>
+      <span class="v2-nav-label">Styleguide</span>
+    </a>
+
+  </nav>
+</aside>

@@ -1,0 +1,18 @@
+{#
+  v2/_topbar.html — Topbar sticky, visible uniquement sur mobile (< 900px).
+
+  Variables attendues :
+    - page_title : titre humain à afficher
+#}
+
+{% macro icon_menu(size=18) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 5h14M3 10h14M3 15h14"/></svg>{% endmacro %}
+
+<header class="v2-topbar" data-v2-topbar role="banner">
+  <button type="button" class="v2-topbar-menu" data-v2-sidebar-open aria-label="Ouvrir le menu">
+    {{ icon_menu(18) }}
+  </button>
+  <div class="v2-topbar-title">{{ page_title | default('EditMind') }}</div>
+  <div class="v2-topbar-right">
+    <div class="v2-avatar v2-avatar-sm initials" data-name="Rémi Chapeaublanc" aria-label="Rémi Chapeaublanc">RC</div>
+  </div>
+</header>

@@ -1,0 +1,273 @@
+/* EditMind v2 — page Carte GPS (gps_map.html)
+   Conversion depuis EditMind_v0_2026-08-01/app/templates/gps_map.html.
+   Modélisée sur gps_proximity.css / gps_trackers.css (mêmes idiomes : carte de
+   filtres, dropdown flottant .v2-surface-like) — préfixe classes : .gpm-
+
+   Exceptions documentées aux hex tokenisés :
+   - .gpm-spinner : voile noir translucide au-dessus de la carte
+     (rgba(0,0,0,.65)), même logique que le fond #000 des lecteurs
+     audio/vidéo dans voice_errors.css / persons.css — la carte n'est pas
+     elle-même themée OKLCH.
+   - Les z-index à 3 chiffres (legend/info/spinner/boutons flottants) ne
+     suivent PAS l'échelle --z-* de l'app : ils doivent dépasser les panes
+     internes de Leaflet (jusqu'à ~700), qui vit dans le même contexte
+     d'empilement que ces overlays (tous enfants directs de #gpm-map).
+   - Les couleurs de catégories/étapes/trophy (CAT_COLORS, CHIP_PALETTE,
+     TROPHY_CFG, DIFF_COLORS) restent en JS, hors de ce fichier : ce sont des
+     couleurs de données (palette de visualisation), pas des couleurs de
+     chrome UI — cf. même principe que les couleurs de confiance de
+     timeline.css.
+*/
+
+.gpm-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+/* ===== Barre de filtres ===== */
+.gpm-filters {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-4);
+}
+.gpm-field-search {
+  flex: 1 1 220px;
+  min-width: 200px;
+  max-width: 340px;
+}
+.gpm-field-submit,
+.gpm-field-toggle {
+  display: flex;
+}
+.gpm-field-submit { margin-left: auto; }
+
+.gpm-status {
+  font-size: var(--fs-sm);
+  color: var(--text-3);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  white-space: nowrap;
+}
+.gpm-status-note { opacity: 0.75; font-size: var(--fs-xs); }
+
+/* Toggle "Traces simplifiées" (état .is-active) */
+.gpm-toggle-simplified { opacity: 0.6; white-space: nowrap; }
+.gpm-toggle-simplified.is-active {
+  opacity: 1;
+  border-color: var(--warn);
+  color: var(--warn);
+  background: var(--warn-soft);
+}
+
+/* ===== Autocomplete "ajouter une trace" (même idiome que .gpx-ac) ===== */
+.gpm-ac { position: relative; display: flex; align-items: center; }
+.gpm-ac input { width: 100%; }
+.gpm-ac-dropdown {
+  display: none;
+  position: absolute;
+  top: calc(100% + 4px);
+  left: 0;
+  right: 0;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  max-height: 260px;
+  overflow-y: auto;
+  z-index: var(--z-dropdown);
+  box-shadow: var(--shadow-md);
+}
+.gpm-ac-dropdown.is-open { display: block; }
+.gpm-ac-item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  padding: 8px 12px;
+  cursor: pointer;
+  font-size: var(--fs-base);
+  color: var(--text);
+  border-bottom: 1px solid var(--border);
+}
+.gpm-ac-item:last-child { border-bottom: none; }
+.gpm-ac-item:hover, .gpm-ac-item.is-active { background: var(--surface-2); }
+.gpm-ac-item.is-pinned { opacity: 0.45; cursor: default; }
+.gpm-ac-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.gpm-ac-name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.gpm-ac-dossard { font-size: var(--fs-xs); color: var(--text-3); min-width: 28px; text-align: right; }
+
+/* ===== Chips (traces épinglées) ===== */
+.gpm-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+  padding: var(--sp-2) var(--sp-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+}
+.gpm-chips[hidden] { display: none; }
+.gpm-chips-label { font-size: var(--fs-xs); color: var(--text-3); white-space: nowrap; margin-right: 2px; }
+.gpm-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px 3px 6px;
+  border-radius: var(--r-pill);
+  border: 1.5px solid;
+  background: var(--surface-2);
+  font-size: var(--fs-sm);
+  color: var(--text);
+  white-space: nowrap;
+}
+.gpm-chip:hover { background: var(--surface-3); }
+.gpm-chip-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.gpm-chip-remove {
+  color: var(--text-3);
+  font-size: 0.9rem;
+  line-height: 1;
+  padding: 0 0 0 2px;
+  opacity: 0.7;
+}
+.gpm-chip-remove:hover { opacity: 1; color: var(--danger); }
+
+/* ===== Carte ===== */
+.gpm-map-card { position: relative; overflow: visible; }
+.gpm-map-wrap { position: relative; }
+.gpm-map {
+  height: calc(100vh - 320px);
+  min-height: 420px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+}
+.gpm-map:fullscreen { height: 100vh !important; border-radius: 0; }
+
+/* ── Overlay info (clic sur une trace) ── */
+.gpm-info {
+  position: absolute;
+  bottom: 24px; right: 10px;
+  z-index: 1000;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-md);
+  padding: var(--sp-3) var(--sp-4);
+  min-width: 210px; max-width: 270px;
+  box-shadow: var(--shadow-md);
+  display: none;
+}
+.gpm-info-title {
+  margin: 0 0 var(--sp-2);
+  font-size: var(--fs-md);
+  color: var(--text);
+  padding: 0 0 6px 10px;
+  border-left: 3px solid var(--text-3);
+  border-bottom: 1px solid var(--border);
+}
+.gpm-info-close {
+  position: absolute; top: 8px; right: 10px;
+  color: var(--text-3);
+  font-size: 1rem;
+  line-height: 1;
+}
+.gpm-info-close:hover { color: var(--text); }
+.gpm-info-row {
+  display: flex; justify-content: space-between;
+  padding: 3px 0; font-size: var(--fs-sm);
+  border-bottom: 1px solid var(--border);
+  color: var(--text-3);
+}
+.gpm-info-row:last-of-type { border-bottom: none; }
+.gpm-info-row span:last-child { color: var(--text); font-weight: 500; }
+.gpm-info-actions { margin-top: var(--sp-3); display: flex; gap: 6px; flex-wrap: wrap; }
+
+/* ── Légende ── */
+.gpm-legend {
+  position: absolute; top: 10px; right: 10px;
+  z-index: 1000;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  padding: var(--sp-2) var(--sp-3);
+  min-width: 130px;
+  backdrop-filter: blur(4px);
+  font-size: var(--fs-xs);
+  max-height: 70vh;
+  overflow-y: auto;
+  box-shadow: var(--shadow-md);
+}
+.gpm-legend h5 {
+  margin: 0 0 5px;
+  font-size: 10px;
+  text-transform: uppercase; letter-spacing: 0.06em;
+  color: var(--text-4);
+}
+.gpm-legend-sep { margin: 5px 0; border: none; border-top: 1px solid var(--border); }
+.gpm-legend-item {
+  display: flex; align-items: center; gap: 7px;
+  padding: 2px 4px; border-radius: 3px;
+  color: var(--text-2);
+  cursor: pointer; user-select: none;
+  transition: opacity 0.15s;
+}
+.gpm-legend-item:hover { background: var(--surface-2); }
+.gpm-legend-item.is-hidden { opacity: 0.3; }
+.gpm-legend-line { width: 20px; height: 3px; border-radius: 2px; flex-shrink: 0; border: 1px solid var(--border-strong); }
+.gpm-legend-chip-line { width: 20px; height: 3px; border-radius: 2px; flex-shrink: 0; border: 1px solid var(--border-strong); }
+.gpm-legend-trophy-dot {
+  display: inline-block; width: 14px; height: 14px; border-radius: 50%;
+  border: 2px solid var(--border-strong);
+  flex-shrink: 0; line-height: 14px; text-align: center; font-size: 8px;
+}
+
+/* ── Boutons flottants (recentrer + plein écran) ── */
+.gpm-recenter, .gpm-fullscreen {
+  position: absolute;
+  z-index: 1000;
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: var(--r-sm);
+  padding: 6px 9px;
+  font-size: var(--fs-sm);
+  color: var(--text);
+  box-shadow: var(--shadow);
+  min-height: 44px;
+  min-width: 44px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.gpm-recenter   { bottom: 80px; left: 10px; }
+.gpm-fullscreen { bottom: 116px; left: 10px; font-size: var(--fs-md); }
+.gpm-recenter:hover, .gpm-fullscreen:hover { background: var(--surface-2); }
+
+/* ── Spinner (voile de chargement, cf. exception documentée en tête) ── */
+.gpm-spinner {
+  position: absolute; top: 50%; left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 1001;
+  background: rgba(0, 0, 0, 0.65);
+  border-radius: var(--r-md); padding: 14px 22px;
+  color: var(--text); font-size: var(--fs-sm); display: none;
+  pointer-events: none;
+}
+
+/* ── Overrides Leaflet (dimensionnement seulement, pas de couleur) ── */
+.gpm-map .leaflet-tooltip { font-size: var(--fs-sm); }
+.gpm-map .leaflet-popup-content { font-size: var(--fs-sm); }
+
+@media (max-width: 900px) {
+  .gpm-filters { flex-direction: column; align-items: stretch; }
+  .gpm-field-search { max-width: none; }
+  .gpm-field-submit { margin-left: 0; }
+  .gpm-map { height: calc(100vh - 420px); min-height: 320px; }
+  .gpm-legend {
+    top: auto; bottom: 60px; right: 10px; left: 10px;
+    width: auto; max-width: none; min-width: unset; max-height: 35vh;
+  }
+  .gpm-info {
+    position: fixed; bottom: 10px; right: 10px; left: 10px;
+    width: auto; max-width: none; max-height: 40vh; overflow-y: auto;
+  }
+}

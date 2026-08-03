@@ -1,0 +1,1184 @@
+{#
+  v2/transcribe.html — Transcription Gladia (Solaria-1)
+
+  Conversion depuis EditMind_v0_2026-08-01/app/templates/transcribe.html,
+  portage vers les primitives v2. Logique métier inchangée : liste/filtre
+  les fichiers déjà extraits, sélection, estimation coût, lancement de la
+  transcription avec suivi de progression par polling, éditeur des
+  paramètres Gladia, mini-lecteur audio, tiroir de détail (patron repris
+  d'extract.html / analyze.html — même composant partagé côté source,
+  cf. static/js/components.js openDetail()/cacheFilesForDetail()).
+
+  Écarts documentés :
+  - Les 2 popups natives d'alerte de la source (aucun fichier sélectionné /
+    tous déjà transcrits) et la popup native de confirmation du lancement
+    → window.v2.toast() / window.v2.confirm().
+  - L'éditeur de paramètres Gladia (modal HTML natif dans la source,
+    #params-overlay) devient une modale v2 dédiée (.tr-params-backdrop),
+    plus large que .v2-modal (formulaire à 11 champs) mais construite sur
+    les mêmes primitives de champ (.v2-field/.v2-input/.v2-select/.v2-textarea).
+  - Le bouton "Filtres avancés" (accordéon mobile only de la source) est
+    supprimé : le patron v2 (.v2-filter-panel, cf. extract.html/analyze.html)
+    empile déjà les filtres en un seul panneau responsive, sans accordéon.
+  - Le bandeau usage Gladia (couleurs en dur #1a1a2e/#8892b0/#e67e22 dans la
+    source) est reconstruit avec les tokens v2 (var(--surface-2)/var(--text-3)/
+    var(--warn)) — même contenu (heures facturées, coût, fichiers, tarif).
+#}
+{% extends "v2/base.html" %}
+{% block title %}Transcription{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/transcribe.css">
+{% endblock %}
+
+{% block content %}
+<div class="tr-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-text">Module Texte</div>
+      <h1 class="v2-page-heading">Transcription</h1>
+      <p class="v2-page-subtitle">Transcription via Gladia API (Solaria-1). Sélectionnez les fichiers extraits à transcrire.</p>
+    </div>
+  </div>
+
+  {# --- Summary + launch (au-dessus de la liste, comme sur la source) --- #}
+  <div class="v2-card">
+    <div class="v2-stats">
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Sélectionnés</div>
+        <div class="v2-stat-value" id="tr-sum-selected">0</div>
+      </div>
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">À transcrire</div>
+        <div class="v2-stat-value" id="tr-sum-pending">0</div>
+      </div>
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Déjà faits</div>
+        <div class="v2-stat-value" id="tr-sum-done">0</div>
+      </div>
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Durée totale</div>
+        <div class="v2-stat-value" id="tr-sum-duration">—</div>
+      </div>
+      <div class="v2-stat-card">
+        <div class="v2-stat-label">Coût estimé</div>
+        <div class="v2-stat-value tr-cost" id="tr-sum-estimate">—</div>
+      </div>
+    </div>
+
+    <div class="tr-usage-bar" id="tr-usage-bar">
+      <span>Gladia : <strong id="tr-usage-hours">—</strong> facturées · <strong class="tr-cost" id="tr-usage-cost">—</strong> dépensés · <strong id="tr-usage-files">—</strong> fichiers</span>
+      <span class="v2-hint">Tarif : 0.000156 €/s (0.56 €/h)</span>
+    </div>
+
+    <div class="tr-summary-actions">
+      <label class="v2-toggle on">
+        <input type="checkbox" id="tr-skip-done" checked>
+        <span class="v2-toggle-switch"><span class="v2-toggle-thumb"></span></span>
+        <span class="v2-toggle-label">Ignorer les fichiers déjà transcrits</span>
+      </label>
+      <div class="tr-summary-buttons">
+        <button type="button" class="v2-btn secondary" id="tr-btn-params">Paramètres Gladia</button>
+        <button type="button" class="v2-btn primary" id="tr-btn-transcribe">Lancer la transcription</button>
+      </div>
+    </div>
+  </div>
+
+  {# --- Progress --- #}
+  <div class="v2-card" id="tr-progress-section" hidden>
+    <div class="v2-label" style="margin-bottom: var(--sp-3);">Progression</div>
+    <div class="tr-progress-track">
+      <div class="tr-progress-fill" id="tr-progress-fill" style="width:0%;"></div>
+    </div>
+    <div class="tr-progress-info">
+      <span id="tr-progress-text">0 / 0</span>
+      <span id="tr-progress-current"></span>
+    </div>
+    <div class="tr-progress-errors" id="tr-progress-errors"></div>
+  </div>
+
+  {# --- File listing --- #}
+  <div class="v2-card" style="padding:0;">
+    <div style="padding: var(--sp-4) var(--sp-4) 0;">
+      <div class="v2-field tr-search-row">
+        <label class="v2-label" for="tr-search-input">Rechercher</label>
+        <input type="text" class="v2-input" id="tr-search-input" placeholder="Fichier, carte, opérateur…">
+      </div>
+    </div>
+
+    <div class="v2-filter-panel" style="border:none; box-shadow:none; margin: var(--sp-4);">
+      <div class="v2-filter-body" style="padding: 0;">
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="tr-filter-date">Date</label>
+          <select class="v2-select" id="tr-filter-date">
+            <option value="">Toutes les dates</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="tr-filter-operator">Opérateur</label>
+          <select class="v2-select" id="tr-filter-operator">
+            <option value="">Tous les opérateurs</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="tr-filter-camera">Caméra</label>
+          <select class="v2-select" id="tr-filter-camera">
+            <option value="">Toutes les caméras</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="tr-filter-priority">Priorité</label>
+          <select class="v2-select" id="tr-filter-priority">
+            <option value="">Toutes priorités</option>
+            <option value="1">P1 — Haute</option>
+            <option value="2">P2</option>
+            <option value="3">P3</option>
+            <option value="4">P4</option>
+            <option value="5">P5 — Basse</option>
+          </select>
+        </div>
+        <div class="v2-filter-group v2-field">
+          <label class="v2-label" for="tr-filter-status">Statut</label>
+          <select class="v2-select" id="tr-filter-status">
+            <option value="">Tous les statuts</option>
+            <option value="pending">En attente</option>
+            <option value="done">Transcrit</option>
+            <option value="error">Erreur</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="tr-selection-buttons">
+      <button type="button" class="v2-btn secondary v2-btn-sm" id="tr-btn-select-filtered">Tout sélectionner</button>
+      <button type="button" class="v2-btn ghost v2-btn-sm" id="tr-btn-clear-selection">Vider la sélection</button>
+    </div>
+
+    <div class="tr-pagination" id="tr-pagination-top" style="padding: 0 var(--sp-4);"></div>
+
+    <div class="tr-table-wrap">
+      <table class="tr-table" id="tr-files-table">
+        <thead>
+          <tr>
+            <th class="tr-check-col"><input type="checkbox" id="tr-select-all" aria-label="Sélectionner tous les fichiers"></th>
+            <th></th>
+            <th class="is-sortable" data-sort="filename">Fichier</th>
+            <th class="is-sortable" data-sort="shoot_date">Date</th>
+            <th class="is-sortable" data-sort="operator">Opérateur</th>
+            <th class="is-sortable" data-sort="camera">Caméra</th>
+            <th class="is-sortable" data-sort="duration_s">Durée</th>
+            <th class="is-sortable" data-sort="audio_priority">Priorité</th>
+            <th class="is-sortable" data-sort="transcript_language">Langue</th>
+            <th class="is-sortable" data-sort="status_transcribe">Transcription</th>
+            <th>Audio</th>
+          </tr>
+        </thead>
+        <tbody id="tr-files-tbody"></tbody>
+      </table>
+    </div>
+
+    <div class="tr-pagination" id="tr-pagination-bottom" style="padding: var(--sp-4);"></div>
+  </div>
+
+</div>
+
+{# --- Detail drawer (info / claims / transcription) — patron repris d'extract.html --- #}
+<div class="tr-drawer-backdrop" id="tr-drawer-backdrop"></div>
+<div class="tr-drawer" id="tr-drawer" role="dialog" aria-modal="true" aria-labelledby="tr-drawer-title">
+  <div class="tr-drawer-head">
+    <div class="tr-drawer-title" id="tr-drawer-title">—</div>
+    <button type="button" class="tr-drawer-close" id="tr-drawer-close" aria-label="Fermer">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+  </div>
+  <div class="tr-drawer-tabs">
+    <button type="button" class="tr-drawer-tab is-active" data-tab="info">Infos</button>
+    <button type="button" class="tr-drawer-tab" data-tab="claims">Claims</button>
+    <button type="button" class="tr-drawer-tab" data-tab="transcript">Transcription</button>
+  </div>
+  <div class="tr-drawer-body">
+    <div id="tr-tab-info"></div>
+    <div id="tr-tab-claims" hidden></div>
+    <div id="tr-tab-transcript" hidden></div>
+  </div>
+</div>
+
+{# --- Gladia params editor (modale large, cf. écarts documentés en tête de fichier) --- #}
+<div class="tr-modal-backdrop" id="tr-params-backdrop">
+  <div class="tr-modal tr-params-modal" role="dialog" aria-modal="true" aria-labelledby="tr-params-title">
+    <div class="tr-modal-head">
+      <div class="tr-modal-title" id="tr-params-title">Paramètres Gladia</div>
+      <button type="button" class="tr-drawer-close" id="tr-params-close" aria-label="Fermer">
+        <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+      </button>
+    </div>
+    <div class="tr-modal-body">
+      <div class="tr-params-row">
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-language">Langue</label>
+          <select class="v2-select" id="tr-param-language">
+            <option value="">Auto-détection</option>
+            <option value="fr" selected>Français</option>
+            <option value="en">Anglais</option>
+            <option value="es">Espagnol</option>
+            <option value="de">Allemand</option>
+            <option value="it">Italien</option>
+            <option value="pt">Portugais</option>
+            <option value="ar">Arabe</option>
+          </select>
+          <span class="v2-hint">Forcer la langue de transcription</span>
+        </div>
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-code-switching">Code switching</label>
+          <select class="v2-select" id="tr-param-code-switching">
+            <option value="false">Désactivé</option>
+            <option value="true">Activé</option>
+          </select>
+          <span class="v2-hint">Détection multilingue dans un même fichier</span>
+        </div>
+      </div>
+
+      <div class="tr-params-row">
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-diarization">Diarization</label>
+          <select class="v2-select" id="tr-param-diarization">
+            <option value="false">Désactivé</option>
+            <option value="true" selected>Activé</option>
+          </select>
+          <span class="v2-hint">Identifier les locuteurs</span>
+        </div>
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-diar-enhanced">Diarization améliorée</label>
+          <select class="v2-select" id="tr-param-diar-enhanced">
+            <option value="false">Désactivé</option>
+            <option value="true" selected>Activé</option>
+          </select>
+          <span class="v2-hint">Meilleure séparation des locuteurs (recommandé)</span>
+        </div>
+      </div>
+
+      <div class="tr-params-row">
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-diar-min">Nb locuteurs (min / max)</label>
+          <div class="tr-params-inline">
+            <input type="number" class="v2-input" id="tr-param-diar-min" min="1" max="20" placeholder="auto" aria-label="Nombre de locuteurs minimum">
+            <input type="number" class="v2-input" id="tr-param-diar-max" min="1" max="20" placeholder="auto" aria-label="Nombre de locuteurs maximum">
+          </div>
+          <span class="v2-hint">Laisser vide pour auto-détection</span>
+        </div>
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-name-consistency">Name consistency</label>
+          <select class="v2-select" id="tr-param-name-consistency">
+            <option value="false">Désactivé</option>
+            <option value="true" selected>Activé</option>
+          </select>
+          <span class="v2-hint">Uniformise les noms de locuteurs entre fichiers</span>
+        </div>
+      </div>
+
+      <div class="tr-params-row">
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-summarization">Summarization</label>
+          <select class="v2-select" id="tr-param-summarization">
+            <option value="false">Désactivé</option>
+            <option value="true">Activé</option>
+          </select>
+          <span class="v2-hint">Résumé automatique de la transcription</span>
+        </div>
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-sentiment">Sentiment analysis</label>
+          <select class="v2-select" id="tr-param-sentiment">
+            <option value="false">Désactivé</option>
+            <option value="true" selected>Activé</option>
+          </select>
+          <span class="v2-hint">Analyse du sentiment par segment</span>
+        </div>
+      </div>
+
+      <div class="tr-params-row">
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-subtitles">Sous-titres (SRT)</label>
+          <select class="v2-select" id="tr-param-subtitles">
+            <option value="false">Désactivé</option>
+            <option value="true" selected>Activé</option>
+          </select>
+          <span class="v2-hint">Générer les sous-titres SRT</span>
+        </div>
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-punctuation">Ponctuation améliorée</label>
+          <select class="v2-select" id="tr-param-punctuation">
+            <option value="false">Désactivé</option>
+            <option value="true" selected>Activé</option>
+          </select>
+          <span class="v2-hint">Meilleure ponctuation et capitalisation</span>
+        </div>
+      </div>
+
+      <div class="v2-field">
+        <label class="v2-label" for="tr-param-vocabulary">Vocabulaire personnalisé <span class="v2-hint" id="tr-vocab-count"></span></label>
+        <textarea class="v2-textarea tr-params-mono" id="tr-param-vocabulary" rows="8" placeholder="mot ou expression | intensité (0.1 à 0.5)&#10;Documentary Project | 0.4&#10;Allan | 0.2&#10;Ténéré 700 | 0.5"></textarea>
+        <span class="v2-hint">Format : <code>mot | intensité</code> — aide Gladia à mieux <strong>entendre</strong> ces mots. Intensité de 0.1 (faible) à 0.5 (fort).</span>
+      </div>
+
+      <div class="v2-field">
+        <label class="v2-label" for="tr-param-spelling">Corrections orthographiques <span class="v2-hint" id="tr-spelling-count"></span></label>
+        <textarea class="v2-textarea tr-params-mono" id="tr-param-spelling" rows="6" placeholder="mot mal transcrit -> correction&#10;renard -> Ronin&#10;Tam -> Tom"></textarea>
+        <span class="v2-hint">Format : <code>erreur -> correction</code> — remplace les mots <strong>après</strong> transcription. Plusieurs erreurs possibles : <code>renard, Renard -> Ronin</code></span>
+      </div>
+
+      <div class="tr-params-row">
+        <div class="v2-field">
+          <label class="v2-label" for="tr-param-delay">Délai entre fichiers (s)</label>
+          <input type="number" class="v2-input" id="tr-param-delay" value="5" min="1" max="60">
+          <span class="v2-hint">Pause entre chaque transcription (rate limit)</span>
+        </div>
+      </div>
+    </div>
+    <div class="tr-modal-actions">
+      <button type="button" class="v2-btn secondary" id="tr-params-cancel">Annuler</button>
+      <button type="button" class="v2-btn primary" id="tr-params-save">Enregistrer</button>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  // ===================================================================
+  // STATE
+  // ===================================================================
+  const state = {
+    currentPage: 0,
+    pageSize: parseInt(localStorage.getItem('lrt_per_page'), 10) || 10,
+    total: 0,
+    selectedIds: new Set(),
+    allFileIds: [],
+    sortField: 'audio_priority',
+    sortOrder: 'asc',
+    pollTimer: null,
+    filesCache: {},
+    openFileId: null,
+    audio: null,
+    miniAudio: new Audio(),
+    miniPlayingId: null,
+  };
+  state.miniAudio.addEventListener('ended', () => { state.miniPlayingId = null; updateMiniButtons(); });
+
+  // ===================================================================
+  // API helpers
+  // ===================================================================
+  async function apiGet(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r.json();
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: body === undefined ? 'null' : JSON.stringify(body),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((data && data.detail) || `POST ${url} -> ${r.status}`);
+    return data;
+  }
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+  function formatDuration(seconds) {
+    if (!seconds) return '—';
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = Math.round(seconds % 60);
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm' + String(s).padStart(2, '0') + 's';
+    return s + 's';
+  }
+  function formatBytes(bytes) {
+    if (!bytes) return '—';
+    const units = ['B', 'Ko', 'Mo', 'Go', 'To'];
+    const i = Math.floor(Math.log(bytes) / Math.log(1024));
+    return (bytes / Math.pow(1024, i)).toFixed(i > 1 ? 1 : 0) + ' ' + units[i];
+  }
+
+  let searchDebounce = null;
+  function debounceSearch(fn, delay) {
+    clearTimeout(searchDebounce);
+    searchDebounce = setTimeout(fn, delay || 300);
+  }
+
+  // ===================================================================
+  // Filters
+  // ===================================================================
+  async function loadFilters() {
+    try {
+      const data = await apiGet('/api/filters');
+      const dateSel = el('tr-filter-date');
+      (data.dates || []).forEach(d => {
+        const o = document.createElement('option'); o.value = d; o.textContent = d;
+        dateSel.appendChild(o);
+      });
+      const opSel = el('tr-filter-operator');
+      (data.operators || []).forEach(op => {
+        const o = document.createElement('option'); o.value = op; o.textContent = op;
+        opSel.appendChild(o);
+      });
+      const camSel = el('tr-filter-camera');
+      (data.cameras || []).forEach(c => {
+        const o = document.createElement('option'); o.value = c; o.textContent = c;
+        camSel.appendChild(o);
+      });
+    } catch (e) {
+      console.error('loadFilters failed', e);
+      window.v2.toast('Impossible de charger les filtres', 'danger');
+    }
+    loadFiles();
+    loadUsage();
+  }
+
+  // Seuls les fichiers déjà extraits sont éligibles à la transcription
+  // (patron _statusBuilder de la source : 'extract_done' + 'transcribe_' + statut optionnel).
+  function buildParams() {
+    const params = new URLSearchParams({
+      limit: state.pageSize,
+      offset: state.currentPage * state.pageSize,
+      sort: state.sortField,
+      order: state.sortOrder,
+    });
+    const search = el('tr-search-input').value.trim();
+    const date = el('tr-filter-date').value;
+    const op = el('tr-filter-operator').value;
+    const cam = el('tr-filter-camera').value;
+    const prio = el('tr-filter-priority').value;
+    const status = el('tr-filter-status').value;
+    if (search) params.set('search', search);
+    if (date) params.set('shoot_date', date);
+    if (op) params.set('operator', op);
+    if (cam) params.set('camera', cam);
+    if (prio) params.set('priority', prio);
+    const statusParts = ['extract_done'];
+    if (status) statusParts.push('transcribe_' + status);
+    params.set('status', statusParts.join(','));
+    return params;
+  }
+
+  // ===================================================================
+  // File listing
+  // ===================================================================
+  const PRIORITY_LABELS = { 1: 'P1', 2: 'P2', 3: 'P3', 4: 'P4', 5: 'P5' };
+  const PRIORITY_TONE = { 1: 'danger', 2: 'warn', 3: 'neutral', 4: 'neutral', 5: 'ok' };
+  const STATUS_LABELS = { pending: 'En attente', done: 'Transcrit', error: 'Erreur' };
+  const STATUS_TONE = { pending: 'neutral', done: 'ok', error: 'danger' };
+
+  async function loadFiles() {
+    const tbody = el('tr-files-tbody');
+    window.v2.loading(tbody.closest('.tr-table-wrap') || tbody, 'Chargement des fichiers…');
+    try {
+      const data = await apiGet('/api/files?' + buildParams());
+      state.total = data.total;
+      state.allFileIds = data.files.map(f => f.id);
+      data.files.forEach(f => { state.filesCache[f.id] = f; });
+      renderFilesTable(data.files);
+      updatePagination();
+      updateSortIndicators();
+      const allChecked = state.allFileIds.length > 0 && state.allFileIds.every(id => state.selectedIds.has(id));
+      el('tr-select-all').checked = allChecked;
+    } catch (e) {
+      console.error('loadFiles failed', e);
+      window.v2.error(tbody, 'Impossible de charger les fichiers.');
+    }
+  }
+
+  function renderFilesTable(files) {
+    const tbody = el('tr-files-tbody');
+    if (!files.length) {
+      tbody.innerHTML = '<tr><td colspan="11"><div class="v2-empty">Aucun fichier.</div></td></tr>';
+      return;
+    }
+    tbody.innerHTML = files.map(f => {
+      const checked = state.selectedIds.has(f.id) ? 'checked' : '';
+      const statusLabel = STATUS_LABELS[f.status_transcribe] || f.status_transcribe;
+      const statusTone = STATUS_TONE[f.status_transcribe] || 'neutral';
+      const prio = f.audio_priority != null ? PRIORITY_LABELS[f.audio_priority] : '—';
+      const prioTone = f.audio_priority != null ? PRIORITY_TONE[f.audio_priority] : 'neutral';
+      const selected = f.id === state.openFileId ? ' is-selected' : '';
+      const thumb = f.thumbnail_path
+        ? `<img src="/data/${escapeHtml(f.thumbnail_path)}" class="tr-thumb" loading="lazy" alt="">`
+        : `<span class="tr-no-thumb">—</span>`;
+      let audioUrl = '';
+      if (f.extract_path && f.extract_path.startsWith('EXTRACT/')) {
+        audioUrl = '/audio/' + f.extract_path.substring(8);
+      }
+      const miniPlayer = audioUrl
+        ? `<div class="tr-mini-player" data-role="mini-player">
+            <button type="button" class="tr-mini-btn" data-role="mini-play" data-url="${escapeHtml(audioUrl)}" aria-label="Lecture">▶</button>
+            <button type="button" class="tr-mini-btn" data-role="mini-stop" aria-label="Stop">■</button>
+          </div>`
+        : `<span class="v2-hint">—</span>`;
+      return `
+        <tr class="${selected}" data-file-id="${f.id}">
+          <td class="tr-check-col" data-role="check"><input type="checkbox" value="${f.id}" ${checked} aria-label="Sélectionner ${escapeHtml(f.filename)}"></td>
+          <td>${thumb}</td>
+          <td class="tr-filename-cell" title="${escapeHtml(f.rel_path)}">${escapeHtml(f.filename)}</td>
+          <td>${escapeHtml(f.shoot_date || '—')}</td>
+          <td>${escapeHtml(f.operator || '—')}</td>
+          <td>${escapeHtml(f.camera || '—')}</td>
+          <td>${f.duration_s ? formatDuration(f.duration_s) : '—'}</td>
+          <td><span class="v2-chip sm ${prioTone}">${prio}</span></td>
+          <td>${escapeHtml(f.transcript_language || '—')}</td>
+          <td><span class="v2-chip sm ${statusTone}">${escapeHtml(statusLabel)}</span></td>
+          <td data-role="ecoute">${miniPlayer}</td>
+        </tr>`;
+    }).join('');
+
+    tbody.querySelectorAll('tr[data-file-id]').forEach(tr => {
+      const id = parseInt(tr.getAttribute('data-file-id'), 10);
+      const checkbox = tr.querySelector('td[data-role="check"] input');
+      checkbox.addEventListener('click', (ev) => ev.stopPropagation());
+      checkbox.addEventListener('change', () => toggleFile(id, checkbox.checked));
+
+      const playBtn = tr.querySelector('[data-role="mini-play"]');
+      if (playBtn) {
+        playBtn.addEventListener('click', (ev) => { ev.stopPropagation(); miniPlay(id, playBtn.getAttribute('data-url')); });
+      }
+      const stopBtn = tr.querySelector('[data-role="mini-stop"]');
+      if (stopBtn) {
+        stopBtn.addEventListener('click', (ev) => { ev.stopPropagation(); miniStop(); });
+      }
+
+      tr.addEventListener('click', () => openDrawer(id));
+    });
+    updateMiniButtons();
+  }
+
+  function toggleFile(id, checked) {
+    if (checked) state.selectedIds.add(id); else state.selectedIds.delete(id);
+    const allChecked = state.allFileIds.length > 0 && state.allFileIds.every(fid => state.selectedIds.has(fid));
+    el('tr-select-all').checked = allChecked;
+    updateSummary();
+  }
+
+  el('tr-select-all').addEventListener('change', (ev) => {
+    const checked = ev.target.checked;
+    state.allFileIds.forEach(id => { if (checked) state.selectedIds.add(id); else state.selectedIds.delete(id); });
+    loadFiles();
+    updateSummary();
+  });
+
+  // ===================================================================
+  // Mini player
+  // ===================================================================
+  function miniPlay(fileId, url) {
+    if (state.miniPlayingId === fileId) {
+      if (state.miniAudio.paused) state.miniAudio.play(); else state.miniAudio.pause();
+      updateMiniButtons();
+      return;
+    }
+    state.miniAudio.pause();
+    state.miniAudio.src = url;
+    state.miniAudio.play();
+    state.miniPlayingId = fileId;
+    updateMiniButtons();
+  }
+  function miniStop() {
+    state.miniAudio.pause();
+    state.miniAudio.currentTime = 0;
+    state.miniPlayingId = null;
+    updateMiniButtons();
+  }
+  function updateMiniButtons() {
+    document.querySelectorAll('[data-role="mini-play"]').forEach(btn => {
+      const tr = btn.closest('tr[data-file-id]');
+      const id = tr ? parseInt(tr.getAttribute('data-file-id'), 10) : null;
+      const isPlaying = id === state.miniPlayingId && !state.miniAudio.paused;
+      btn.textContent = isPlaying ? '❙❙' : '▶';
+      btn.classList.toggle('is-playing', isPlaying);
+    });
+  }
+
+  // ===================================================================
+  // Sort
+  // ===================================================================
+  function updateSortIndicators() {
+    document.querySelectorAll('#tr-files-table th.is-sortable').forEach(th => {
+      th.innerHTML = th.textContent.replace(/\s*[▲▼]$/, '');
+      if (th.getAttribute('data-sort') === state.sortField) {
+        th.innerHTML += ' <span class="tr-sort-arrow">' + (state.sortOrder === 'asc' ? '▲' : '▼') + '</span>';
+      }
+    });
+  }
+  document.querySelectorAll('#tr-files-table th.is-sortable').forEach(th => {
+    th.addEventListener('click', () => {
+      const field = th.getAttribute('data-sort');
+      if (state.sortField === field) {
+        state.sortOrder = state.sortOrder === 'asc' ? 'desc' : 'asc';
+      } else {
+        state.sortField = field;
+        state.sortOrder = 'asc';
+      }
+      state.currentPage = 0;
+      loadFiles();
+    });
+  });
+
+  // ===================================================================
+  // Pagination (via v2.pagination — cf. shell.js)
+  // ===================================================================
+  function updatePagination() {
+    const totalPages = Math.max(1, Math.ceil(state.total / state.pageSize));
+    [el('tr-pagination-top'), el('tr-pagination-bottom')].forEach(container => {
+      if (!container) return;
+      window.v2.pagination(container, {
+        page: state.currentPage + 1,
+        pages: totalPages,
+        onGoto: (p) => { state.currentPage = Math.max(0, Math.min(p - 1, totalPages - 1)); loadFiles(); },
+      });
+    });
+  }
+
+  // ===================================================================
+  // Selection
+  // ===================================================================
+  async function selectAllFiltered() {
+    const params = buildParams();
+    params.set('limit', '10000');
+    params.set('offset', '0');
+    try {
+      const data = await apiGet('/api/files?' + params);
+      data.files.forEach(f => state.selectedIds.add(f.id));
+      loadFiles();
+      updateSummary();
+    } catch (e) {
+      console.error('selectAllFiltered failed', e);
+      window.v2.toast('Impossible de sélectionner les fichiers filtrés', 'danger');
+    }
+  }
+  function clearSelection() {
+    state.selectedIds.clear();
+    loadFiles();
+    updateSummary();
+  }
+  el('tr-btn-select-filtered').addEventListener('click', selectAllFiltered);
+  el('tr-btn-clear-selection').addEventListener('click', clearSelection);
+
+  // ===================================================================
+  // Usage counter (Gladia, cumulé)
+  // ===================================================================
+  async function loadUsage() {
+    try {
+      const data = await apiGet('/api/transcriber/usage');
+      el('tr-usage-hours').textContent = data.total_billed_h + 'h';
+      el('tr-usage-cost').textContent = data.cost_eur + ' €';
+      el('tr-usage-files').textContent = data.total_files;
+    } catch (e) {
+      console.error('loadUsage failed', e);
+    }
+  }
+
+  // ===================================================================
+  // Summary (sélection courante)
+  // ===================================================================
+  async function updateSummary() {
+    el('tr-sum-selected').textContent = state.selectedIds.size;
+    if (state.selectedIds.size === 0) {
+      el('tr-sum-pending').textContent = '0';
+      el('tr-sum-done').textContent = '0';
+      el('tr-sum-duration').textContent = '—';
+      el('tr-sum-estimate').textContent = '—';
+      return;
+    }
+    try {
+      const ids = Array.from(state.selectedIds).join(',');
+      const data = await apiGet('/api/transcriber/summary?file_ids=' + ids);
+      el('tr-sum-pending').textContent = data.pending;
+      el('tr-sum-done').textContent = data.already_done;
+      el('tr-sum-duration').textContent = formatDuration(data.duration);
+      el('tr-sum-estimate').textContent = data.estimated_cost_eur > 0 ? data.estimated_cost_eur + ' €' : '—';
+    } catch (e) {
+      console.error('updateSummary failed', e);
+    }
+  }
+
+  // ===================================================================
+  // Transcription
+  // ===================================================================
+  async function startTranscription() {
+    if (state.selectedIds.size === 0) {
+      window.v2.toast('Aucun fichier sélectionné.', 'warn');
+      return;
+    }
+
+    const skipDone = el('tr-skip-done').checked;
+    const ids = Array.from(state.selectedIds);
+
+    let summary;
+    try {
+      summary = await apiGet('/api/transcriber/summary?file_ids=' + ids.join(','));
+    } catch (e) {
+      console.error('transcriber/summary failed', e);
+      window.v2.toast('Impossible de calculer le résumé de la sélection', 'danger');
+      return;
+    }
+
+    if (skipDone && summary.pending === 0) {
+      window.v2.toast('Tous les fichiers sélectionnés sont déjà transcrits.', 'warn');
+      return;
+    }
+
+    const nbFiles = skipDone ? summary.pending : summary.count;
+    const ok = await window.v2.confirm({
+      title: 'Lancer la transcription ?',
+      message: `Lancer la transcription de ${nbFiles} fichier${nbFiles > 1 ? 's' : ''} ? Durée totale : ${formatDuration(summary.duration)}. Coût estimé : ${summary.estimated_cost_eur} € (tarif Gladia : 0.56 €/heure).`,
+      confirmLabel: 'Lancer',
+    });
+    if (!ok) return;
+
+    const btn = el('tr-btn-transcribe');
+    btn.disabled = true;
+    btn.textContent = 'Transcription en cours…';
+
+    try {
+      await apiPost('/api/transcriber/start', ids);
+      el('tr-progress-section').hidden = false;
+      startPolling();
+    } catch (e) {
+      console.error('startTranscription failed', e);
+      window.v2.toast('Impossible de démarrer la transcription', 'danger');
+      btn.disabled = false;
+      btn.textContent = 'Lancer la transcription';
+    }
+  }
+
+  function startPolling() {
+    if (state.pollTimer) clearInterval(state.pollTimer);
+    state.pollTimer = setInterval(pollProgress, 5000);
+  }
+
+  async function pollProgress() {
+    try {
+      const data = await apiGet('/api/transcriber/progress');
+      const pct = data.total > 0 ? Math.round((data.done / data.total) * 100) : 0;
+      el('tr-progress-fill').style.width = pct + '%';
+      el('tr-progress-text').textContent = data.done + ' / ' + data.total;
+      el('tr-progress-current').textContent = data.current ? data.current.split('/').pop() : '';
+
+      if (data.errors && data.errors.length > 0) {
+        el('tr-progress-errors').innerHTML = data.errors.slice(-10)
+          .map(e => `<div class="tr-progress-error-item">${escapeHtml(e)}</div>`).join('');
+      }
+
+      if (!data.running && data.total > 0) {
+        clearInterval(state.pollTimer);
+        state.pollTimer = null;
+        el('tr-btn-transcribe').disabled = false;
+        el('tr-btn-transcribe').textContent = 'Lancer la transcription';
+        loadFiles();
+        loadUsage();
+      }
+    } catch (e) {
+      console.error('pollProgress failed', e);
+    }
+  }
+
+  el('tr-btn-transcribe').addEventListener('click', startTranscription);
+
+  // ===================================================================
+  // Gladia params editor
+  // ===================================================================
+  async function openParamsEditor() {
+    try {
+      const data = await apiGet('/api/transcriber/params');
+      const p = data.params || {};
+      const g = data.gladia || {};
+
+      const langCfg = p.language_config || {};
+      const langs = langCfg.languages || [];
+      el('tr-param-language').value = langs.length > 0 ? langs[0] : '';
+      el('tr-param-code-switching').value = langCfg.code_switching === true ? 'true' : 'false';
+
+      el('tr-param-diarization').value = p.diarization === true ? 'true' : 'false';
+      const diarCfg = p.diarization_config || {};
+      el('tr-param-diar-enhanced').value = diarCfg.enhanced === true ? 'true' : 'false';
+      el('tr-param-diar-min').value = diarCfg.min_speakers || '';
+      el('tr-param-diar-max').value = diarCfg.max_speakers || '';
+
+      el('tr-param-name-consistency').value = p.name_consistency === true ? 'true' : 'false';
+      el('tr-param-summarization').value = p.summarization === true ? 'true' : 'false';
+      el('tr-param-sentiment').value = p.sentiment_analysis === true ? 'true' : 'false';
+      el('tr-param-subtitles').value = p.subtitles === true ? 'true' : 'false';
+      el('tr-param-punctuation').value = p.punctuation_enhanced === true ? 'true' : 'false';
+
+      // Vocabulary
+      const vocabEnabled = p.custom_vocabulary === true;
+      const vocabCfg = p.custom_vocabulary_config || {};
+      if (vocabEnabled && vocabCfg.vocabulary && vocabCfg.vocabulary.length > 0) {
+        const lines = vocabCfg.vocabulary.map(v => {
+          if (typeof v === 'string') return v + ' | 0.5';
+          const intensity = v.intensity != null ? v.intensity : 0.5;
+          return v.value + ' | ' + intensity;
+        });
+        el('tr-param-vocabulary').value = lines.join('\n');
+        el('tr-vocab-count').textContent = '(' + vocabCfg.vocabulary.length + ' mots)';
+      } else {
+        el('tr-param-vocabulary').value = '';
+        el('tr-vocab-count').textContent = '';
+      }
+
+      // Spelling
+      const spellingEnabled = p.custom_spelling === true;
+      const spellingCfg = p.custom_spelling_config || {};
+      const spellingDict = spellingCfg.spelling_dictionary || {};
+      const spellingKeys = Object.keys(spellingDict);
+      if (spellingEnabled && spellingKeys.length > 0) {
+        const lines = spellingKeys.map(target => {
+          const originals = spellingDict[target];
+          return (Array.isArray(originals) ? originals.join(', ') : originals) + ' -> ' + target;
+        });
+        el('tr-param-spelling').value = lines.join('\n');
+        el('tr-spelling-count').textContent = '(' + spellingKeys.length + ' règles)';
+      } else {
+        el('tr-param-spelling').value = '';
+        el('tr-spelling-count').textContent = '';
+      }
+
+      el('tr-param-delay').value = g.delay_between_s || 5;
+    } catch (e) {
+      console.error('openParamsEditor failed', e);
+      window.v2.toast('Impossible de charger les paramètres Gladia', 'danger');
+    }
+
+    el('tr-params-backdrop').classList.add('is-open');
+    document.body.style.overflow = 'hidden';
+  }
+
+  function closeParamsEditor() {
+    el('tr-params-backdrop').classList.remove('is-open');
+    document.body.style.overflow = '';
+  }
+
+  async function saveParams() {
+    const lang = el('tr-param-language').value;
+    const codeSwitching = el('tr-param-code-switching').value === 'true';
+    const diarization = el('tr-param-diarization').value === 'true';
+    const diarEnhanced = el('tr-param-diar-enhanced').value === 'true';
+    const diarMin = el('tr-param-diar-min').value;
+    const diarMax = el('tr-param-diar-max').value;
+    const nameConsistency = el('tr-param-name-consistency').value === 'true';
+    const summarization = el('tr-param-summarization').value === 'true';
+    const sentiment = el('tr-param-sentiment').value === 'true';
+    const subtitles = el('tr-param-subtitles').value === 'true';
+    const punctuation = el('tr-param-punctuation').value === 'true';
+    const vocabText = el('tr-param-vocabulary').value.trim();
+    const delay = parseInt(el('tr-param-delay').value, 10) || 5;
+
+    const params = {};
+
+    const langConfig = {};
+    if (lang) langConfig.languages = [lang];
+    langConfig.code_switching = codeSwitching;
+    params.language_config = langConfig;
+
+    params.diarization = diarization;
+    if (diarization) {
+      const diarConfig = { enhanced: diarEnhanced };
+      if (diarMin) diarConfig.min_speakers = parseInt(diarMin, 10);
+      if (diarMax) diarConfig.max_speakers = parseInt(diarMax, 10);
+      params.diarization_config = diarConfig;
+    }
+
+    params.name_consistency = nameConsistency;
+    params.summarization = summarization;
+    if (summarization) params.summarization_config = { type: 'general' };
+    params.sentiment_analysis = sentiment;
+    params.subtitles = subtitles;
+    if (subtitles) params.subtitles_config = { formats: ['srt'] };
+    params.punctuation_enhanced = punctuation;
+    params.sentences = true;
+
+    // Vocabulary
+    params.custom_vocabulary = !!vocabText;
+    if (vocabText) {
+      const lines = vocabText.split('\n').map(l => l.trim()).filter(Boolean);
+      const vocabulary = lines.map(line => {
+        const parts = line.split('|');
+        const value = parts[0].trim();
+        const intensity = parts.length > 1 ? parseFloat(parts[1].trim()) : 0.4;
+        return {
+          value: value,
+          intensity: isNaN(intensity) ? 0.4 : Math.max(0.1, Math.min(0.5, intensity)),
+          language: 'fr',
+        };
+      }).filter(v => v.value);
+      params.custom_vocabulary_config = { vocabulary: vocabulary, default_intensity: 0.3 };
+    }
+
+    // Spelling
+    const spellingText = el('tr-param-spelling').value.trim();
+    params.custom_spelling = !!spellingText;
+    if (spellingText) {
+      const lines = spellingText.split('\n').map(l => l.trim()).filter(Boolean);
+      const spellingDictionary = {};
+      lines.forEach(line => {
+        const parts = line.split('->');
+        if (parts.length < 2) return;
+        const originals = parts[0].split(',').map(o => o.trim()).filter(Boolean);
+        const target = parts[1].trim();
+        if (!originals.length || !target) return;
+        if (spellingDictionary[target]) {
+          spellingDictionary[target] = spellingDictionary[target].concat(originals);
+        } else {
+          spellingDictionary[target] = originals;
+        }
+      });
+      params.custom_spelling_config = { spelling_dictionary: spellingDictionary };
+    }
+
+    try {
+      await apiPost('/api/transcriber/params', { params: params, delay_between_s: delay });
+      closeParamsEditor();
+      window.v2.toast('Paramètres sauvegardés', 'ok');
+    } catch (e) {
+      console.error('saveParams failed', e);
+      window.v2.toast('Erreur : ' + e.message, 'danger');
+    }
+  }
+
+  el('tr-btn-params').addEventListener('click', openParamsEditor);
+  el('tr-params-close').addEventListener('click', closeParamsEditor);
+  el('tr-params-cancel').addEventListener('click', closeParamsEditor);
+  el('tr-params-save').addEventListener('click', saveParams);
+  el('tr-params-backdrop').addEventListener('click', (e) => { if (e.target === el('tr-params-backdrop')) closeParamsEditor(); });
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && el('tr-params-backdrop').classList.contains('is-open')) closeParamsEditor();
+  });
+
+  // ===================================================================
+  // Detail drawer (patron repris d'extract.html)
+  // ===================================================================
+  const CLAIM_TYPE_LABELS = {
+    'camera_operator': 'Opérateur caméra', 'camera_type': 'Type de caméra',
+    'shoot_date': 'Date de tournage', 'duration_seconds': 'Durée', 'language': 'Langue',
+    'initial_priority': 'Priorité initiale', 'rush_type': 'Type de rush',
+    'narrative_score': 'Score narratif', 'content_quality': 'Qualité du contenu',
+    'editorial_rec': 'Recommandation éditoriale', 'person_present': 'Personnes présentes',
+    'emotion': 'Émotions', 'location': 'Lieux', 'key_moment': 'Moments clés',
+    'speaker_identity': 'Identité locuteur', 'correlated_with': 'Corrélations',
+    'rush_context': 'Contexte du rush',
+  };
+  function statusBadge(status) {
+    if (!status) return '—';
+    const label = { done: 'OK', pending: 'En attente', error: 'Erreur' }[status] || status;
+    const tone = { done: 'ok', pending: 'neutral', error: 'danger' }[status] || 'neutral';
+    return `<span class="v2-chip sm ${tone}">${escapeHtml(label)}</span>`;
+  }
+
+  async function openDrawer(fileId) {
+    state.openFileId = fileId;
+    document.querySelectorAll('#tr-files-table tr[data-file-id]').forEach(tr => {
+      tr.classList.toggle('is-selected', parseInt(tr.getAttribute('data-file-id'), 10) === fileId);
+    });
+
+    let file = state.filesCache[fileId];
+    if (!file) {
+      try { file = await apiGet('/api/files/' + fileId); state.filesCache[fileId] = file; }
+      catch (e) { window.v2.toast('Impossible de charger ce fichier', 'danger'); return; }
+    }
+
+    el('tr-drawer-title').textContent = file.filename;
+    renderInfoTab(file);
+    renderClaimsTab(fileId);
+    renderTranscriptTab(fileId, file);
+    switchTab('info');
+
+    el('tr-drawer-backdrop').classList.add('is-open');
+    el('tr-drawer').classList.add('is-open');
+  }
+
+  function closeDrawer() {
+    state.openFileId = null;
+    el('tr-drawer-backdrop').classList.remove('is-open');
+    el('tr-drawer').classList.remove('is-open');
+    document.querySelectorAll('#tr-files-table tr.is-selected').forEach(tr => tr.classList.remove('is-selected'));
+    if (state.audio) { state.audio.pause(); state.audio.src = ''; state.audio = null; }
+  }
+  el('tr-drawer-close').addEventListener('click', closeDrawer);
+  el('tr-drawer-backdrop').addEventListener('click', closeDrawer);
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeDrawer(); });
+
+  function switchTab(tab) {
+    document.querySelectorAll('.tr-drawer-tab').forEach(b => b.classList.toggle('is-active', b.getAttribute('data-tab') === tab));
+    ['info', 'claims', 'transcript'].forEach(t => { el('tr-tab-' + t).hidden = t !== tab; });
+  }
+  document.querySelectorAll('.tr-drawer-tab').forEach(btn => {
+    btn.addEventListener('click', () => switchTab(btn.getAttribute('data-tab')));
+  });
+
+  function renderInfoTab(f) {
+    const rows = [
+      ['Fichier', escapeHtml(f.filename)],
+      ['Chemin', `<span style="font-size:11px; word-break:break-all;">${escapeHtml(f.rel_path)}</span>`],
+      ['Opérateur', escapeHtml(f.operator || '—')],
+      ['Caméra', escapeHtml(f.camera || '—')],
+      ['Date', escapeHtml(f.shoot_date || '—')],
+      ['Durée', f.duration_s ? formatDuration(f.duration_s) : '—'],
+      ['Résolution', escapeHtml(f.video_resolution || '—')],
+      ['Audio', f.audio_channels ? f.audio_channels + ' canaux' : 'Aucun'],
+      ['Langue', escapeHtml(f.transcript_language || '—')],
+      ['Taille', f.file_size_bytes ? formatBytes(f.file_size_bytes) : '—'],
+      ['Indexation', statusBadge(f.status_index)],
+      ['Analyse', statusBadge(f.status_analyze)],
+      ['Extraction', statusBadge(f.status_extract)],
+      ['Transcription', statusBadge(f.status_transcribe)],
+    ];
+    el('tr-tab-info').innerHTML = '<div class="tr-info-grid">' +
+      rows.map(([label, value]) => `<div class="tr-info-label">${label}</div><div class="tr-info-value">${value}</div>`).join('') +
+      '</div>';
+  }
+
+  async function renderClaimsTab(fileId) {
+    const container = el('tr-tab-claims');
+    window.v2.loading(container, 'Chargement des claims…');
+    try {
+      const data = await apiGet('/api/files/' + fileId + '/claims');
+      if (!data.total) { window.v2.empty(container, 'Aucun claim pour ce fichier.'); return; }
+      let html = '';
+      for (const claimType in data.groups) {
+        const label = CLAIM_TYPE_LABELS[claimType] || claimType;
+        const claims = data.groups[claimType];
+        html += `<div class="tr-claim-group"><div class="tr-claim-group-title">${escapeHtml(label)} (${claims.length})</div>`;
+        claims.forEach(c => {
+          const value = c.value_text || (c.value_int != null ? String(c.value_int) : '') || (c.value_float != null ? String(c.value_float) : '') || '—';
+          const conf = Math.round((c.confidence || 0) * 100);
+          const confTone = conf >= 80 ? 'ok' : conf >= 50 ? 'warn' : 'danger';
+          let actions = '';
+          if (c.status === 'auto') {
+            actions = `<div class="tr-claim-actions">
+              <button type="button" class="v2-btn v2-btn-sm ok-soft" data-claim-action="confirm" data-claim-id="${c.id}" aria-label="Confirmer">✓</button>
+              <button type="button" class="v2-btn v2-btn-sm danger-soft" data-claim-action="reject" data-claim-id="${c.id}" aria-label="Rejeter">✕</button>
+            </div>`;
+          } else {
+            actions = `<span class="v2-chip sm ${c.status === 'confirmed' ? 'ok' : 'danger'}">${c.status === 'confirmed' ? 'Confirmé' : 'Rejeté'}</span>`;
+          }
+          html += `<div class="tr-claim-item">
+            <span class="tr-claim-value">${escapeHtml(value)}</span>
+            <span class="v2-chip sm neutral">${escapeHtml(c.source_type)}</span>
+            <span class="v2-chip sm ${confTone}">${conf}%</span>
+            ${actions}
+          </div>`;
+        });
+        html += '</div>';
+      }
+      container.innerHTML = html;
+      container.querySelectorAll('[data-claim-action]').forEach(btn => {
+        btn.addEventListener('click', () => validateClaim(fileId, parseInt(btn.getAttribute('data-claim-id'), 10), btn.getAttribute('data-claim-action')));
+      });
+    } catch (e) {
+      console.error('renderClaimsTab failed', e);
+      window.v2.error(container, 'Impossible de charger les claims.');
+    }
+  }
+
+  async function validateClaim(fileId, claimId, action) {
+    try {
+      const data = await apiPost('/api/claims/' + claimId + '/validate', { action });
+      if (data.status === 'ok') {
+        window.v2.toast(action === 'confirm' ? 'Claim confirmé' : 'Claim rejeté', 'ok');
+        renderClaimsTab(fileId);
+      }
+    } catch (e) {
+      console.error('validateClaim failed', e);
+      window.v2.toast('Erreur lors de la validation du claim', 'danger');
+    }
+  }
+
+  function formatTimestamp(seconds) {
+    if (seconds == null) return '';
+    const m = Math.floor(seconds / 60), s = Math.floor(seconds % 60);
+    return m + ':' + String(s).padStart(2, '0');
+  }
+
+  async function renderTranscriptTab(fileId, file) {
+    const container = el('tr-tab-transcript');
+    if (file.status_transcribe !== 'done') {
+      window.v2.empty(container, 'Fichier non transcrit.');
+      return;
+    }
+    window.v2.loading(container, 'Chargement de la transcription…');
+    try {
+      const data = await apiGet('/api/transcriber/detail/' + fileId);
+      let html = '';
+      const meta = [];
+      if (data.transcript_language) meta.push('Langue : ' + data.transcript_language);
+      if (data.language_confidence != null) meta.push('Confiance : ' + Math.round(data.language_confidence * 100) + '%');
+      if (data.speaker_count) meta.push(data.speaker_count + ' locuteur' + (data.speaker_count > 1 ? 's' : ''));
+      if (meta.length) html += `<div class="tr-transcript-meta">${escapeHtml(meta.join(' — '))}</div>`;
+
+      if (data.summary) {
+        html += `<div class="tr-info-label" style="margin-bottom:4px;">Résumé</div>
+          <div class="v2-card pad-sm" style="margin-bottom: var(--sp-4); font-size: var(--fs-sm);">${escapeHtml(typeof data.summary === 'string' ? data.summary : JSON.stringify(data.summary))}</div>`;
+      }
+
+      if (data.audio_url) {
+        html += `<div class="tr-audio-player"><audio id="tr-detail-audio" controls preload="metadata" src="${escapeHtml(data.audio_url)}"></audio></div>`;
+      }
+
+      const utterances = data.utterances || [];
+      if (utterances.length) {
+        html += utterances.map(u => {
+          const time = formatTimestamp(u.start) + ' → ' + formatTimestamp(u.end);
+          const speaker = u.speaker != null ? 'Locuteur ' + u.speaker : '';
+          const conf = u.confidence != null ? `<span class="v2-mono v2-tnum" style="font-size:10px; margin-left:4px; color:var(--text-4);">${Math.round(u.confidence * 100)}%</span>` : '';
+          return `<div class="tr-utterance" data-start="${u.start}">
+            <div class="tr-utterance-meta">${escapeHtml(speaker)} <span class="v2-mono v2-tnum">${time}</span>${conf}</div>
+            <div class="tr-utterance-text">${escapeHtml(u.text)}</div>
+          </div>`;
+        }).join('');
+      } else if (data.full_transcript) {
+        html += `<div style="white-space:pre-wrap;">${escapeHtml(data.full_transcript)}</div>`;
+      } else {
+        html += '<div class="v2-hint">Aucune transcription disponible.</div>';
+      }
+
+      container.innerHTML = html;
+      state.audio = el('tr-detail-audio');
+      container.querySelectorAll('.tr-utterance').forEach(row => {
+        row.addEventListener('click', () => {
+          const start = parseFloat(row.getAttribute('data-start'));
+          if (state.audio && state.audio.src) { state.audio.currentTime = start; state.audio.play(); }
+        });
+      });
+    } catch (e) {
+      console.error('renderTranscriptTab failed', e);
+      window.v2.error(container, 'Impossible de charger la transcription.');
+    }
+  }
+
+  // ===================================================================
+  // Events — search & filters
+  // ===================================================================
+  el('tr-search-input').addEventListener('input', () => {
+    debounceSearch(() => { state.currentPage = 0; loadFiles(); });
+  });
+  ['tr-filter-date', 'tr-filter-operator', 'tr-filter-camera', 'tr-filter-priority', 'tr-filter-status'].forEach(id => {
+    el(id).addEventListener('change', () => { state.currentPage = 0; loadFiles(); });
+  });
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  loadFilters();
+
+})();
+</script>
+{% endblock %}

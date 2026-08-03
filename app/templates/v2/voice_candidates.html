@@ -1,0 +1,689 @@
+{% extends "v2/base.html" %}
+
+{#
+  voice_candidates.html — Candidats multiples (conflits).
+  Vue par conflit : speakers qui matchent plusieurs personnes connues.
+  L'utilisateur choisit laquelle, ou rejette toutes les options.
+
+  Classes :
+    - .v2-*  → primitives réutilisées (card, chip, button, filter-panel, stats)
+    - .vc-*  → spécifiques à cette page (conflict, match, etc.)
+
+  Data mock : les conflits sont définis dans <script id="vc-data"> — inchangé
+  par rapport à la source EditMind_v0 (page sans appel API réel, portage
+  fidèle : pas d'endpoint /api/voice-id/* pour les conflits à ce jour).
+  localStorage :
+    - em2:voice-candidates:decisions  (map conflictId → personName | '__reject')
+    - em2:voice-candidates:filters    (filtres persistés)
+#}
+
+{% block title %}Candidats multiples — Vocale{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/voice_candidates.css">
+{% endblock %}
+
+{% block content %}
+<div class="vc-page">
+
+  {# ============ PAGE TITLE ============ #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-voice">
+        <span class="vc-eyebrow-dot"></span>
+        Empreinte vocale
+      </div>
+      <h1 class="v2-page-heading">Candidats multiples</h1>
+      <p class="v2-page-subtitle">
+        Arbitrez les speakers qui matchent plusieurs personnes. Choisissez la bonne — ou rejetez-les toutes si aucun ne correspond.
+      </p>
+    </div>
+    <div class="v2-page-actions">
+      <button type="button" class="v2-btn ghost v2-btn-md" id="vc-filter-toggle" aria-expanded="false">
+        <span class="v2-btn-icon">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h14l-5.5 7V16l-3-1.5V11L3 4z"/></svg>
+        </span>
+        <span>Filtres</span>
+        <span class="vc-filter-badge" id="vc-filter-badge" hidden>0</span>
+      </button>
+    </div>
+  </div>
+
+  {# ============ FILTER PANEL (hidden by default) ============ #}
+  <div class="v2-filter-panel" id="vc-filter-panel" hidden>
+    <div class="v2-filter-head">
+      <span class="v2-filter-head-icon">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h14l-5.5 7V16l-3-1.5V11L3 4z"/></svg>
+      </span>
+      <strong class="v2-filter-head-title">Filtres</strong>
+      <span class="v2-filter-head-badge" id="vc-filter-active-badge" hidden>0 actif</span>
+      <span class="v2-filter-head-spacer"></span>
+      <span class="v2-filter-head-count" id="vc-filter-result-count">0 conflit</span>
+      <button type="button" class="v2-filter-head-reset" id="vc-filter-reset" hidden>Réinitialiser</button>
+      <button type="button" class="v2-filter-head-close" id="vc-filter-close" aria-label="Fermer">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l10 10M15 5L5 15"/></svg>
+      </button>
+    </div>
+    <div class="v2-filter-body" id="vc-filter-body">
+      {# Rempli par JS : day, operators, cameras, persons, scoreMin #}
+    </div>
+  </div>
+
+  {# ============ STATS BAR (preset validation) ============ #}
+  {% include "v2/_stats_bar.html" with context %}
+
+  {# ============ CONFLICTS LIST ============ #}
+  <div class="vc-conflicts" id="vc-conflicts">
+    {# Rempli par JS depuis window.VC_DATA.conflicts #}
+  </div>
+
+</div>
+
+{# ==============================================================
+   Mock data (remplacera ensuite les vraies données API)
+   ============================================================== #}
+<script type="application/json" id="vc-data">
+{
+  "filters": {
+    "days": [
+      {"id": "j0", "label": "J0"},
+      {"id": "j1", "label": "J1"},
+      {"id": "j2", "label": "J2"},
+      {"id": "j3", "label": "J3"},
+      {"id": "j4", "label": "J4"},
+      {"id": "j5", "label": "J5"},
+      {"id": "j6", "label": "J6"},
+      {"id": "j7", "label": "J7"}
+    ],
+    "operators": [
+      {"id": "nicolas-09", "label": "Nicolas"},
+      {"id": "allan-76", "label": "Allan"},
+      {"id": "robin-34", "label": "Robin"},
+      {"id": "javier-55", "label": "Javier"},
+      {"id": "pierrick-38", "label": "Pierrick"}
+    ],
+    "cameras": [
+      {"id": "dji-action-6", "label": "DJI Action 6"},
+      {"id": "insta360", "label": "Insta360"},
+      {"id": "ronin-4d", "label": "Ronin 4D"},
+      {"id": "a7s3", "label": "A7S3"},
+      {"id": "iphone", "label": "iPhone"}
+    ],
+    "persons": [
+      {"id": "9",  "label": "Nicolas",  "count": 113},
+      {"id": "76", "label": "Allan",    "count": 101},
+      {"id": "12", "label": "Tom",      "count": 88},
+      {"id": "21", "label": "Remi",     "count": 59},
+      {"id": "34", "label": "Robin",    "count": 58},
+      {"id": "45", "label": "Etienne",  "count": 55},
+      {"id": "75", "label": "Thomas",   "count": 52},
+      {"id": "38", "label": "Pierrick", "count": 38}
+    ]
+  },
+  "conflicts": [
+    {
+      "id": "sp_003",
+      "speaker": "SPEAKER_03",
+      "filename": "DJI_20260203143012.MP4",
+      "operator": "Nicolas",
+      "date": "3 fév",
+      "dayId": "j2",
+      "operatorId": "nicolas-09",
+      "cameraId": "dji-action-6",
+      "duration": "18s",
+      "matches": [
+        {"personId": "9",  "personName": "Participant E", "number": 9,    "totalValidated": 69,  "score": 72},
+        {"personId": "76", "personName": "Participant A",   "number": 76,   "totalValidated": 264, "score": 68},
+        {"personId": "12", "personName": "Organizer A",     "number": null, "totalValidated": 140, "score": 58}
+      ]
+    },
+    {
+      "id": "sp_007",
+      "speaker": "SPEAKER_07",
+      "filename": "DJI_20260205091221.MP4",
+      "operator": "Allan",
+      "date": "5 fév",
+      "dayId": "j4",
+      "operatorId": "allan-76",
+      "cameraId": "dji-action-6",
+      "duration": "24s",
+      "matches": [
+        {"personId": "12", "personName": "Organizer A",       "number": null, "totalValidated": 140, "score": 64},
+        {"personId": "38", "personName": "Participant K", "number": 38,   "totalValidated": 21,  "score": 59},
+        {"personId": "45", "personName": "Operator A","number": null, "totalValidated": 80,  "score": 51},
+        {"personId": "75", "personName": "Thomas WOOG",      "number": 75,   "totalValidated": 27,  "score": 44}
+      ]
+    },
+    {
+      "id": "sp_012",
+      "speaker": "SPEAKER_12",
+      "filename": "DJI_20260207163914.MP4",
+      "operator": "Robin",
+      "date": "7 fév",
+      "dayId": "j6",
+      "operatorId": "robin-34",
+      "cameraId": "insta360",
+      "duration": "9s",
+      "matches": [
+        {"personId": "34", "personName": "Robin SCHNEEBERGER", "number": null, "totalValidated": 15, "score": 55},
+        {"personId": "61", "personName": "Luca FERRARI",       "number": 61,   "totalValidated": 18, "score": 49}
+      ]
+    },
+    {
+      "id": "sp_018",
+      "speaker": "SPEAKER_18",
+      "filename": "DJI_20260208102155.MP4",
+      "operator": "Allan",
+      "date": "8 fév",
+      "dayId": "j7",
+      "operatorId": "allan-76",
+      "cameraId": "ronin-4d",
+      "duration": "12s",
+      "matches": [
+        {"personId": "21", "personName": "Rémi CHAPEAUBLANC", "number": null, "totalValidated": 93, "score": 62},
+        {"personId": "45", "personName": "Operator A", "number": null, "totalValidated": 80, "score": 54},
+        {"personId": "12", "personName": "Organizer A",        "number": null, "totalValidated": 140,"score": 47}
+      ]
+    },
+    {
+      "id": "sp_022",
+      "speaker": "SPEAKER_22",
+      "filename": "DJI_20260201143022.MP4",
+      "operator": "Nicolas",
+      "date": "1 fév",
+      "dayId": "j0",
+      "operatorId": "nicolas-09",
+      "cameraId": "iphone",
+      "duration": "6s",
+      "matches": [
+        {"personId": "55", "personName": "Operator E", "number": null, "totalValidated": 26, "score": 42},
+        {"personId": "61", "personName": "Luca FERRARI",    "number": 61,   "totalValidated": 18, "score": 39}
+      ]
+    },
+    {
+      "id": "sp_031",
+      "speaker": "SPEAKER_31",
+      "filename": "DJI_20260204180711.MP4",
+      "operator": "Pierrick",
+      "date": "4 fév",
+      "dayId": "j3",
+      "operatorId": "pierrick-38",
+      "cameraId": "a7s3",
+      "duration": "31s",
+      "matches": [
+        {"personId": "76", "personName": "Participant A",    "number": 76,   "totalValidated": 264, "score": 67},
+        {"personId": "9",  "personName": "Participant E",  "number": 9,    "totalValidated": 69,  "score": 61},
+        {"personId": "75", "personName": "Thomas WOOG",     "number": 75,   "totalValidated": 27,  "score": 52}
+      ]
+    }
+  ]
+}
+</script>
+{% endblock %}
+
+{% block scripts %}
+<script>
+/* ============================================================
+   voice_candidates — arbitrage des conflits multi-personnes
+   ============================================================ */
+(function () {
+  'use strict';
+
+  // ---- Constants ----
+  const DECISIONS_KEY = 'em2:voice-candidates:decisions';
+  const FILTERS_KEY   = 'em2:voice-candidates:filters';
+  const REJECT        = '__reject';
+
+  // ---- DOM refs ----
+  const listEl       = document.getElementById('vc-conflicts');
+  const filterBtn    = document.getElementById('vc-filter-toggle');
+  const filterPanel  = document.getElementById('vc-filter-panel');
+  const filterBody   = document.getElementById('vc-filter-body');
+  const filterClose  = document.getElementById('vc-filter-close');
+  const filterReset  = document.getElementById('vc-filter-reset');
+  const filterBadge  = document.getElementById('vc-filter-badge');
+  const filterActive = document.getElementById('vc-filter-active-badge');
+  const resultCount  = document.getElementById('vc-filter-result-count');
+
+  // ---- Data ----
+  const dataEl = document.getElementById('vc-data');
+  let DATA;
+  try { DATA = JSON.parse(dataEl.textContent); }
+  catch (e) { console.error('[vc] invalid data', e); return; }
+
+  const FILTER_META = DATA.filters;
+  const CONFLICTS   = DATA.conflicts;
+
+  // ---- State (persisted) ----
+  function loadJSON(k, def) {
+    try { const v = localStorage.getItem(k); return v == null ? def : JSON.parse(v); }
+    catch { return def; }
+  }
+  function saveJSON(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); } catch {}
+  }
+
+  let decisions = loadJSON(DECISIONS_KEY, {}) || {};
+
+  const defaultFilters = () => ({
+    days:      FILTER_META.days.map(o => o.id),
+    operators: FILTER_META.operators.map(o => o.id),
+    cameras:   FILTER_META.cameras.map(o => o.id),
+    persons:   FILTER_META.persons.map(o => o.id),
+    scoreMin:  0,
+  });
+
+  let filters = loadJSON(FILTERS_KEY, null);
+  if (!filters || typeof filters !== 'object') filters = defaultFilters();
+  // Ensure keys
+  filters = Object.assign(defaultFilters(), filters);
+
+  let mediaOpen = {}; // conflictId → bool (in-memory only)
+
+  // ---- Utils ----
+  function escapeHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, s => ({
+      '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;',
+    }[s]));
+  }
+  function scoreTone(s) {
+    if (s >= 60) return 'ok';
+    if (s >= 45) return 'warn';
+    return 'danger';
+  }
+
+  // ---- Icons (minimal inline SVG, matches icons.jsx) ----
+  const ICON = {
+    file:   '<svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2.5h7l5 5v10H4V2.5z"/><path d="M11 2.5V8h5"/></svg>',
+    play:   '<svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4v12l10-6-10-6Z" fill="currentColor"/></svg>',
+    minus:  '<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12"/></svg>',
+    check:  '<svg width="10" height="10" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10.5 8 14.5 16 6.5"/></svg>',
+    x:      '<svg width="10" height="10" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l10 10M15 5L5 15"/></svg>',
+    xSm:    '<svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M5 5l10 10M15 5L5 15"/></svg>',
+    wave:   '<svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M2 10h1M5 6v8M8 3v14M11 6v8M14 7v6M17 9v2"/></svg>',
+    time:   '<svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="10" r="7.5"/><path d="M10 5.5V10l3 1.8"/></svg>',
+    user:   '<svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="10" cy="7" r="3"/><path d="M3 17.5a7 7 0 0 1 14 0"/></svg>',
+    video:  '<svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="5" width="11" height="10" rx="2"/><path d="m13 10 5-3v6l-5-3Z" fill="currentColor" stroke="none"/></svg>',
+    people: '<svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="7.5" cy="7" r="3"/><path d="M2 17a5.5 5.5 0 0 1 11 0"/><circle cx="14.5" cy="7.5" r="2.5"/><path d="M13 17h5a3 3 0 0 0-1.5-2.6"/></svg>',
+    spark:  '<svg width="11" height="11" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3"/><path d="m5 5 1.8 1.8M13.2 13.2l1.8 1.8M15 5l-1.8 1.8M6.8 13.2 5 15"/></svg>',
+  };
+
+  // ---- Avatar helpers ----
+  function avatarHue(name) {
+    if (!name) return 80;
+    let sum = 0;
+    for (let i = 0; i < name.length; i++) sum = (sum + name.charCodeAt(i)) | 0;
+    return ((sum % 360) + 360) % 360;
+  }
+  function avatarHtml(name, number, size) {
+    size = size || 36;
+    const isBib = number != null;
+    const label = isBib ? String(number)
+      : (name || '?').split(/\s+/).filter(Boolean).slice(0,2).map(w => w[0]).join('').toUpperCase();
+    if (isBib) {
+      const longCls = label.length >= 3 ? ' is-long' : '';
+      const sizeCls = size >= 48 ? 'v2-avatar-lg' : (size >= 36 ? 'v2-avatar-md' : 'v2-avatar-sm');
+      return `<div class="v2-avatar bib ${sizeCls}${longCls}" style="width:${size}px;height:${size}px;">${escapeHtml(label)}</div>`;
+    }
+    const hue = avatarHue(name);
+    const sizeCls = size >= 48 ? 'v2-avatar-lg' : (size >= 36 ? 'v2-avatar-md' : 'v2-avatar-sm');
+    return `<div class="v2-avatar initials ${sizeCls}" style="width:${size}px;height:${size}px;--av-hue:${hue};">${escapeHtml(label)}</div>`;
+  }
+
+  // =========================================================
+  // FILTERING
+  // =========================================================
+  function filteredConflicts() {
+    return CONFLICTS.filter(c => {
+      if (c.dayId && filters.days.indexOf(c.dayId) < 0) return false;
+      if (c.operatorId && filters.operators.indexOf(c.operatorId) < 0) return false;
+      if (c.cameraId && filters.cameras.indexOf(c.cameraId) < 0) return false;
+      // person filter : at least one match must belong to selected persons
+      const anyPerson = c.matches.some(m => filters.persons.indexOf(String(m.personId)) >= 0);
+      if (!anyPerson) return false;
+      // score min : top match must reach threshold
+      const topScore = c.matches.length ? c.matches[0].score : 0;
+      if (topScore < filters.scoreMin) return false;
+      return true;
+    });
+  }
+
+  function activeFilterCount() {
+    let n = 0;
+    if (filters.days.length      < FILTER_META.days.length)      n++;
+    if (filters.operators.length < FILTER_META.operators.length) n++;
+    if (filters.cameras.length   < FILTER_META.cameras.length)   n++;
+    if (filters.persons.length   < FILTER_META.persons.length)   n++;
+    if (filters.scoreMin > 0) n++;
+    return n;
+  }
+
+  // =========================================================
+  // RENDERING — conflicts list
+  // =========================================================
+  function renderList() {
+    const items = filteredConflicts();
+
+    // update result count & filter badge
+    if (resultCount) {
+      const s = items.length === 1 ? '' : 's';
+      resultCount.textContent = items.length + ' conflit' + s;
+    }
+    const ac = activeFilterCount();
+    if (filterBadge) {
+      filterBadge.textContent = String(ac);
+      filterBadge.hidden = ac === 0;
+    }
+    if (filterActive) {
+      filterActive.textContent = ac + ' actif' + (ac > 1 ? 's' : '');
+      filterActive.hidden = ac === 0;
+    }
+    if (filterReset) filterReset.hidden = ac === 0;
+
+    listEl.innerHTML = '';
+
+    if (items.length === 0) {
+      const empty = document.createElement('div');
+      empty.className = 'v2-card';
+      empty.innerHTML = '<div class="vc-empty">Aucun conflit ne correspond aux filtres.</div>';
+      listEl.appendChild(empty);
+      return;
+    }
+
+    items.forEach(c => listEl.appendChild(renderConflict(c)));
+  }
+
+  function renderConflict(c) {
+    const decision = decisions[c.id];
+    const isDecided  = decision && decision !== REJECT;
+    const isRejected = decision === REJECT;
+    const isMediaOpen = !!mediaOpen[c.id];
+
+    const card = document.createElement('article');
+    card.className = 'v2-card vc-conflict';
+    if (isMediaOpen) card.classList.add('is-media-open');
+    if (isDecided)   card.classList.add('is-decided');
+    if (isRejected)  card.classList.add('is-rejected');
+    card.dataset.id = c.id;
+
+    // ---- Head ----
+    const head = document.createElement('div');
+    head.className = 'vc-conflict-head';
+    head.innerHTML = `
+      <div class="vc-file-icon">${ICON.file}</div>
+      <div class="vc-file-meta">
+        <div class="vc-file-name" title="${escapeHtml(c.filename)}">${escapeHtml(c.filename)}</div>
+        <div class="vc-file-sub">
+          <span class="vc-file-sub-ext">${escapeHtml(c.operator || '')}</span>
+          <span class="vc-sub-sep vc-file-sub-ext">·</span>
+          <span class="vc-file-sub-ext">${escapeHtml(c.date || '')}</span>
+          <span class="vc-sub-sep vc-file-sub-ext">·</span>
+          <span class="mono">${escapeHtml(c.speaker)}</span>
+          <span class="vc-sub-sep">·</span>
+          <span class="mono">${escapeHtml(c.duration)}</span>
+        </div>
+      </div>
+      <div class="vc-head-actions">
+        <span class="v2-chip warn sm">Conflit · ${c.matches.length} matches</span>
+        ${isDecided ? `<span class="v2-chip ok sm vc-decision-badge">${ICON.check} ${escapeHtml(decision)}</span>` : ''}
+        ${isRejected ? `<span class="v2-chip danger sm vc-decision-badge">${ICON.x} Rejeté</span>` : ''}
+        <button type="button" class="v2-btn ${isMediaOpen ? 'secondary' : 'primary'} v2-btn-sm" data-vc-toggle-media>
+          ${isMediaOpen ? ICON.minus : ICON.play}
+          <span>${isMediaOpen ? 'Fermer' : 'Vidéo'}</span>
+        </button>
+      </div>
+    `;
+    card.appendChild(head);
+
+    // ---- Media (videobox) ----
+    const mediaWrap = document.createElement('div');
+    mediaWrap.className = 'vc-media-wrap';
+    mediaWrap.innerHTML = `
+      <div class="v2-videobox">
+        <span class="v2-videobox-label">${escapeHtml(c.filename)}</span>
+        <button type="button" class="v2-videobox-play" aria-label="Lecture">
+          <svg width="22" height="22" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round" stroke-linejoin="round"><path d="M5.5 4v12l10-6-10-6Z" fill="currentColor"/></svg>
+        </button>
+      </div>
+    `;
+    card.appendChild(mediaWrap);
+
+    // ---- Body (matches + reject) ----
+    const body = document.createElement('div');
+    body.className = 'vc-conflict-body';
+
+    const matchList = document.createElement('div');
+    matchList.className = 'vc-matches';
+    c.matches.forEach((m, i) => {
+      matchList.appendChild(renderMatch(c, m, i, decision));
+    });
+    body.appendChild(matchList);
+
+    // Bottom actions
+    const actions = document.createElement('div');
+    actions.className = 'vc-conflict-actions';
+    actions.innerHTML = `
+      <button type="button" class="v2-btn danger-soft v2-btn-md" data-vc-reject>
+        ${ICON.xSm}<span>Aucun ne correspond</span>
+      </button>
+    `;
+    body.appendChild(actions);
+
+    card.appendChild(body);
+
+    // ---- Bindings ----
+    const toggleBtn = head.querySelector('[data-vc-toggle-media]');
+    toggleBtn.addEventListener('click', () => {
+      mediaOpen[c.id] = !mediaOpen[c.id];
+      // partial re-render: swap this card only
+      const fresh = renderConflict(c);
+      card.replaceWith(fresh);
+    });
+
+    actions.querySelector('[data-vc-reject]').addEventListener('click', () => {
+      decide(c.id, REJECT);
+    });
+
+    return card;
+  }
+
+  function renderMatch(c, m, i, decision) {
+    const isBest   = i === 0;
+    const isChosen = decision === m.personName;
+    const tone     = scoreTone(m.score);
+
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'vc-match' + (isChosen ? ' is-chosen' : '');
+    btn.innerHTML = `
+      ${avatarHtml(m.personName, m.number, 36)}
+      <div class="vc-match-info">
+        <div class="vc-match-name">
+          <span class="vc-match-name-text">${escapeHtml(m.personName)}</span>
+          ${isBest ? '<span class="v2-chip accent sm">Top match</span>' : ''}
+          ${isChosen ? `<span class="v2-chip ok sm">${ICON.check} Choisi</span>` : ''}
+        </div>
+        <div class="vc-match-sub">
+          <span class="mono">${m.totalValidated}</span> validés au total
+        </div>
+      </div>
+      <div class="vc-match-score">
+        <div class="vc-score-bar">
+          <div class="vc-score-bar-fill vc-score-${tone}" style="width:${m.score}%;"></div>
+        </div>
+        <span class="vc-score-val vc-score-${tone}">${m.score}%</span>
+      </div>
+    `;
+    btn.addEventListener('click', () => decide(c.id, m.personName));
+    return btn;
+  }
+
+  function decide(conflictId, value) {
+    // If the same person is clicked again, un-decide (toggle off)
+    if (decisions[conflictId] === value) {
+      delete decisions[conflictId];
+    } else {
+      decisions[conflictId] = value;
+    }
+    saveJSON(DECISIONS_KEY, decisions);
+    renderList();
+  }
+
+  // =========================================================
+  // FILTER PANEL
+  // =========================================================
+  function renderFilterBody() {
+    filterBody.innerHTML = '';
+    filterBody.appendChild(buildChipsGroup('days',      'Jour',               ICON.time,   FILTER_META.days));
+    filterBody.appendChild(buildChipsGroup('operators', 'Opérateur',          ICON.user,   FILTER_META.operators));
+    filterBody.appendChild(buildChipsGroup('cameras',   'Caméra',             ICON.video,  FILTER_META.cameras));
+    filterBody.appendChild(buildChipsGroup('persons',   'Personne candidate', ICON.people, FILTER_META.persons));
+    filterBody.appendChild(buildRangeGroup('scoreMin',  'Score min',          ICON.spark,  0, 100, 1, '%'));
+  }
+
+  function buildChipsGroup(key, label, icon, options) {
+    const wrap = document.createElement('div');
+    wrap.className = 'v2-filter-group';
+    wrap.innerHTML = `
+      <div class="v2-filter-group-label">${icon}<span>${escapeHtml(label)}</span></div>
+      <div class="v2-filter-chips" data-filter-chips="${key}"></div>
+      <button type="button" class="v2-filter-chip-toggle-all" data-filter-toggle-all="${key}"></button>
+    `;
+    const chipsWrap = wrap.querySelector('[data-filter-chips]');
+    const toggleAll = wrap.querySelector('[data-filter-toggle-all]');
+
+    function renderChips() {
+      chipsWrap.innerHTML = '';
+      options.forEach(o => {
+        const on = filters[key].indexOf(o.id) >= 0;
+        const chip = document.createElement('button');
+        chip.type = 'button';
+        chip.className = 'v2-filter-chip' + (on ? ' on' : '');
+        chip.innerHTML = `
+          <span>${escapeHtml(o.label)}</span>
+          ${o.count != null ? `<span class="v2-filter-chip-count">${o.count}</span>` : ''}
+        `;
+        chip.addEventListener('click', () => {
+          const arr = filters[key].slice();
+          const idx = arr.indexOf(o.id);
+          if (idx >= 0) arr.splice(idx, 1); else arr.push(o.id);
+          filters[key] = arr;
+          saveJSON(FILTERS_KEY, filters);
+          renderChips();
+          toggleAllLabel();
+          renderList();
+        });
+        chipsWrap.appendChild(chip);
+      });
+    }
+    function toggleAllLabel() {
+      const allOn = filters[key].length === options.length;
+      toggleAll.textContent = allOn ? 'Tout désélectionner' : 'Tout sélectionner';
+    }
+    toggleAll.addEventListener('click', () => {
+      const allOn = filters[key].length === options.length;
+      filters[key] = allOn ? [] : options.map(o => o.id);
+      saveJSON(FILTERS_KEY, filters);
+      renderChips();
+      toggleAllLabel();
+      renderList();
+    });
+
+    renderChips();
+    toggleAllLabel();
+    return wrap;
+  }
+
+  function buildRangeGroup(key, label, icon, min, max, step, suffix) {
+    const wrap = document.createElement('div');
+    wrap.className = 'v2-filter-group';
+    const val = Number(filters[key] || 0);
+    wrap.innerHTML = `
+      <div class="v2-filter-group-label">${icon}<span>${escapeHtml(label)}</span></div>
+      <div class="v2-filter-range">
+        <div class="v2-filter-range-head">
+          <span class="v2-filter-range-prefix">≥</span>
+          <strong class="v2-filter-range-value" data-range-value>${val}${suffix}</strong>
+        </div>
+        <div class="v2-slider" style="--v-min:${min};--v-max:${max};--v:${val};">
+          <div class="v2-slider-track"></div>
+          <div class="v2-slider-fill"></div>
+          <div class="v2-slider-thumb"></div>
+          <input type="range" min="${min}" max="${max}" step="${step}" value="${val}">
+        </div>
+        <div class="v2-filter-range-bounds">
+          <span>${min}${suffix}</span>
+          <span>${max}${suffix}</span>
+        </div>
+      </div>
+    `;
+    const input   = wrap.querySelector('input[type="range"]');
+    const valueEl = wrap.querySelector('[data-range-value]');
+    const slider  = wrap.querySelector('.v2-slider');
+
+    // Bind via shell helper if available, else manual
+    if (window.v2 && window.v2.bindSlider) {
+      window.v2.bindSlider(input);
+    } else {
+      const sync = () => slider.style.setProperty('--v', input.value);
+      input.addEventListener('input', sync);
+      sync();
+    }
+
+    input.addEventListener('input', () => {
+      const v = parseFloat(input.value) || 0;
+      filters[key] = v;
+      valueEl.textContent = v + suffix;
+      saveJSON(FILTERS_KEY, filters);
+      renderList();
+    });
+
+    return wrap;
+  }
+
+  // =========================================================
+  // FILTER PANEL toggle
+  // =========================================================
+  function openFilters() {
+    filterPanel.hidden = false;
+    filterBtn.setAttribute('aria-expanded', 'true');
+    filterBtn.classList.remove('ghost');
+    filterBtn.classList.add('secondary');
+  }
+  function closeFilters() {
+    filterPanel.hidden = true;
+    filterBtn.setAttribute('aria-expanded', 'false');
+    if (activeFilterCount() === 0) {
+      filterBtn.classList.remove('secondary');
+      filterBtn.classList.add('ghost');
+    }
+  }
+  function toggleFilters() {
+    if (filterPanel.hidden) openFilters(); else closeFilters();
+  }
+  function resetFilters() {
+    filters = defaultFilters();
+    saveJSON(FILTERS_KEY, filters);
+    renderFilterBody();
+    renderList();
+  }
+
+  // =========================================================
+  // BOOT
+  // =========================================================
+  renderFilterBody();
+  renderList();
+
+  // Sync button highlight based on active filters
+  if (activeFilterCount() > 0) {
+    filterBtn.classList.remove('ghost');
+    filterBtn.classList.add('secondary');
+  }
+
+  filterBtn.addEventListener('click', toggleFilters);
+  filterClose.addEventListener('click', closeFilters);
+  filterReset.addEventListener('click', resetFilters);
+
+})();
+</script>
+{% endblock %}

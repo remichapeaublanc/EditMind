@@ -1,0 +1,325 @@
+{% extends "v2/base.html" %}
+{% block title %}Corpus{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/corpus.css">
+{% endblock %}
+
+{% block content %}
+<div class="cp-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow">Module Préparation</div>
+      <h1 class="v2-page-heading">Corpus</h1>
+      <p class="v2-page-subtitle">Naviguez dans les <span class="v2-mono v2-tnum" id="cp-count">…</span> fichiers vidéo du projet.</p>
+    </div>
+  </div>
+
+  {# --- Filters --- #}
+  <div class="v2-filter-panel">
+    <div class="v2-filter-head">
+      <span class="v2-filter-head-icon">
+        <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M3 5h14M6 10h8M9 15h2"/></svg>
+      </span>
+      <span class="v2-filter-head-title">Filtres</span>
+    </div>
+    <div class="v2-filter-body cp-filters-body">
+      <div class="v2-field">
+        <label class="v2-label" for="cp-search">Rechercher</label>
+        <input type="text" class="v2-input" id="cp-search" placeholder="Nom de fichier, personne…">
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="cp-operator">Opérateur</label>
+        <select class="v2-select" id="cp-operator"><option value="">Tous les opérateurs</option></select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="cp-date">Date</label>
+        <select class="v2-select" id="cp-date"><option value="">Toutes les dates</option></select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="cp-sort">Trier par</label>
+        <select class="v2-select" id="cp-sort">
+          <option value="shoot_date_desc">Date récente</option>
+          <option value="shoot_date_asc">Date ancienne</option>
+          <option value="duration_s_desc">Durée longue</option>
+          <option value="filename_asc">Nom A-Z</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="cp-per-page">Par page</label>
+        <select class="v2-select" id="cp-per-page">
+          <option value="10">10 / page</option>
+          <option value="25">25 / page</option>
+          <option value="50">50 / page</option>
+          <option value="100">100 / page</option>
+        </select>
+      </div>
+    </div>
+  </div>
+
+  {# --- View toggle --- #}
+  <div class="cp-view-toggle" role="tablist" aria-label="Mode d'affichage">
+    <button type="button" class="cp-view-btn is-active" id="cp-btn-grid" role="tab" aria-selected="true">
+      <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><rect x="3" y="3" width="6" height="6" rx="1"/><rect x="11" y="3" width="6" height="6" rx="1"/><rect x="3" y="11" width="6" height="6" rx="1"/><rect x="11" y="11" width="6" height="6" rx="1"/></svg>
+      Grille
+    </button>
+    <button type="button" class="cp-view-btn" id="cp-btn-list" role="tab" aria-selected="false">
+      <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 5h12M4 10h12M4 15h12"/></svg>
+      Liste
+    </button>
+  </div>
+
+  {# --- Grid / list --- #}
+  <div id="cp-grid" class="cp-grid"></div>
+
+  {# --- Pagination --- #}
+  <div class="cp-pagination" id="cp-pagination"></div>
+
+</div>
+
+{# --- Video modal --- #}
+<div class="cp-video-modal-backdrop" id="cp-video-backdrop">
+  <div class="cp-video-modal">
+    <button type="button" class="cp-video-modal-close" id="cp-video-close" aria-label="Fermer">
+      <svg width="14" height="14" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+    </button>
+    <video id="cp-video" controls preload="metadata"></video>
+    <div class="cp-video-modal-info" id="cp-video-info"></div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  const LS_SEARCH   = 'lrt_corpus_search';
+  const LS_OPERATOR = 'lrt_corpus_operator';
+  const LS_DATE     = 'lrt_corpus_date';
+  const LS_SORT     = 'lrt_corpus_sort';
+  const LS_VIEW     = 'lrt_corpus_view';
+  const LS_PER_PAGE = 'lrt_per_page';
+
+  const state = {
+    page: 1,
+    view: localStorage.getItem(LS_VIEW) || 'grid',
+  };
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+  function fmtDur(s) {
+    if (!s) return '—';
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm' + String(sec).padStart(2, '0') + 's';
+    return sec + 's';
+  }
+
+  async function loadFilters() {
+    try {
+      const data = await fetch('/api/filters').then(r => r.json());
+      const opSel = el('cp-operator');
+      (data.operators || []).forEach(o => {
+        const opt = document.createElement('option'); opt.value = o; opt.textContent = o;
+        opSel.appendChild(opt);
+      });
+      const savedOp = localStorage.getItem(LS_OPERATOR);
+      if (savedOp) opSel.value = savedOp;
+
+      const dateSel = el('cp-date');
+      (data.dates || []).forEach(d => {
+        const opt = document.createElement('option'); opt.value = d; opt.textContent = d;
+        dateSel.appendChild(opt);
+      });
+      const savedDate = localStorage.getItem(LS_DATE);
+      if (savedDate) dateSel.value = savedDate;
+    } catch (e) {
+      console.error('loadFilters failed', e);
+      window.v2.toast('Impossible de charger les filtres', 'danger');
+    }
+  }
+
+  async function loadCorpus(page) {
+    if (page) state.page = page;
+    const grid = el('cp-grid');
+    window.v2.loading(grid, 'Chargement des fichiers…');
+
+    const search = el('cp-search').value;
+    const operator = el('cp-operator').value;
+    const date = el('cp-date').value;
+    const sortVal = el('cp-sort').value;
+    const perPage = el('cp-per-page').value;
+    const parts = sortVal.split('_');
+    const sortDir = parts.pop();
+    const sort = parts.join('_');
+
+    const params = new URLSearchParams({ limit: perPage, offset: (state.page - 1) * perPage, sort, order: sortDir });
+    if (search) params.set('search', search);
+    if (operator) params.set('operator', operator);
+    if (date) params.set('shoot_date', date);
+
+    try {
+      const data = await fetch('/api/corpus?' + params).then(r => r.json());
+      const files = data.files || [];
+      const total = data.total || 0;
+      el('cp-count').textContent = total.toLocaleString('fr-FR');
+
+      if (!files.length) {
+        grid.className = 'cp-grid';
+        window.v2.empty(grid, 'Aucun fichier trouvé.');
+        el('cp-pagination').innerHTML = '';
+        return;
+      }
+
+      if (state.view === 'grid') {
+        grid.className = 'cp-grid';
+        grid.innerHTML = files.map(f => {
+          const dur = f.duration_s ? fmtDur(f.duration_s) : '';
+          const persons = ((f.claims_summary && f.claims_summary.persons) || []).slice(0, 2)
+            .map(p => `<span class="v2-chip sm neutral">${escapeHtml(p.name || p)}</span>`).join('');
+          return `
+            <div class="cp-card" data-file-id="${f.id}" data-filename="${escapeAttr(f.filename)}" data-operator="${escapeAttr(f.operator || '')}" data-date="${f.shoot_date || ''}" data-duration="${f.duration_s || 0}">
+              <div class="cp-thumb-wrap">
+                <img src="/api/files/${f.id}/thumbnail" class="cp-thumb" loading="lazy" alt="" onerror="this.style.display='none'">
+                <div class="cp-duration">${dur}</div>
+                <div class="cp-play-overlay">▶</div>
+              </div>
+              <div class="cp-info">
+                <div class="cp-filename" title="${escapeAttr(f.filename)}">${escapeHtml(f.filename)}</div>
+                <div class="cp-meta">${escapeHtml(f.operator || '—')} · ${escapeHtml(f.shoot_date || '—')}</div>
+                ${persons ? `<div class="cp-persons">${persons}</div>` : ''}
+                ${f.transcript_preview ? `<div class="cp-preview">${escapeHtml(String(f.transcript_preview).slice(0, 80))}…</div>` : ''}
+              </div>
+            </div>`;
+        }).join('');
+      } else {
+        grid.className = 'cp-list';
+        grid.innerHTML = files.map(f => {
+          const dur = f.duration_s ? fmtDur(f.duration_s) : '';
+          return `
+            <div class="cp-list-row" data-file-id="${f.id}" data-filename="${escapeAttr(f.filename)}" data-operator="${escapeAttr(f.operator || '')}" data-date="${f.shoot_date || ''}" data-duration="${f.duration_s || 0}">
+              <img src="/api/files/${f.id}/thumbnail" class="cp-list-thumb" loading="lazy" alt="" onerror="this.style.display='none'">
+              <div class="cp-list-info">
+                <div class="cp-filename">${escapeHtml(f.filename)}</div>
+                <div class="cp-meta">${escapeHtml(f.operator || '—')} · ${escapeHtml(f.shoot_date || '—')} · ${dur}</div>
+              </div>
+            </div>`;
+        }).join('');
+      }
+
+      grid.querySelectorAll('[data-file-id]').forEach(card => {
+        card.addEventListener('click', () => openVideoModal(
+          parseInt(card.getAttribute('data-file-id'), 10),
+          card.getAttribute('data-filename'),
+          card.getAttribute('data-operator'),
+          card.getAttribute('data-date'),
+          parseFloat(card.getAttribute('data-duration')) || 0,
+        ));
+      });
+
+      renderPagination(total, parseInt(perPage, 10));
+    } catch (e) {
+      console.error('loadCorpus failed', e);
+      window.v2.error(grid, 'Erreur lors du chargement du corpus.');
+      el('cp-pagination').innerHTML = '';
+    }
+  }
+
+  function escapeAttr(str) { return escapeHtml(str).replace(/"/g, '&quot;'); }
+
+  function renderPagination(total, perPage) {
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const container = el('cp-pagination');
+    if (typeof window.v2.pagination === 'function') {
+      window.v2.pagination(container, {
+        page: state.page,
+        pages: totalPages,
+        onGoto: (p) => loadCorpus(p),
+      });
+    } else {
+      // v2.pagination() pas encore disponible dans shell.js au moment du test — fallback minimal.
+      const xFrom = total === 0 ? 0 : (state.page - 1) * perPage + 1;
+      const xTo = Math.min(state.page * perPage, total);
+      container.innerHTML = `<span class="v2-hint">${xFrom}–${xTo} sur ${total.toLocaleString('fr-FR')}</span>`;
+    }
+  }
+
+  function openVideoModal(id, filename, operator, date, duration) {
+    el('cp-video').src = `/api/files/${id}/stream`;
+    el('cp-video-info').innerHTML = `
+      <div class="cp-video-modal-filename">${escapeHtml(filename)}</div>
+      <div class="cp-video-modal-meta">${escapeHtml(operator || '—')} · ${escapeHtml(date || '—')} · ${fmtDur(duration)}</div>
+      <a class="v2-btn v2-btn-sm secondary" href="/v2/transcribe-search?q=${encodeURIComponent(filename.replace(/\.[^.]+$/, ''))}">Chercher dans les transcriptions</a>
+    `;
+    el('cp-video-backdrop').classList.add('is-open');
+    el('cp-video').play().catch(() => {});
+  }
+  function closeVideoModal() {
+    const v = el('cp-video');
+    v.pause(); v.src = '';
+    el('cp-video-backdrop').classList.remove('is-open');
+  }
+  el('cp-video-close').addEventListener('click', closeVideoModal);
+  el('cp-video-backdrop').addEventListener('click', (e) => { if (e.target === el('cp-video-backdrop')) closeVideoModal(); });
+  document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeVideoModal(); });
+
+  function setView(v) {
+    state.view = v;
+    localStorage.setItem(LS_VIEW, v);
+    el('cp-btn-grid').classList.toggle('is-active', v === 'grid');
+    el('cp-btn-grid').setAttribute('aria-selected', v === 'grid' ? 'true' : 'false');
+    el('cp-btn-list').classList.toggle('is-active', v === 'list');
+    el('cp-btn-list').setAttribute('aria-selected', v === 'list' ? 'true' : 'false');
+    loadCorpus(state.page);
+  }
+  el('cp-btn-grid').addEventListener('click', () => setView('grid'));
+  el('cp-btn-list').addEventListener('click', () => setView('list'));
+
+  function saveFilters() {
+    localStorage.setItem(LS_SEARCH, el('cp-search').value);
+    localStorage.setItem(LS_OPERATOR, el('cp-operator').value);
+    localStorage.setItem(LS_DATE, el('cp-date').value);
+    localStorage.setItem(LS_SORT, el('cp-sort').value);
+    localStorage.setItem(LS_PER_PAGE, el('cp-per-page').value);
+  }
+  function restoreFilters() {
+    const search = localStorage.getItem(LS_SEARCH);
+    if (search) el('cp-search').value = search;
+    const sort = localStorage.getItem(LS_SORT);
+    if (sort) el('cp-sort').value = sort;
+    const pp = localStorage.getItem(LS_PER_PAGE);
+    if (pp) el('cp-per-page').value = pp;
+    const v = localStorage.getItem(LS_VIEW) || 'grid';
+    el('cp-btn-grid').classList.toggle('is-active', v === 'grid');
+    el('cp-btn-list').classList.toggle('is-active', v !== 'grid');
+  }
+
+  let searchTimer;
+  el('cp-search').addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(() => { saveFilters(); loadCorpus(1); }, 400);
+  });
+  ['cp-operator', 'cp-date', 'cp-sort', 'cp-per-page'].forEach(id => {
+    el(id).addEventListener('change', () => { saveFilters(); loadCorpus(1); });
+  });
+
+  // URL param ?search=... ou ?person=... (liens externes)
+  const urlParams = new URLSearchParams(window.location.search);
+  const urlQ = urlParams.get('search') || urlParams.get('person');
+  if (urlQ) el('cp-search').value = urlQ;
+
+  restoreFilters();
+  loadFilters().then(() => loadCorpus(1));
+
+})();
+</script>
+{% endblock %}

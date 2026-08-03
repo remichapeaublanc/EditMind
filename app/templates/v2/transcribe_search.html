@@ -1,0 +1,224 @@
+{% extends "v2/base.html" %}
+{% block title %}Recherche transcriptions{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/transcribe_search.css">
+{% endblock %}
+
+{% block content %}
+<div class="ts-page">
+
+  {# --- Page title --- #}
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-text">Module Texte</div>
+      <h1 class="v2-page-heading">Recherche dans les transcriptions</h1>
+      <p class="v2-page-subtitle">Cherchez un mot ou une phrase dans toutes les transcriptions Gladia.</p>
+    </div>
+  </div>
+
+  {# --- Search controls --- #}
+  <div class="v2-card">
+    <div class="ts-controls-body">
+      <div class="v2-field">
+        <label class="v2-label" for="ts-input">Recherche</label>
+        <input type="text" class="v2-input" id="ts-input" placeholder="Ex : Allan, checkpoint, moteur…" autofocus>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ts-operator">Opérateur</label>
+        <select class="v2-select" id="ts-operator">
+          <option value="">Tous les opérateurs</option>
+        </select>
+      </div>
+      <div class="v2-field">
+        <label class="v2-label" for="ts-per-page">Par page</label>
+        <select class="v2-select" id="ts-per-page">
+          <option value="10">10 / page</option>
+          <option value="25">25 / page</option>
+          <option value="50">50 / page</option>
+          <option value="100">100 / page</option>
+        </select>
+      </div>
+    </div>
+    <div class="ts-btn-row" style="margin-top: var(--sp-4);">
+      <button type="button" class="v2-btn primary" id="ts-btn">Rechercher</button>
+    </div>
+  </div>
+
+  {# --- Stats --- #}
+  <div class="ts-stats" id="ts-stats" hidden></div>
+
+  {# --- Results --- #}
+  <div class="ts-results" id="ts-results"></div>
+
+  {# --- Pagination --- #}
+  <div class="ts-pagination" id="ts-pagination"></div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  const el = (id) => document.getElementById(id);
+
+  const LS_QUERY = 'lrt_tsearch_query';
+  const LS_OPERATOR = 'lrt_tsearch_operator';
+  const LS_PER_PAGE = 'lrt_per_page';
+
+  const state = {
+    page: 1,
+    perPage: parseInt(localStorage.getItem(LS_PER_PAGE), 10) || 10,
+  };
+
+  function escapeHtml(str) {
+    if (str == null) return '';
+    const d = document.createElement('div');
+    d.textContent = String(str);
+    return d.innerHTML;
+  }
+  function fmtDur(s) {
+    if (!s) return '—';
+    const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), sec = Math.round(s % 60);
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + 'm' + String(sec).padStart(2, '0') + 's';
+    return sec + 's';
+  }
+  function fmtTs(s) {
+    if (s == null) return '';
+    const m = Math.floor(s / 60), sec = Math.floor(s % 60);
+    return String(m).padStart(2, '0') + ':' + String(sec).padStart(2, '0');
+  }
+
+  // Met en évidence la requête dans l'extrait (l'API renvoie `excerpt`, pas de
+  // pré-surlignage côté serveur — voir routers/search.py).
+  function highlight(text, query) {
+    const escaped = escapeHtml(text || '');
+    if (!query) return escaped;
+    const escapedQuery = query.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return escaped.replace(new RegExp('(' + escapedQuery + ')', 'gi'), '<mark>$1</mark>');
+  }
+
+  async function loadOperators() {
+    try {
+      const data = await fetch('/api/filters').then(r => r.json());
+      const sel = el('ts-operator');
+      (data.operators || []).forEach(op => {
+        const o = document.createElement('option'); o.value = op; o.textContent = op;
+        sel.appendChild(o);
+      });
+      const savedOp = localStorage.getItem(LS_OPERATOR);
+      if (savedOp) sel.value = savedOp;
+    } catch (e) {
+      console.error('loadOperators failed', e);
+      window.v2.toast('Impossible de charger les opérateurs', 'danger');
+    }
+  }
+
+  function saveFilters() {
+    localStorage.setItem(LS_QUERY, el('ts-input').value);
+    localStorage.setItem(LS_OPERATOR, el('ts-operator').value);
+  }
+
+  async function doSearch(page) {
+    const q = el('ts-input').value.trim();
+    const statsEl = el('ts-stats');
+    if (q.length < 2) {
+      statsEl.textContent = 'Saisissez au moins 2 caractères.';
+      statsEl.hidden = false;
+      return;
+    }
+
+    saveFilters();
+    state.page = page || 1;
+    state.perPage = parseInt(el('ts-per-page').value, 10) || state.perPage;
+
+    const params = new URLSearchParams({
+      q, page: state.page, per_page: state.perPage,
+      operator: el('ts-operator').value,
+    });
+
+    const resultsEl = el('ts-results');
+    window.v2.loading(resultsEl, 'Recherche en cours…');
+    statsEl.hidden = true;
+    el('ts-pagination').innerHTML = '';
+
+    try {
+      const data = await fetch('/api/transcriptions/search?' + params).then(r => r.json());
+
+      statsEl.textContent = data.total > 0
+        ? `« ${data.query} » trouvé dans ${data.total} fichier${data.total > 1 ? 's' : ''}`
+        : `Aucun résultat pour « ${data.query} »`;
+      statsEl.hidden = false;
+
+      if (!data.results.length) {
+        window.v2.empty(resultsEl, 'Aucun résultat.');
+        return;
+      }
+
+      resultsEl.innerHTML = data.results.map(r => {
+        const tc = r.start_s != null ? fmtTs(r.start_s) + ' → ' + fmtTs(r.end_s) : '';
+        return `<div class="ts-result-card">
+          <div class="ts-result-meta">
+            <span>${escapeHtml(r.filename)}</span>
+            <span>${escapeHtml(r.operator || '—')}</span>
+            <span>${escapeHtml(r.shoot_date || '—')}</span>
+            <span>${fmtDur(r.duration_s)}</span>
+            ${tc ? `<span class="ts-tc">${tc}</span>` : ''}
+          </div>
+          <div class="ts-result-excerpt">${highlight(r.excerpt, data.query)}</div>
+        </div>`;
+      }).join('');
+
+      renderPagination(data.total, data.page || state.page, state.perPage);
+    } catch (e) {
+      console.error('doSearch failed', e);
+      window.v2.error(resultsEl, 'Erreur lors de la recherche.');
+    }
+  }
+
+  function renderPagination(total, page, perPage) {
+    const totalPages = Math.max(1, Math.ceil(total / perPage));
+    const container = el('ts-pagination');
+    if (typeof window.v2.pagination === 'function') {
+      window.v2.pagination(container, {
+        page, pages: totalPages,
+        onGoto: (p) => doSearch(p),
+      });
+    } else {
+      // v2.pagination() pas encore disponible dans shell.js au moment du test — fallback minimal.
+      const xFrom = total === 0 ? 0 : (page - 1) * perPage + 1;
+      const xTo = Math.min(page * perPage, total);
+      container.innerHTML = `<span class="v2-hint">${xFrom}–${xTo} sur ${total} résultat${total > 1 ? 's' : ''}</span>`;
+    }
+  }
+
+  el('ts-input').addEventListener('keydown', (e) => { if (e.key === 'Enter') { saveFilters(); doSearch(); } });
+  el('ts-btn').addEventListener('click', () => { saveFilters(); doSearch(); });
+  el('ts-operator').addEventListener('change', () => { saveFilters(); doSearch(); });
+  el('ts-per-page').addEventListener('change', () => {
+    state.perPage = parseInt(el('ts-per-page').value, 10);
+    localStorage.setItem(LS_PER_PAGE, state.perPage);
+    doSearch();
+  });
+
+  // ===================================================================
+  // Init
+  // ===================================================================
+  el('ts-per-page').value = state.perPage;
+  loadOperators();
+
+  const urlQ = new URLSearchParams(window.location.search).get('q');
+  if (urlQ) {
+    el('ts-input').value = urlQ;
+    doSearch();
+  } else {
+    const savedQ = localStorage.getItem(LS_QUERY);
+    if (savedQ) { el('ts-input').value = savedQ; doSearch(); }
+  }
+
+})();
+</script>
+{% endblock %}

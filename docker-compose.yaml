@@ -1,0 +1,52 @@
+services:
+  editmind:
+    container_name: editmind
+    build: .
+    image: editmind:latest
+    env_file:
+      - .env
+    ports:
+      - "9010:9010"
+    volumes:
+      # Code applicatif — lecture seule, le déploiement se fait par rebuild/pull, pas par édition live.
+      - /mnt/system/appdata/EditMind/app:/app:ro
+      # Scripts batch — lecture seule ; requis par les endpoints voix qui relancent
+      # score_clusters/compute_candidates/group_clusters en sous-processus (/app/scripts/voice/*).
+      - /mnt/system/appdata/EditMind/scripts:/app/scripts:ro
+      - /mnt/system/appdata/EditMind/config:/config:rw
+      - /mnt/system/appdata/EditMind/data:/data:rw
+      # Rushes et sons bruts : irremplaçables, JAMAIS en écriture depuis ce container.
+      - /mnt/cache/TEMP/DEMO-SHOOT/RUSHES:/lrt/RUSHES:ro
+      - /mnt/cache/TEMP/DEMO-SHOOT/SOUNDS:/lrt/SOUNDS:ro
+      # Données dérivées produites par les pipelines : écriture nécessaire.
+      - /mnt/cache/TEMP/DEMO-SHOOT/EXTRACT:/lrt/EXTRACT:rw
+      - /mnt/cache/TEMP/DEMO-SHOOT/TRANSCRIPT:/lrt/TRANSCRIPT:rw
+      - /mnt/cache/TEMP/DEMO-SHOOT/TRANSCRIPT_WHISPER:/lrt/TRANSCRIPT_WHISPER:rw
+      - /mnt/cache/TEMP/DEMO-SHOOT/SELFIES:/lrt/SELFIES:rw
+    devices:
+      - /dev/dri:/dev/dri
+    mem_limit: 32g
+    mem_reservation: 2g
+    restart: on-failure:5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request;urllib.request.urlopen('http://localhost:9010/healthz')"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - editmind_net
+
+# La base de données EditMind_v0_DB est gérée séparément par le template Unraid
+# Community Applications (pgvector/pgvector:pg16) — même base que l'ancien projet,
+# conservée telle quelle (les données ne bougent pas, seul le code est reconstruit).
+# Elle doit être rattachée au réseau editmind_net via l'UI Unraid pour que ce
+# service la résolve via DNS Docker (PG_HOST=EditMind_v0_DB dans .env).
+networks:
+  editmind_net:
+    external: true

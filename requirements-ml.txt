@@ -1,0 +1,18 @@
+# Outillage batch/ML — NE FAIT PAS PARTIE de l'image web (Dockerfile/requirements.txt).
+# Ces paquets tournent hors container : scripts de consolidation (NAS ou Mac)
+# et scripts voix (Mac, via MLX). Pas de versions strictes ici : environnements
+# d'exécution ponctuels, pas un service qui doit rester reproductible en continu.
+
+# Consolidation des transcriptions (Gemma 27B via l'API Google, palier gratuit — décision D1)
+google-genai
+
+# Embeddings sémantiques des segments consolidés (multilingual-e5-large, local Mac)
+sentence-transformers
+
+# Identification vocale — diarization et embeddings (scripts côté Mac)
+pyannote.audio
+torch
+soundfile
+
+# Transcription locale côté Mac (MLX)
+mlx-whisper
