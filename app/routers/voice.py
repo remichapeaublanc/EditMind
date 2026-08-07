@@ -371,6 +371,145 @@ def get_cluster(cluster_id: int):
     return result
 
 
+# ============================================================================
+# PORTE UNIQUE DE POSE D'IDENTITÉ (refonte lot 2)
+# ----------------------------------------------------------------------------
+# Cause racine de 1719 clusters incohérents : 4 chemins d'écriture différents
+# posaient une identité avec des effets divergents. Toute attribution
+# (cluster -> personne) DOIT passer par `_apply_person_to_cluster`, qui écrit
+# atomiquement, dans la transaction de l'appelant :
+#   1. speaker_clusters  -> status='validated', person_id, updated_at
+#   2. speakers (membres) -> person_id, human_confirmed_at (via la jointure
+#      speaker_cluster_members)
+# et déclenche ensuite la consolidation en tâche de fond (non bloquante).
+# `_clear_speakers_from_person` est la rétrogradation symétrique (incertain/
+# rejected sur un cluster -> speakers remis à NULL).
+# ============================================================================
+
+def _schedule_person_consolidation(person_id, source: str):
+    """Relance la consolidation du centroïde de la personne en tâche de fond.
+
+    Non bloquant : un thread daemon exécute le calcul du medoid + le
+    rafraîchissement des scores (même mécanisme que `consolidate_one_person`).
+    Un petit délai initial laisse la transaction de l'appelant committer,
+    sinon le thread lirait des données pas encore visibles.
+    """
+    if person_id is None:
+        return
+    import threading
+    import time
+
+    def _run():
+        import logging
+        log = logging.getLogger("editmind.voice")
+        time.sleep(0.5)
+        try:
+            consolidate_one_person(person_id)
+        except Exception:
+            log.exception("Consolidation voix échouée pour la personne %s (source=%s)", person_id, source)
+
+    threading.Thread(target=_run, daemon=True).start()
+
+
+def _apply_person_to_cluster(conn, cluster_id: int, person_id: int, source: str) -> int:
+    """Porte unique de pose d'identité : valide un cluster pour une personne
+    et propage cette identité à tous ses speakers (atomique dans la
+    transaction de l'appelant). Retourne le nombre de speakers mis à jour.
+    """
+    conn.execute(
+        "UPDATE speaker_clusters SET status='validated', person_id=?, updated_at=NOW() WHERE id=?",
+        (person_id, cluster_id),
+    )
+    cur = conn.execute(
+        """
+        UPDATE speakers
+        SET person_id = ?, human_confirmed_at = NOW()
+        WHERE id IN (
+            SELECT speaker_id FROM speaker_cluster_members WHERE cluster_id = ?
+        )
+        """,
+        (person_id, cluster_id),
+    )
+    speakers_updated = cur.rowcount
+
+    _schedule_person_consolidation(person_id, source)
+    return speakers_updated
+
+
+def _clear_speakers_from_person(conn, cluster_id: int) -> int:
+    """Rétrogradation symétrique de la pose d'identité : remet à NULL
+    person_id ET human_confirmed_at de tous les speakers du cluster.
+    Retourne le nombre de speakers impactés."""
+    cur = conn.execute(
+        """
+        UPDATE speakers
+        SET person_id = NULL, human_confirmed_at = NULL
+        WHERE person_id IS NOT NULL AND id IN (
+            SELECT speaker_id FROM speaker_cluster_members WHERE cluster_id = ?
+        )
+        """,
+        (cluster_id,),
+    )
+    return cur.rowcount
+
+
+def _cosine_sim(a, b):
+    dot = sum(x * y for x, y in zip(a, b))
+    na = sum(x * x for x in a) ** 0.5
+    nb = sum(x * x for x in b) ** 0.5
+    return dot / (na * nb) if na > 1e-8 and nb > 1e-8 else 0
+
+
+def _refresh_cluster_group(conn, group_id_val: int) -> None:
+    """Recompte les métadonnées d'un groupe de clusters après une évolution
+    de ses membres (validation / rejet / fusion). Même calcul que celui
+    historiquement fait inline dans assign_cluster."""
+    counts = conn.execute("""
+        SELECT
+            COUNT(*) FILTER (WHERE status = 'pending')   AS n_pending,
+            COUNT(*) FILTER (WHERE status = 'validated') AS n_validated,
+            COUNT(*) FILTER (WHERE status = 'incertain') AS n_incertain,
+            COUNT(*) AS n_clusters
+        FROM speaker_clusters
+        WHERE group_id = ? AND status NOT IN ('rejected', 'merged')
+    """, (group_id_val,)).fetchone()
+
+    val_persons = conn.execute("""
+        SELECT person_id, p.name AS person_name, COUNT(*) AS cnt
+        FROM speaker_clusters sc
+        LEFT JOIN persons p ON p.id = sc.person_id
+        WHERE sc.group_id = ? AND sc.status = 'validated' AND sc.person_id IS NOT NULL
+        GROUP BY sc.person_id, p.name
+        ORDER BY cnt DESC
+    """, (group_id_val,)).fetchall()
+
+    conflict = len(val_persons) > 1
+    dominant_pid = val_persons[0]["person_id"] if val_persons else None
+    dominant_label = val_persons[0]["person_name"] if val_persons else None
+
+    conn.execute("""
+        UPDATE speaker_cluster_groups
+        SET n_clusters   = ?,
+            n_pending    = ?,
+            n_validated  = ?,
+            n_incertain  = ?,
+            person_id    = ?,
+            conflict     = ?,
+            label        = ?,
+            updated_at   = NOW()
+        WHERE id = ?
+    """, (
+        counts["n_clusters"],
+        counts["n_pending"],
+        counts["n_validated"],
+        counts["n_incertain"],
+        None if conflict else dominant_pid,
+        conflict,
+        dominant_label,
+        group_id_val,
+    ))
+
+
 @router.post("/clusters/{cluster_id}/assign")
 def assign_cluster(cluster_id: int, payload: dict = Body(...)):
     """Valide, rejette ou marque incertain un cluster."""
@@ -399,26 +538,23 @@ def assign_cluster(cluster_id: int, payload: dict = Body(...)):
             ).fetchone()
             person_id = row["id"]
 
+        speakers_updated = 0
         if action == "incertain":
             conn.execute(
                 "UPDATE speaker_clusters SET status = 'incertain', person_id = NULL, updated_at = NOW() WHERE id = ?",
                 (cluster_id,),
             )
-        else:
+            _clear_speakers_from_person(conn, cluster_id)
+        elif action == "rejected":
             conn.execute(
-                "UPDATE speaker_clusters SET status = ?, person_id = ?, updated_at = NOW() WHERE id = ?",
-                (action, person_id, cluster_id),
+                "UPDATE speaker_clusters SET status = 'rejected', person_id = NULL, updated_at = NOW() WHERE id = ?",
+                (cluster_id,),
             )
-
-        speakers_updated = 0
-        if action == "validated" and person_id:
-            cur = conn.execute("""
-                UPDATE speakers SET person_id = ?
-                WHERE id IN (
-                    SELECT speaker_id FROM speaker_cluster_members WHERE cluster_id = ?
-                )
-            """, (person_id, cluster_id))
-            speakers_updated = cur.rowcount
+            _clear_speakers_from_person(conn, cluster_id)
+        elif action == "validated":
+            if not person_id:
+                raise HTTPException(status_code=400, detail="person_id requis pour valider un cluster")
+            speakers_updated = _apply_person_to_cluster(conn, cluster_id, person_id, source="assign_cluster")
 
         # ── Mise à jour de speaker_cluster_groups si le cluster appartient à un groupe ──
         grow = conn.execute(
@@ -427,52 +563,7 @@ def assign_cluster(cluster_id: int, payload: dict = Body(...)):
         group_id_val = grow["group_id"] if grow else None
 
         if group_id_val is not None:
-            # Recompute counts from scratch for this group
-            counts = conn.execute("""
-                SELECT
-                    COUNT(*) FILTER (WHERE status = 'pending')   AS n_pending,
-                    COUNT(*) FILTER (WHERE status = 'validated') AS n_validated,
-                    COUNT(*) FILTER (WHERE status = 'incertain') AS n_incertain,
-                    COUNT(*) AS n_clusters
-                FROM speaker_clusters
-                WHERE group_id = ? AND status NOT IN ('rejected', 'merged')
-            """, (group_id_val,)).fetchone()
-
-            # Determine dominant person and conflict
-            val_persons = conn.execute("""
-                SELECT person_id, p.name AS person_name, COUNT(*) AS cnt
-                FROM speaker_clusters sc
-                LEFT JOIN persons p ON p.id = sc.person_id
-                WHERE sc.group_id = ? AND sc.status = 'validated' AND sc.person_id IS NOT NULL
-                GROUP BY sc.person_id, p.name
-                ORDER BY cnt DESC
-            """, (group_id_val,)).fetchall()
-
-            conflict = len(val_persons) > 1
-            dominant_pid = val_persons[0]["person_id"] if val_persons else None
-            dominant_label = val_persons[0]["person_name"] if val_persons else None
-
-            conn.execute("""
-                UPDATE speaker_cluster_groups
-                SET n_clusters   = ?,
-                    n_pending    = ?,
-                    n_validated  = ?,
-                    n_incertain  = ?,
-                    person_id    = ?,
-                    conflict     = ?,
-                    label        = ?,
-                    updated_at   = NOW()
-                WHERE id = ?
-            """, (
-                counts["n_clusters"],
-                counts["n_pending"],
-                counts["n_validated"],
-                counts["n_incertain"],
-                None if conflict else dominant_pid,
-                conflict,
-                dominant_label,
-                group_id_val,
-            ))
+            _refresh_cluster_group(conn, group_id_val)
 
         person_name = None
         if person_id:
@@ -610,6 +701,29 @@ def merge_clusters(payload: dict = Body(...)):
         if len(existing) != len(cluster_ids):
             raise HTTPException(status_code=400, detail="Un ou plusieurs clusters introuvables")
 
+        # Sécurité / fusion cohérente (lot 2 / TÂCHE 6) :
+        # - refuser si deux clusters appartiennent à des personnes différentes
+        #   (plutôt que de choisir silencieusement une des deux) ;
+        # - ne jamais fusionner un cluster 'rejected' ni 'merged'.
+        cluster_rows = conn.execute(
+            f"SELECT id, person_id, status, group_id FROM speaker_clusters WHERE id IN ({placeholders})",
+            tuple(cluster_ids),
+        ).fetchall()
+        by_id = {r["id"]: r for r in cluster_rows}
+        person_discordants = {r["person_id"] for r in cluster_rows if r["person_id"] is not None}
+        if len(person_discordants) > 1:
+            raise HTTPException(
+                status_code=409,
+                detail="Fusion refusée : les clusters appartiennent à des personnes différentes",
+            )
+        for cid in cluster_ids:
+            if by_id[cid]["status"] in ("rejected", "merged"):
+                raise HTTPException(
+                    status_code=400,
+                    detail=f"Cluster {cid} au statut '{by_id[cid]['status']}', impossible à fusionner",
+                )
+        affected_groups = {r["group_id"] for r in cluster_rows if r["group_id"] is not None}
+
         # Récupérer tous les speakers membres avec embeddings
         members = conn.execute(f"""
             SELECT scm.speaker_id, s.acoustic_embedding, s.total_speech_s, s.file_id
@@ -696,6 +810,12 @@ def merge_clusters(payload: dict = Body(...)):
                 UPDATE speakers SET person_id = ?
                 WHERE id IN (SELECT speaker_id FROM speaker_cluster_members WHERE cluster_id = ?)
             """, (person_id, new_id))
+
+        # Compteurs des groupes concernés : les anciens clusters fusionnés sont
+        # passés à 'merged' (exclus des compteurs), on recompte donc les groupes
+        # auxquels ils appartenaient — même calcul que `_refresh_cluster_group`.
+        for gid in affected_groups:
+            _refresh_cluster_group(conn, gid)
 
     return {"ok": True, "id": new_id, "n_speakers": n_speakers, "n_files": n_files,
             "total_speech_s": total_speech}
@@ -1135,12 +1255,7 @@ def voice_id_validate(payload: dict = Body(...)):
         if not person:
             raise HTTPException(status_code=404, detail="Person not found")
 
-        conn.execute("""
-            UPDATE speakers
-            SET person_id = ?, identification_method = 'voice_id_composite', updated_at = NOW()
-            WHERE id = ?
-        """, [person_id, speaker_id])
-
+        # Gestion des speaker_candidates (spécifique à cet endpoint)
         conn.execute("""
             UPDATE speaker_candidates
             SET status = 'validated', computed_at = NOW()
@@ -1153,17 +1268,25 @@ def voice_id_validate(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        cluster_row = conn.execute("""
-            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
-        """, [speaker_id]).fetchone()
+        cluster_row = conn.execute(
+            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id]
+        ).fetchone()
 
         if cluster_row:
-            cluster_id = cluster_row["cluster_id"]
+            # Porte unique : valider ce speaker valide TOUT son cluster.
+            _apply_person_to_cluster(conn, cluster_row["cluster_id"], person_id, source="voice_id_validate")
+            conn.execute(
+                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
+            )
+        else:
+            # Speaker orphelin (n'appartient à aucun cluster) : fallback sûr sur
+            # l'ancien comportement, qui identifie uniquement le speaker isolé.
             conn.execute("""
-                UPDATE speaker_clusters
-                SET person_id = ?
-                WHERE id = ? AND person_id IS NULL
-            """, [person_id, cluster_id])
+                UPDATE speakers
+                SET person_id = ?, identification_method = 'voice_id_composite',
+                    human_confirmed_at = NOW(), updated_at = NOW()
+                WHERE id = ?
+            """, [person_id, speaker_id])
 
         remaining = conn.execute("""
             SELECT COUNT(*) as c FROM speaker_candidates
@@ -1346,6 +1469,94 @@ def voice_id_person_summary(person_id: int):
     return person_dict
 
 
+@router.get("/voice-id/person/{person_id}/candidate-clusters")
+def voice_id_person_candidate_clusters(
+    person_id: int,
+    min_score: float = Query(default=0.0, ge=0.0, le=1.0,
+                             description="Seuil minimal de similarité du centroïde (0 = tous)"),
+):
+    """Clusters de statut 'pending' candidats pour une personne (future page Identification).
+
+    C'est l'inverse de `cluster_suggestions` : celui-ci score des personnes pour un
+    cluster donné ; ici on score les clusters `pending` par rapport à la référence
+    vocale de la personne (`persons.voice_centroid`), et on les trie par similarité
+    décroissante. Les signaux GPS / co-fichier / transcript déjà calculés dans
+    `speaker_candidates` pour les membres du cluster sont agrégés par MAX : un cluster
+    est d'autant plus candidat que son meilleur membre présente un signal fort (choix
+    raisonnable — le maximum est le signal le plus discriminant, là où une moyenne
+    diluerait un match ponctuel fort).
+    """
+    with db.get_db() as conn:
+        person = conn.execute(
+            "SELECT id, name, voice_centroid FROM persons WHERE id = ?", [person_id]
+        ).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne non trouvée")
+
+        vc = person["voice_centroid"]
+        if vc is None:
+            return {
+                "person_id": person_id,
+                "person_name": person["name"],
+                "scored_by": "voice_centroid",
+                "reason": "person_sans_centroide_de_reference",
+                "candidate_clusters": [],
+            }
+        if isinstance(vc, str):
+            vc = [float(x) for x in vc.strip("[]").split(",")]
+
+        clusters = conn.execute("""
+            SELECT id, centroid, n_speakers, total_speech_s, best_match_score, group_id
+            FROM speaker_clusters
+            WHERE status = 'pending' AND centroid IS NOT NULL
+            ORDER BY best_match_score DESC NULLS LAST
+        """).fetchall()
+
+        results = []
+        for c in clusters:
+            emb = c["centroid"]
+            if isinstance(emb, str):
+                emb = [float(x) for x in emb.strip("[]").split(",")]
+            sim = _cosine_sim(vc, emb)
+            if sim < min_score:
+                continue
+
+            signals = conn.execute("""
+                SELECT MAX(sc.s_gps) AS s_gps,
+                       MAX(sc.s_cofile) AS s_cofile,
+                       MAX(sc.s_transcript) AS s_transcript,
+                       MAX(sc.s_composite) AS s_composite
+                FROM speaker_cluster_members scm
+                JOIN speaker_candidates sc
+                  ON sc.speaker_id = scm.speaker_id AND sc.person_id = ?
+                WHERE scm.cluster_id = ?
+            """, [person_id, c["id"]]).fetchone()
+
+            s = {}
+            for sig in ("s_gps", "s_cofile", "s_transcript", "s_composite"):
+                val = signals[sig] if signals else None
+                s[sig] = round(float(val), 4) if val is not None else None
+
+            results.append({
+                "cluster_id": c["id"],
+                "similarity": round(sim, 4),
+                "n_speakers": c["n_speakers"],
+                "total_speech_s": c["total_speech_s"],
+                "best_match_score": c["best_match_score"],
+                "group_id": c["group_id"],
+                "signals": s,
+            })
+
+    results.sort(key=lambda x: x["similarity"], reverse=True)
+    return {
+        "person_id": person_id,
+        "person_name": person["name"],
+        "scored_by": "voice_centroid",
+        "n_candidate_clusters": len(results),
+        "candidate_clusters": results,
+    }
+
+
 @router.get("/voice-id/speaker/{speaker_id}/audio-info")
 def voice_id_speaker_audio_info(speaker_id: int):
     """Audio file information for a speaker (for frontend player)."""
@@ -1416,12 +1627,7 @@ def voice_id_validate_and_refresh(payload: dict = Body(...)):
         if not person:
             raise HTTPException(status_code=404, detail="Personne non trouvée")
 
-        conn.execute("""
-            UPDATE speakers
-            SET person_id = ?, identification_method = 'voice_id_composite', updated_at = NOW()
-            WHERE id = ?
-        """, [person_id, speaker_id])
-
+        # Gestion des speaker_candidates (spécifique à cet endpoint)
         conn.execute("""
             UPDATE speaker_candidates
             SET status = 'validated', computed_at = NOW()
@@ -1434,15 +1640,23 @@ def voice_id_validate_and_refresh(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        cluster_row = conn.execute("""
-            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
-        """, [speaker_id]).fetchone()
+        cluster_row = conn.execute(
+            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id]
+        ).fetchone()
         if cluster_row:
+            # Porte unique : valider ce speaker valide TOUT son cluster.
+            _apply_person_to_cluster(conn, cluster_row["cluster_id"], person_id, source="voice_id_validate_and_refresh")
+            conn.execute(
+                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
+            )
+        else:
+            # Speaker orphelin (aucun cluster) : fallback sûr, identifie seulement ce speaker.
             conn.execute("""
-                UPDATE speaker_clusters
-                SET person_id = ?
-                WHERE id = ? AND person_id IS NULL
-            """, [person_id, cluster_row["cluster_id"]])
+                UPDATE speakers
+                SET person_id = ?, identification_method = 'voice_id_composite',
+                    human_confirmed_at = NOW(), updated_at = NOW()
+                WHERE id = ?
+            """, [person_id, speaker_id])
 
         # Fetch refreshed candidates for this person (full format matching /person/{id}/candidates)
         candidates = conn.execute("""
@@ -1764,12 +1978,7 @@ def voice_id_assign_speaker(payload: dict = Body(...)):
         if not person:
             raise HTTPException(status_code=404, detail="Personne non trouvée")
 
-        conn.execute("""
-            UPDATE speakers
-            SET person_id = ?, identification_method = 'voice_id_composite', updated_at = NOW()
-            WHERE id = ?
-        """, [person_id, speaker_id])
-
+        # Gestion des speaker_candidates (spécifique à cet endpoint)
         conn.execute("""
             UPDATE speaker_candidates
             SET status = 'validated', computed_at = NOW()
@@ -1782,14 +1991,23 @@ def voice_id_assign_speaker(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        cluster_row = conn.execute("""
-            SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?
-        """, [speaker_id]).fetchone()
+        cluster_row = conn.execute(
+            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id]
+        ).fetchone()
         if cluster_row:
+            # Porte unique : assigner ce speaker valide TOUT son cluster.
+            _apply_person_to_cluster(conn, cluster_row["cluster_id"], person_id, source="voice_id_assign_speaker")
+            conn.execute(
+                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
+            )
+        else:
+            # Speaker orphelin (aucun cluster) : fallback sûr, identifie seulement ce speaker.
             conn.execute("""
-                UPDATE speaker_clusters SET person_id = ?
-                WHERE id = ? AND person_id IS NULL
-            """, [person_id, cluster_row["cluster_id"]])
+                UPDATE speakers
+                SET person_id = ?, identification_method = 'voice_id_composite',
+                    human_confirmed_at = NOW(), updated_at = NOW()
+                WHERE id = ?
+            """, [person_id, speaker_id])
 
     return {
         "status": "success",
