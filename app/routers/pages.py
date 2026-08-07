@@ -33,6 +33,7 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "voice-discovery":   ("v2/voice_discovery.html", "Découverte", "voice"),
     "voice-clusters":    ("v2/voice_clusters.html", "Clusters", "voice"),
     "voice-errors":      ("v2/voice_errors.html", "Erreurs", "voice"),
+    "voice-review":      ("v2/voice_review.html", "Révision des erreurs", "voice"),
     "stats":             ("v2/stats.html", "Statistiques", "stats"),
     "indexer":           ("v2/indexer.html", "Indexation", "pipeline"),
     "validate":          ("v2/validate.html", "Validation", "pipeline"),

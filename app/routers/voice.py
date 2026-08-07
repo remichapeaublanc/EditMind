@@ -2714,6 +2714,7 @@ def queue_all_selfies_pyannote():
 def voice_id_errors_overview(
     threshold: float = Query(default=0.35),
     min_purity: float = Query(default=70.0, description="Seuil pureté pour identifier les vrais suspects (embedding propre)"),
+    ambiguity_gap: float = Query(default=0.05, description="Écart max (distance cosinus) entre 1er et 2e ancrage pour qualifier un membre d'ambigu"),
 ):
     """Per-person stats for error detection. Shows outlier distances.
 
@@ -2721,6 +2722,10 @@ def voice_id_errors_overview(
       → vraies anomalies : l'embedding est propre mais pourtant loin du centroïde,
       donc probable erreur d'identification humaine.
     - n_suspects = ancien comptage (distance > threshold, sans filtrage pureté) pour rétrocompat.
+    - n_ambiguous = membres dont le rattachement était ambigu au clustering (lot 1) :
+      l'écart entre le 1er et le 2e meilleur ancrage (runner_up_dist, distance cosinus)
+      et la distance au 1er (1 - similarity_to_centroid) est < ambiguity_gap. À vérifier
+      en priorité même s'ils ne sortent pas dans les erreurs classiques.
 
     Confirmed speakers (human_confirmed_at) sont exclus des compteurs suspects.
     is_noise=true sont exclus partout.
@@ -2730,8 +2735,8 @@ def voice_id_errors_overview(
             SELECT p.id as person_id, p.name, p.dossard,
                    COUNT(s.id) as n_speakers,
                    ROUND(AVG(CASE WHEN s.human_confirmed_at IS NULL
-                                  THEN (s.acoustic_embedding <=> p.voice_centroid)
-                                  END)::numeric, 4) as avg_dist,
+                                   THEN (s.acoustic_embedding <=> p.voice_centroid)
+                                   END)::numeric, 4) as avg_dist,
                    ROUND(COALESCE(MAX(CASE WHEN s.human_confirmed_at IS NULL
                                            THEN (s.acoustic_embedding <=> p.voice_centroid)
                                            END), 0)::numeric, 4) as max_dist,
@@ -2748,27 +2753,44 @@ def voice_id_errors_overview(
                          AND s.purity_pct IS NOT NULL
                          AND s.purity_pct >= ?
                        THEN 1 END) as n_suspects_hi_purity,
-                   COUNT(CASE WHEN s.human_confirmed_at IS NOT NULL THEN 1 END) as n_confirmed
+                   COUNT(CASE WHEN s.human_confirmed_at IS NOT NULL THEN 1 END) as n_confirmed,
+                   COUNT(CASE
+                       WHEN scm.runner_up_dist IS NOT NULL
+                        AND scm.similarity_to_centroid IS NOT NULL
+                        AND (scm.runner_up_dist - (1 - scm.similarity_to_centroid)) < ?
+                       THEN 1 END) as n_ambiguous
             FROM speakers s
             JOIN persons p ON s.person_id = p.id
+            LEFT JOIN speaker_cluster_members scm ON scm.speaker_id = s.id
             WHERE s.person_id IS NOT NULL
               AND NOT s.is_noise
               AND s.acoustic_embedding IS NOT NULL
               AND p.voice_centroid IS NOT NULL
             GROUP BY p.id, p.name, p.dossard
-            ORDER BY n_suspects_hi_purity DESC, max_dist DESC
-        """, [threshold, threshold, min_purity]).fetchall()
+            ORDER BY n_suspects_hi_purity DESC, n_ambiguous DESC, max_dist DESC
+        """, [threshold, threshold, min_purity, ambiguity_gap]).fetchall()
 
     return {
         "persons": [dict(r) for r in rows],
         "threshold": threshold,
         "min_purity": min_purity,
+        "ambiguity_gap": ambiguity_gap,
     }
 
 
 @router.get("/voice-id/errors/person/{person_id}")
-def voice_id_errors_person(person_id: int, threshold: float = Query(default=0.35)):
-    """All speakers assigned to a person with cosine distance to centroid."""
+def voice_id_errors_person(
+    person_id: int,
+    threshold: float = Query(default=0.35),
+    ambiguity_gap: float = Query(default=0.05, description="Écart max (distance cosinus) entre 1er et 2e ancrage pour qualifier un membre d'ambigu"),
+):
+    """All speakers assigned to a person with cosine distance to centroid.
+
+    Chaque speaker expose en plus similarity_to_centroid + runner_up_dist (traces du
+    clustering lot 1) et un booléen `ambiguous` (voir docstring de errors/overview) :
+    un membre dont le 1er et le 2e meilleur ancrage étaient très proches est à vérifier
+    en priorité même s'il n'apparaît pas dans les erreurs classiques par distance.
+    """
     with db.get_db() as conn:
         person = conn.execute("""
             SELECT id, name, dossard,
@@ -2782,7 +2804,7 @@ def voice_id_errors_person(person_id: int, threshold: float = Query(default=0.35
             return {
                 "person": {"person_id": person["id"], "name": person["name"],
                            "dossard": person["dossard"], "n_speakers": 0, "avg_dist": None},
-                "speakers": [], "threshold": threshold
+                "speakers": [], "threshold": threshold, "ambiguity_gap": ambiguity_gap
             }
 
         speakers = conn.execute("""
@@ -2793,6 +2815,8 @@ def voice_id_errors_person(person_id: int, threshold: float = Query(default=0.35
                    s.identification_method,
                    s.human_confirmed_at,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
+                   ROUND(scm.similarity_to_centroid::numeric, 4) as similarity_to_centroid,
+                   ROUND(scm.runner_up_dist::numeric, 4) as runner_up_dist,
                    CASE
                      WHEN s.human_confirmed_at IS NOT NULL THEN 'confirmed'
                      WHEN (s.acoustic_embedding <=> p.voice_centroid) > ?
@@ -2805,19 +2829,28 @@ def voice_id_errors_person(person_id: int, threshold: float = Query(default=0.35
             FROM speakers s
             JOIN persons p ON s.person_id = p.id
             JOIN files f ON s.file_id = f.id
+            LEFT JOIN speaker_cluster_members scm ON scm.speaker_id = s.id
             WHERE s.person_id = ?
               AND NOT s.is_noise
               AND s.acoustic_embedding IS NOT NULL
               AND p.voice_centroid IS NOT NULL
             ORDER BY (s.human_confirmed_at IS NOT NULL),
                      (CASE WHEN s.purity_pct >= 70 AND (s.acoustic_embedding <=> p.voice_centroid) > ? THEN 0 ELSE 1 END),
+                     (CASE WHEN scm.runner_up_dist IS NOT NULL AND scm.similarity_to_centroid IS NOT NULL
+                           AND (scm.runner_up_dist - (1 - scm.similarity_to_centroid)) < ? THEN 0 ELSE 1 END),
                      (s.acoustic_embedding <=> p.voice_centroid) DESC
-        """, [threshold, 70.0, threshold, person_id, threshold]).fetchall()
+        """, [threshold, 70.0, threshold, person_id, threshold, ambiguity_gap]).fetchall()
 
         # Pour chaque speaker, récupérer les 3 meilleurs candidats ALTERNATIFS
         speakers_out = []
         for sp_row in speakers:
             sp = dict(sp_row)
+            # Ambiguïté : écart entre 1er et 2e meilleur ancrage faible (voir docstring overview)
+            if sp.get("runner_up_dist") is not None and sp.get("similarity_to_centroid") is not None:
+                gap = float(sp["runner_up_dist"]) - (1.0 - float(sp["similarity_to_centroid"]))
+                sp["ambiguous"] = bool(gap < ambiguity_gap)
+            else:
+                sp["ambiguous"] = False
             alts = conn.execute("""
                 SELECT p2.id AS person_id, p2.name, p2.dossard,
                        ROUND((s.acoustic_embedding <=> p2.voice_centroid)::numeric, 4) AS dist,
@@ -2836,18 +2869,22 @@ def voice_id_errors_person(person_id: int, threshold: float = Query(default=0.35
         speakers = speakers_out
 
         avg_dist = None
+        n_ambiguous = 0
         if speakers:
             dists = [float(s["cosine_dist"]) for s in speakers]
             avg_dist = round(sum(dists) / len(dists), 4)
+            n_ambiguous = sum(1 for s in speakers if s.get("ambiguous"))
 
     return {
         "person": {
             "person_id": person["id"], "name": person["name"],
             "dossard": person["dossard"],
-            "n_speakers": len(speakers), "avg_dist": avg_dist
+            "n_speakers": len(speakers), "avg_dist": avg_dist,
+            "n_ambiguous": n_ambiguous,
         },
         "speakers": [dict(s) for s in speakers],
-        "threshold": threshold
+        "threshold": threshold,
+        "ambiguity_gap": ambiguity_gap,
     }
 
 
@@ -2961,6 +2998,252 @@ def voice_id_errors_unassign(payload: dict = Body(...)):
         "speaker_id": speaker_id,
         "previous_person_id": prev_person_id,
         "previous_person_name": prev_person_name,
+    }
+
+
+@router.post("/voice-id/errors/reassign")
+def voice_id_errors_reassign(payload: dict = Body(...)):
+    """Réattribue un speaker à une autre personne, ATOMIQUEMENT (une transaction).
+
+    Remplaçait l'ancien antipattern front « 2 appels : unassign PUIS assign-speaker »
+    (présent dans l'ancienne voice_errors.html) qui pouvait laisser une voix sans
+    identité si le serveur plantait entre les deux étapes. Ici tout se passe dans un
+    seul `with db.get_db()` : commit en sortie normale, rollback sur la moindre erreur →
+    jamais d'état intermédiaire dangereux (une voix qui perd sa personne sans en retrouver).
+
+    Étapes dans la transaction :
+      1. retire l'identité courante (même logique que errors/unassign) ;
+      2. pose la nouvelle via la porte unique `_apply_person_to_cluster`
+         (même logique que assign-speaker).
+    Schedules ensuite la consolidation des centroïdes (nouvelle + ancienne personne).
+    """
+    speaker_id = payload.get("speaker_id")
+    person_id = payload.get("person_id")
+    if not speaker_id or not person_id:
+        raise HTTPException(status_code=400, detail="speaker_id et person_id requis")
+
+    with db.get_db() as conn:
+        speaker = conn.execute(
+            "SELECT id, person_id FROM speakers WHERE id = ?", [speaker_id]
+        ).fetchone()
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouve")
+        person = conn.execute(
+            "SELECT id, name FROM persons WHERE id = ?", [person_id]
+        ).fetchone()
+        if not person:
+            raise HTTPException(status_code=404, detail="Personne non trouvee")
+
+        prev_person_id = speaker["person_id"]
+        prev_person_name = None
+        cluster_row = conn.execute(
+            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?",
+            [speaker_id],
+        ).fetchone()
+        cluster_id = cluster_row["cluster_id"] if cluster_row else None
+
+        # ── Étape 1 : retirer l'identité courante (équivalent d'unassign) ──
+        if prev_person_id is not None:
+            prow = conn.execute(
+                "SELECT name FROM persons WHERE id = ?", [prev_person_id]
+            ).fetchone()
+            prev_person_name = prow["name"] if prow else None
+
+            conn.execute("""
+                UPDATE speakers
+                SET person_id = NULL, identification_method = NULL,
+                    human_confirmed_at = NULL, updated_at = NOW()
+                WHERE id = ?
+            """, [speaker_id])
+
+            conn.execute("""
+                UPDATE speaker_candidates
+                SET status = 'suggested', computed_at = NOW()
+                WHERE speaker_id = ? AND person_id = ? AND status = 'validated'
+            """, [speaker_id, prev_person_id])
+
+            # Si c'était le dernier membre du cluster aligné sur l'ancienne personne,
+            # on lâche la personne du cluster (cohérence avec errors/unassign).
+            if cluster_id:
+                other = conn.execute("""
+                    SELECT COUNT(*) as c FROM speaker_cluster_members scm
+                    JOIN speakers s ON s.id = scm.speaker_id
+                    WHERE scm.cluster_id = ? AND s.person_id = ? AND s.id != ?
+                """, [cluster_id, prev_person_id, speaker_id]).fetchone()
+                if other and other["c"] == 0:
+                    conn.execute("""
+                        UPDATE speaker_clusters SET person_id = NULL, updated_at = NOW()
+                        WHERE id = ? AND person_id = ?
+                    """, [cluster_id, prev_person_id])
+
+        # ── Étape 2 : poser la nouvelle identité (porte unique, équivalent assign-speaker) ──
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'validated', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id = ?
+        """, [speaker_id, person_id])
+
+        conn.execute("""
+            UPDATE speaker_candidates
+            SET status = 'rejected', computed_at = NOW()
+            WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
+        """, [speaker_id, person_id])
+
+        if cluster_id:
+            _apply_person_to_cluster(conn, cluster_id, person_id, source="voice_id_errors_reassign")
+            conn.execute(
+                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?",
+                [speaker_id],
+            )
+        else:
+            # Speaker orphelin (aucun cluster) : identifie seulement ce speaker.
+            conn.execute("""
+                UPDATE speakers
+                SET person_id = ?, identification_method = 'voice_id_composite',
+                    human_confirmed_at = NOW(), updated_at = NOW()
+                WHERE id = ?
+            """, [person_id, speaker_id])
+
+        _schedule_person_consolidation(person_id, "voice_id_errors_reassign")
+        if prev_person_id is not None and prev_person_id != person_id:
+            _schedule_person_consolidation(prev_person_id, "voice_id_errors_reassign")
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "previous_person_id": prev_person_id,
+        "previous_person_name": prev_person_name,
+        "person_id": person_id,
+        "person_name": person["name"],
+    }
+
+
+# ============================================================================
+# SANTÉ DES DONNÉES — filet de sécurité (page voice_review)
+# ============================================================================
+# Expose les trois invariants de cohérence posés par la refonte (lot 2/migration 005) :
+#   1. 0 cluster 'validated' SANS membre (fantômes)
+#   2. 0 cluster 'pending' porteur d'un person_id
+#   3. 0 conflit person_id (humain) ≠ best_match_person_id (machine)
+# `repair` refait en une transaction la réparation ciblée de ces états, à rejouer
+# depuis la page si une anomalie réapparaît (régression repérée visuellement).
+
+
+@router.get("/voice-id/data-health")
+def voice_id_data_health():
+    """Compte les anomalies de cohérence des données vocales (évoquées ci-dessus)."""
+    with db.get_db() as conn:
+        ghost_clusters = conn.execute("""
+            SELECT sc.id, sc.person_id, sc.n_speakers, sc.total_speech_s
+            FROM speaker_clusters sc
+            WHERE sc.status = 'validated'
+              AND NOT EXISTS (
+                  SELECT 1 FROM speaker_cluster_members scm WHERE scm.cluster_id = sc.id
+              )
+            ORDER BY sc.id
+        """).fetchall()
+
+        pending_with_person = conn.execute("""
+            SELECT sc.id, sc.person_id
+            FROM speaker_clusters sc
+            WHERE sc.status = 'pending' AND sc.person_id IS NOT NULL
+            ORDER BY sc.id
+        """).fetchall()
+
+        conflicts = conn.execute("""
+            SELECT sc.id, sc.person_id, sc.best_match_person_id, sc.best_match_score
+            FROM speaker_clusters sc
+            WHERE sc.person_id IS NOT NULL
+              AND sc.best_match_person_id IS NOT NULL
+              AND sc.person_id <> sc.best_match_person_id
+            ORDER BY sc.id
+        """).fetchall()
+
+    return {
+        "ghost_clusters": {
+            "count": len(ghost_clusters),
+            "ids": [r["id"] for r in ghost_clusters],
+            "meaning": "cluster validated sans aucun membre",
+            "target": 0,
+        },
+        "pending_with_person": {
+            "count": len(pending_with_person),
+            "ids": [r["id"] for r in pending_with_person],
+            "meaning": "cluster pending qui porte pourtant une personne",
+            "target": 0,
+        },
+        "person_vs_best_match": {
+            "count": len(conflicts),
+            "items": [dict(r) for r in conflicts],
+            "meaning": "conflit person_id (humain) ≠ best_match_person_id (machine)",
+            "target": 0,
+        },
+    }
+
+
+@router.post("/voice-id/data-health/repair")
+def voice_id_data_health_repair():
+    """Répare les trois anomalies ci-dessus, en une seule transaction atomique.
+
+    Réplique les étapes de la migration 005 (invariants cibles — cf. son docstring) :
+      1. supprime les clusters 'validated' sans membre (fantômes), avec les mêmes
+         gardes de sécurité FK (aucune référence membre / merged_into_id) que la migration ;
+      2. propage l'identité des clusters 'pending' porteurs d'une personne vers leurs
+         membres puis les promeut en 'validated' (même logique que `_apply_person_to_cluster`) ;
+      3. efface `best_match_person_id`/`best_match_score` sur les conflits
+         (la valeur humaine person_id fait foi).
+    Retourne le détail de ce qui a été corrigé — idempotent (si rien à faire, counts = 0).
+    """
+    with db.get_db() as conn:
+        # ── 1. Fantômes : clusters validated sans membre ──
+        ghosts = conn.execute("""
+            SELECT id FROM speaker_clusters
+            WHERE status = 'validated'
+              AND NOT EXISTS (
+                  SELECT 1 FROM speaker_cluster_members scm WHERE scm.cluster_id = speaker_clusters.id
+              )
+              AND NOT EXISTS (
+                  SELECT 1 FROM speaker_clusters sc2 WHERE sc2.merged_into_id = speaker_clusters.id
+              )
+        """).fetchall()
+        ghost_ids = [r["id"] for r in ghosts]
+        if ghost_ids:
+            placeholders = ",".join(["?"] * len(ghost_ids))
+            conn.execute(
+                f"DELETE FROM speaker_clusters WHERE id IN ({placeholders})",
+                tuple(ghost_ids),
+            )
+
+        # ── 2. Clusters pending porteurs d'une personne : propage + promeut ──
+        pend = conn.execute("""
+            SELECT sc.id, sc.person_id
+            FROM speaker_clusters sc
+            WHERE sc.status = 'pending' AND sc.person_id IS NOT NULL
+        """).fetchall()
+        pending_updated = 0
+        for cluster in pend:
+            speakers_updated = _apply_person_to_cluster(
+                conn, cluster["id"], cluster["person_id"], source="data_health_repair"
+            )
+            pending_updated += speakers_updated
+
+        # ── 3. Conflits person_id vs best_match_person_id : la valeur humaine fait foi ──
+        conflicts = conn.execute("""
+            UPDATE speaker_clusters
+            SET best_match_person_id = NULL, best_match_score = NULL, updated_at = NOW()
+            WHERE person_id IS NOT NULL
+              AND best_match_person_id IS NOT NULL
+              AND person_id <> best_match_person_id
+            RETURNING id
+        """).fetchall()
+        conflict_ids = [r["id"] for r in conflicts]
+
+    return {
+        "ok": True,
+        "ghost_clusters_removed": len(ghost_ids),
+        "pending_promoted": len(pend),
+        "pending_speakers_identified": pending_updated,
+        "conflicts_cleared": len(conflict_ids),
     }
 
 

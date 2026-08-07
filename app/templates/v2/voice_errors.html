@@ -14,9 +14,10 @@
     GET  /api/voice-id/errors/file/{file_id}
     GET  /api/voice-id/errors/search-files?q=
     POST /api/voice-id/errors/unassign   {speaker_id}
+    POST /api/voice-id/errors/reassign   {speaker_id, person_id}   (réattribution ATOMIQUE, lot 5)
     POST /api/voice-id/errors/confirm    {speaker_id}
     POST /api/voice-id/errors/unconfirm  {speaker_id}
-    POST /api/voice-id/assign-speaker    {speaker_id, person_id}   (réattribution)
+    POST /api/voice-id/assign-speaker    {speaker_id, person_id}   (ce speaker ne doit PAS être déjà identifié)
     GET  /api/voice-id/stats                                      (stats bar)
     GET  /api/persons/list                                        (cache autocomplete réassignation, via voice_id_common.js)
 #}
@@ -684,10 +685,11 @@
   }
 
   async function reassignSpeaker(speakerId, newPersonId, personName) {
+    // Réattribution ATOMIQUE côté serveur (un seul appel, une transaction) :
+    // remplace l'ancien antipattern « unassign PUIS assign-speaker » en 2 appels qui
+    // pouvait laisser une voix sans identité si le serveur plantait entre les deux.
     try {
-      // 1. désassigner de la personne courante, 2. assigner à la nouvelle
-      await apiPost('/api/voice-id/errors/unassign', { speaker_id: speakerId });
-      await apiPost('/api/voice-id/assign-speaker', { speaker_id: speakerId, person_id: newPersonId });
+      await apiPost('/api/voice-id/errors/reassign', { speaker_id: speakerId, person_id: newPersonId });
       const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
       if (card) card.classList.add('ve-slide-out');
       window.v2.toast(`Speaker réattribué à ${personName}`, 'ok');
