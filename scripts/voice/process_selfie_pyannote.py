@@ -235,16 +235,19 @@ def update_db(conn, selfie_id: int, person_id: int, embedding: np.ndarray):
         """, (emb_str, person_id))
 
 
-def trigger_recompute_centroid(nas_ip: str, person_id: int) -> dict:
+def trigger_recompute_centroid(nas_ip: str, person_id: int, api_port: int = 9010) -> dict:
     """Appelle l'endpoint HTTP de recompute-centroid pour une personne donnée.
 
     L'endpoint applique la cascade adaptative (70 → 50 → 0) + medoid sur les
     speakers validés. Si la personne n'a pas de speakers validés, il retourne
     'skipped' et le centroïde du selfie (posé par update_db) reste en place.
+
+    api_port : port HTTP de l'API EditMind (les autres instances — bac à sable,
+    ancienne version — exposent l'API sur d'autres ports que 9010).
     """
     import urllib.request
     import json as _json
-    url = f"http://{nas_ip}:9010/api/persons/{person_id}/recompute-centroid"
+    url = f"http://{nas_ip}:{api_port}/api/persons/{person_id}/recompute-centroid"
     req = urllib.request.Request(url, method="POST", data=b"")
     try:
         with urllib.request.urlopen(req, timeout=30) as resp:
@@ -269,6 +272,10 @@ def main():
     parser.add_argument("--person-id", type=int, help="Process only this person's selfies")
     parser.add_argument("--dry-run", action="store_true", help="Show what would be processed without doing it")
     parser.add_argument("--force", action="store_true", help="Also reprocess selfies with status=done or status=error (sinon ne traite que pending/queued)")
+    parser.add_argument("--api-port", type=int, default=9010,
+                        help="Port HTTP de l'API EditMind pour le rappel recompute-centroid "
+                             "(défaut: 9010 = production). À adapter si l'instance cible est "
+                             "exposée sur un autre port (bac à sable, ancienne version).")
     args = parser.parse_args()
 
     # Connect to DB
@@ -352,7 +359,7 @@ def main():
                 # validés, le medoid est recalculé et écrase l'embedding du selfie
                 # (plus robuste). Sinon le selfie reste la référence (fallback).
                 log.info(f"  Triggering adaptive centroid recompute...")
-                recomp = trigger_recompute_centroid(args.nas, pid)
+                recomp = trigger_recompute_centroid(args.nas, pid, api_port=args.api_port)
                 if recomp.get("status") == "success":
                     log.info(f"    medoid recalculé sur {recomp.get('n_speakers_used')} speakers "
                              f"(seuil {recomp.get('threshold_used')}%, target={recomp.get('target_reached')})")

@@ -18,9 +18,29 @@ l'ancien projet :
   Après : la requête exclut désormais les speakers déjà membres d'un cluster
   non-pending et les speakers marqués bruit (is_noise) ; par construction,
   l'upsert de membership ne peut plus toucher un cluster validé. Les 3 étapes
-  d'écriture (delete pending, insert clusters, insert memberships) sont
-  regroupées en une seule transaction, avec un garde-fou de non-régression en
-  fin de passe (voir --allow-orphans).
+   d'écriture (delete pending, insert clusters, insert memberships) sont
+   regroupées en une seule transaction, avec un garde-fou de non-régression en
+   fin de passe (voir --allow-orphans).
+
+   Refonte "affectation vocale" (Lot 1/6, calibration mesurée sur 2×500 paires
+   réelles — voir le rapport de mission) : l'ancien clustering hiérarchique
+   global (scipy linkage + fcluster, seuil 25 % de distance cosinus) est bien
+   trop strict (95 % des clusters ne couvraient qu'un rush). Il est remplacé
+   par une affectation en DEUX PHASES, seuil configurable (--threshold, défaut
+   0.42) :
+     - Phase A : rattachement de chaque empreinte non assignée à l'ANCRAGE le
+       plus proche — centroid d'un cluster 'validated' OU voice_centroid d'une
+       personne — si la distance cosinus <= seuil. La distance au DEUXIÈME
+       meilleur ancrage est enregistrée (nouvelle colonne runner_up_dist).
+     - Phase B : découverte de NOUVEAUX liens entre empreintes restées non
+       assignées, limitée aux paires MUTUELLEMENT plus proches voisines
+       (A a B pour plus proche voisin ET B a A), agrégées transitivement —
+       nouveaux clusters 'pending', runner_up_dist NULL.
+   Ce remplace le filtre P0-1 par un garde-fou AUSSI, plus protecteur :
+   INTOUCHABLES ABSOLUS = (1) tout speaker déjà membre d'un cluster
+   validated/incertain/rejected, (2) tout speaker avec person_id IS NOT NULL,
+   (3) tout speaker avec human_confirmed_at IS NOT NULL. La transaction unique,
+   le garde-fou anti-orphelins et --allow-orphans sont conservés.
 
 Modes :
   --watch           Daemon en temps réel : poll toutes les N secondes,
@@ -85,7 +105,7 @@ CONTROL_DIR = (
     else Path("/mnt/system/appdata/EditMind")
 )
 
-DEFAULT_THRESHOLD        = 0.25
+DEFAULT_THRESHOLD        = 0.42
 DEFAULT_POLL_INTERVAL    = 30    # secondes entre chaque scan
 DEFAULT_CLUSTER_INTERVAL = 500   # re-cluster tous les N fichiers ingérés
 DEFAULT_CLUSTER_MINUTES  = 30    # ou toutes les N minutes si moins de fichiers
@@ -262,24 +282,78 @@ def scan_and_ingest(
 
 # ── Clustering ─────────────────────────────────────────────────────────────────
 
-def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = False) -> dict:
-    from scipy.cluster.hierarchy import linkage, fcluster
-    from scipy.spatial.distance import pdist
+class _UnionFind:
+    """Union-Find minimal pour l'agrégation transitive des paires réciproques (Phase B)."""
 
+    def __init__(self, n):
+        self.parent = list(range(n))
+        self.rank = [0] * n
+
+    def find(self, x):
+        while self.parent[x] != x:
+            self.parent[x] = self.parent[self.parent[x]]
+            x = self.parent[x]
+        return x
+
+    def union(self, a, b):
+        ra, rb = self.find(a), self.find(b)
+        if ra == rb:
+            return
+        if self.rank[ra] < self.rank[rb]:
+            ra, rb = rb, ra
+        self.parent[rb] = ra
+        if self.rank[ra] == self.rank[rb]:
+            self.rank[ra] += 1
+
+
+def _normalize_rows(mat: np.ndarray) -> np.ndarray:
+    norms = np.linalg.norm(mat, axis=1, keepdims=True)
+    norms = np.where(norms < 1e-8, 1.0, norms)
+    return mat / norms
+
+
+def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = False) -> dict:
+    """Affectation vocale en DEUX PHASES, ancrée sur les regroupements fiables existants.
+
+    Remplace l'ancien clustering hiérarchique global (scipy linkage + fcluster,
+    seuil 25 % de distance cosinus) qui était bien trop strict.
+
+    PHASE A — rattachement aux ancrages fiables :
+      Ancrages = (a) le centroid de chaque cluster de statut 'validated',
+      (b) le voice_centroid de chaque personne qui en possède un.
+      Pour CHAQUE empreinte non assignée : distance cosinus à tous les ancrages,
+      on garde le plus proche ; si <= seuil, on y rattache. On enregistre aussi
+      la distance au DEUXIÈME meilleur ancrage (runner_up_dist).
+
+    PHASE B — découverte entre empreintes restées non assignées :
+      Ne regroupe que les paires MUTUELLEMENT plus proches voisines (A a B pour
+      plus proche voisin ET l'inverse) avec distance <= seuil, agrégées
+      transitivement (Union-Find) → nouveaux clusters 'pending'.
+
+    Garde-fou INTOUCHABLES ABSOLUS (durcit l'ancien filtre P0-1 qui n'excluait
+    que par statut de cluster) : ne sont JAMAIS re-affectés
+      - un speaker déjà membre d'un cluster 'validated'/'incertain'/'rejected',
+      - un speaker avec person_id IS NOT NULL,
+      - un speaker avec human_confirmed_at IS NOT NULL.
+    """
     t0 = time.perf_counter()
     print(f"  Fetch embeddings DB...")
 
     with conn.cursor() as cur:
-        # Correctif P0-1 : exclut du reclustering (1) les speakers déjà membres
-        # d'un cluster non-pending (validated / incertain / rejected / merged)
-        # et (2) les speakers marqués bruit. Seul l'espace pending/nouveau est
-        # reclusterisé — un cluster validé ne peut plus, par construction,
-        # perdre ses membres lors d'une passe suivante.
+        # Correctif P0-1 durci — INTOUCHABLES ABSOLUS : la requête source exclut
+        # tout speaker (1) déjà membre d'un cluster non-pending
+        # (validated/incertain/rejected/merged), (2) marqué bruit, (3) rattaché
+        # à une personne (person_id IS NOT NULL), (4) confirmé humainement
+        # (human_confirmed_at IS NOT NULL). Par construction aucune écriture
+        # ci-dessous ne peut toucher ces speakers. Seul l'espace pending/nouveau
+        # est re-affecté.
         cur.execute("""
-            SELECT s.id, s.acoustic_embedding, s.total_speech_s
+            SELECT s.id, s.acoustic_embedding, s.total_speech_s, s.file_id
             FROM speakers s
             WHERE s.acoustic_embedding IS NOT NULL
               AND COALESCE(s.is_noise, FALSE) = FALSE
+              AND s.person_id IS NULL
+              AND s.human_confirmed_at IS NULL
               AND NOT EXISTS (
                   SELECT 1
                   FROM speaker_cluster_members scm
@@ -289,42 +363,180 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
               )
             ORDER BY s.id
         """)
-        rows = cur.fetchall()
+        speaker_rows = cur.fetchall()
 
-    n = len(rows)
-    print(f"  {n} speakers avec embedding (hors clusters validés/incertains, hors bruit)")
+        # Ancrages de la Phase A :
+        #   (a) centroid des clusters 'validated'
+        cur.execute("""
+            SELECT id, centroid FROM speaker_clusters
+            WHERE status = 'validated' AND centroid IS NOT NULL
+        """)
+        anchor_clusters = cur.fetchall()
+        #   (b) voice_centroid des personnes qui en ont un
+        cur.execute("""
+            SELECT id, voice_centroid FROM persons
+            WHERE voice_centroid IS NOT NULL
+        """)
+        anchor_persons = cur.fetchall()
 
-    if n < 2:
-        print("  Pas assez de speakers (< 2) — clustering ignoré")
-        return {"n_speakers": n, "n_clusters": 0}
+    n = len(speaker_rows)
+    print(f"  {n} speakers éligibles (hors validated/incertain/rejected, hors bruit, "
+          f"hors person_id, hors human_confirmed)")
 
-    speaker_ids = [r["id"] for r in rows]
-    embeddings  = np.array([_parse_vector(r["acoustic_embedding"]) for r in rows], dtype=np.float32)
-    speech_s    = np.array([r["total_speech_s"] or 0.0 for r in rows], dtype=np.float32)
+    if n == 0:
+        print("  Aucun speaker éligible — rien à re-affecter")
+        return {"n_speakers": 0, "n_clusters": 0, "phase_a_attached": 0, "phase_b_groups": 0}
 
-    norms = np.linalg.norm(embeddings, axis=1, keepdims=True)
-    norms = np.where(norms < 1e-8, 1.0, norms)
-    embeddings = embeddings / norms
+    speaker_ids = [r["id"] for r in speaker_rows]
+    file_ids    = [r["file_id"] for r in speaker_rows]
+    speech_s    = np.array([r["total_speech_s"] or 0.0 for r in speaker_rows], dtype=np.float32)
+    embeddings  = np.array(
+        [_parse_vector(r["acoustic_embedding"]) for r in speaker_rows], dtype=np.float32
+    )
+    embeddings  = _normalize_rows(embeddings)
 
+    # ── Construire la matrice d'ancrages (type + référence + vecteur normalisé) ──
+    #   anch_type: 0 = cluster 'validated', 1 = personne (voice_centroid)
+    anch_type = []
+    anch_ref  = []
+    anch_vectors = []
+
+    seen_cluster_ids = set()
+    for r in anchor_clusters:
+        cid = r["id"]
+        if cid in seen_cluster_ids:
+            continue
+        seen_cluster_ids.add(cid)
+        v = np.asarray(_parse_vector(r["centroid"]), dtype=np.float32).reshape(1, -1)
+        anch_type.append(0)
+        anch_ref.append(cid)
+        anch_vectors.append(v)
+
+    seen_person_ids = set()
+    for r in anchor_persons:
+        pid = r["id"]
+        if pid in seen_person_ids:
+            continue
+        seen_person_ids.add(pid)
+        v = np.asarray(_parse_vector(r["voice_centroid"]), dtype=np.float32).reshape(1, -1)
+        anch_type.append(1)
+        anch_ref.append(pid)
+        anch_vectors.append(v)
+
+    anch_type  = np.array(anch_type, dtype=np.int8)
+    anch_ref   = np.array(anch_ref, dtype=np.int64)
+    anch_vecs  = _normalize_rows(np.vstack(anch_vectors)) if anch_vectors else np.empty((0, embeddings.shape[1]))
+
+    n_a = anch_vecs.shape[0]
+    print(f"  Ancrages Phase A : {n_a} ({len(anchor_clusters)} clusters validated, "
+          f"{len(anchor_persons)} voice_centroid de personnes)")
+    if n_a == 0:
+        print("  Aucun ancrage fiable — Phase A vide, on passe directement en Phase B")
+
+    # ── PHASE A : distance de chaque empreinte à TOUS les ancrages ──
     t1 = time.perf_counter()
-    dists = pdist(embeddings, metric="cosine")
-    Z     = linkage(dists, method="average")
-    labels = fcluster(Z, t=threshold, criterion="distance")
-    print(f"  Clustering: {len(np.unique(labels))} clusters en {time.perf_counter()-t1:.1f}s")
+    if n_a > 0:
+        sims_all = embeddings @ anch_vecs.T          # (n, n_a) similarités cosinus
+        # distance cosinus = 1 - similitude (vecteurs unitaires)
+        d2_all = 1.0 - sims_all
+        best_idx = np.argmin(d2_all, axis=1)          # index du meilleur ancrage
+        best_dist = d2_all[np.arange(n), best_idx]
+        # Distance au DEUXIÈME meilleur ancrage
+        d2_masked = d2_all.copy()
+        d2_masked[np.arange(n), best_idx] = np.inf
+        runner_up = d2_masked.min(axis=1)
+        runner_up[~np.isfinite(runner_up)] = np.nan
+    else:
+        best_idx = np.full(n, -1, dtype=np.int64)
+        best_dist = np.full(n, np.inf, dtype=np.float64)
+        runner_up = np.full(n, np.nan, dtype=np.float64)
 
-    unique_clusters = np.unique(labels)
-    n_clusters = len(unique_clusters)
+    # memberships data : on prépare 3 catégories qui seront écrites en une passe
+    #   A_cluster : speakers rattachés à un cluster 'validated' existant
+    #   A_person  : speakers rattachés au voice_centroid d'une personne
+    #   B_group   : groupes découverts en Phase B
+    A_cluster = {}   # cluster_id validated -> liste de (global_idx, similarity, runner_up)
+    A_person  = {}   # person_id -> liste de (global_idx, similarity, runner_up)
 
+    phase_a_mask = best_dist <= threshold
+    for i in range(n):
+        if not phase_a_mask[i]:
+            continue
+        ai = int(best_idx[i])
+        sim = float(sims_all[i, ai]) if n_a > 0 else 0.0
+        ru  = float(runner_up[i]) if np.isfinite(runner_up[i]) else None
+        if anch_type[ai] == 0:
+            A_cluster.setdefault(int(anch_ref[ai]), []).append((i, sim, ru))
+        else:
+            A_person.setdefault(int(anch_ref[ai]), []).append((i, sim, ru))
+
+    n_a_attached = int(phase_a_mask.sum())
+
+    # ── PHASE B : paires mutuellement plus proches voisines parmi le reste ──
+    remaining = np.where(~phase_a_mask)[0]
+    B_groups = []  # liste de listes de global_idx
+    if len(remaining) >= 2:
+        rem_emb = embeddings[remaining]
+        n_rem = len(remaining)
+        # pdist vectorisé par blocs pour éviter un O(n²) mémoire complet
+        d_all = np.zeros((n_rem, n_rem), dtype=np.float64)
+        CHUNK = 4000
+        for s in range(0, n_rem, CHUNK):
+            # distance cosinus = 1 - sim, et on force la diagonale à l'infini
+            block = 1.0 - (rem_emb[s:s+CHUNK] @ rem_emb.T)
+            block[np.arange(block.shape[0]), s + np.arange(block.shape[0])] = np.inf
+            d_all[s:s+CHUNK] = block
+        nn_idx   = np.argmin(d_all, axis=1)            # plus proche voisin (indice local)
+        nn_dist  = d_all[np.arange(n_rem), nn_idx]     # distance au plus proche voisin
+        # mutualité : A a B pour plus proche voisin ET B a A
+        mutual = (nn_dist <= threshold) & (nn_idx[nn_idx] == np.arange(n_rem))
+
+        # agrégation transitive des paires réciproques — NE relie jamais un point
+        # à un voisin qui n'est réciproque qu'avec un autre point.
+        uf = _UnionFind(n_rem)
+        for i in range(n_rem):
+            if mutual[i]:
+                uf.union(i, int(nn_idx[i]))
+        roots = {}
+        for i in range(n_rem):
+            r = uf.find(i)
+            roots.setdefault(r, []).append(i)
+        for r, members in roots.items():
+            if len(members) >= 2:
+                B_groups.append([int(remaining[m]) for m in members])
+
+    n_b_groups = len(B_groups)
+    print(f"  Phase A : {n_a_attached} rattachés aux ancrages "
+          f"({sum(len(v) for v in A_cluster.values())} → clusters validated, "
+          f"{sum(len(v) for v in A_person.values())} → personnes) "
+          f"en {time.perf_counter()-t1:.1f}s")
+    print(f"  Phase B : {n_b_groups} nouveaux groupes pending "
+          f"({sum(len(g) for g in B_groups)} speakers)")
+
+    n_clusters_total = len(A_cluster) + len(A_person) + n_b_groups  # clusters nouveaux/objets créés
     if dry_run:
-        sizes = sorted([int(np.sum(labels == c)) for c in unique_clusters], reverse=True)
-        print(f"  [DRY-RUN] top 10 tailles : {sizes[:10]}")
-        return {"n_speakers": n, "n_clusters": n_clusters}
+        # Simulation en mémoire : prédire la distribution n_files via file_id
+        pred = []
+        # clusters validated enrichis (A_cluster) — on regroupe par file
+        for cid, members in A_cluster.items():
+            files = {file_ids[i] for i, _, _ in members}
+            pred.append(("A_cluster+validated", cid, len(members), len(files)))
+        for pid, members in A_person.items():
+            files = {file_ids[i] for i, _, _ in members}
+            pred.append(("A_person", pid, len(members), len(files)))
+        for g in B_groups:
+            files = {file_ids[i] for i in g}
+            pred.append(("B_pending", None, len(g), len(files)))
+        sizes = sorted([p[2] for p in pred], reverse=True)
+        files = sorted([p[3] for p in pred], reverse=True)
+        print(f"  [DRY-RUN] top 10 tailles (speakers) : {sizes[:10]}")
+        print(f"  [DRY-RUN] top 10 n_files          : {files[:10]}")
+        mono = sum(1 for p in pred if p[3] <= 1)
+        print(f"  [DRY-RUN] clusters mono-rush (n_files<=1) : {mono}/{len(pred)} ({100.0*mono/len(pred):.1f}%)" if pred else "  [DRY-RUN] aucun cluster prédit")
+        return {"n_speakers": n, "n_clusters": n_clusters_total,
+                "phase_a_attached": n_a_attached, "phase_b_groups": n_b_groups}
 
-    # Correctif P0-1 : les 3 étapes d'écriture (delete pending, insert clusters,
-    # insert memberships + n_files) et le garde-fou final sont regroupés dans une
-    # seule transaction (un seul commit en sortie normale, rollback sur exception).
-    # Avant : 3 commits intermédiaires pouvaient laisser speaker_cluster_members
-    # partiellement vide si le process crashait entre deux étapes.
+    # ── Écriture : une seule transaction, un seul commit, rollback sur exception ──
     orphans = 0
     try:
         with conn.cursor() as cur:
@@ -334,56 +546,79 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
             """)
             cur.execute("DELETE FROM speaker_clusters WHERE status = 'pending'")
 
-        cluster_id_map = {}
+        members_data = []   # (speaker_id, cluster_id, similarity, is_representative, runner_up)
+
+        # 1) Rattachements Phase A vers des clusters 'validated' EXISTANTS
+        for cid, members in A_cluster.items():
+            best_sim = max((sim for _, sim, _ in members), default=-1.0)
+            for i, sim, ru in members:
+                members_data.append((
+                    speaker_ids[i], cid, sim, sim == best_sim, ru,
+                ))
+
+        # 2) Rattachements Phase A vers des personnes → un cluster pending par personne
         with conn.cursor() as cur:
-            for cluster_label in unique_clusters:
-                mask     = labels == cluster_label
-                c_embs   = embeddings[mask]
-                c_speech = speech_s[mask]
-                weights  = c_speech + 1.0
+            for pid, members in A_person.items():
+                idxs = [i for i, _, _ in members]
+                c_embs = embeddings[idxs]
+                c_speech = speech_s[idxs]
+                weights = c_speech + 1.0
                 centroid = np.average(c_embs, axis=0, weights=weights)
-                norm     = np.linalg.norm(centroid)
-                if norm > 1e-8:
-                    centroid = centroid / norm
-                sims    = c_embs @ centroid
-                avg_sim = float(np.mean(sims))
+                centroid = _normalize_rows(centroid.reshape(1, -1))[0]
+                sims = c_embs @ centroid
+                best_local = int(np.argmax(sims))
+                cur.execute("""
+                    INSERT INTO speaker_clusters
+                        (person_id, centroid, n_speakers, n_files, total_speech_s,
+                         avg_intra_similarity, status)
+                    VALUES (%s, %s, %s, 0, %s, %s, 'pending') RETURNING id
+                """, (pid, centroid.tolist(), len(members),
+                      float(c_speech.sum()), float(np.mean(sims))))
+                cid = cur.fetchone()["id"]
+                for local_i, (i, _, ru) in enumerate(members):
+                    members_data.append((
+                        speaker_ids[i], cid, float(sims[local_i]),
+                        local_i == best_local, ru,
+                    ))
+
+        # 3) Groupes découverts en Phase B → nouveaux clusters pending
+        with conn.cursor() as cur:
+            for members in B_groups:
+                idxs = list(members)
+                c_embs = embeddings[idxs]
+                c_speech = speech_s[idxs]
+                weights = c_speech + 1.0
+                centroid = np.average(c_embs, axis=0, weights=weights)
+                centroid = _normalize_rows(centroid.reshape(1, -1))[0]
+                sims = c_embs @ centroid
+                best_local = int(np.argmax(sims))
                 cur.execute("""
                     INSERT INTO speaker_clusters
                         (centroid, n_speakers, n_files, total_speech_s, avg_intra_similarity, status)
                     VALUES (%s, %s, 0, %s, %s, 'pending') RETURNING id
-                """, (centroid.tolist(), int(mask.sum()), float(c_speech.sum()), avg_sim))
-                cluster_id_map[int(cluster_label)] = cur.fetchone()["id"]
-
-        members_data = []
-        for cluster_label in unique_clusters:
-            mask     = labels == cluster_label
-            idxs     = [i for i, m in enumerate(mask) if m]
-            c_embs   = embeddings[mask]
-            c_db_id  = cluster_id_map[int(cluster_label)]
-            weights  = speech_s[mask] + 1.0
-            centroid = np.average(c_embs, axis=0, weights=weights)
-            norm     = np.linalg.norm(centroid)
-            if norm > 1e-8:
-                centroid = centroid / norm
-            sims      = c_embs @ centroid
-            best_local = int(np.argmax(sims))
-            for local_i, global_i in enumerate(idxs):
-                members_data.append((
-                    speaker_ids[global_i], c_db_id,
-                    float(sims[local_i]), local_i == best_local,
-                ))
+                """, (centroid.tolist(), len(members),
+                      float(c_speech.sum()), float(np.mean(sims))))
+                cid = cur.fetchone()["id"]
+                for local_i, i in enumerate(idxs):
+                    # Phase B : runner_up_dist = NULL (pas d'ancrage en Phase A)
+                    members_data.append((
+                        speaker_ids[i], cid, float(sims[local_i]),
+                        local_i == best_local, None,
+                    ))
 
         with conn.cursor() as cur:
             execute_values(cur, """
                 INSERT INTO speaker_cluster_members
-                    (speaker_id, cluster_id, similarity_to_centroid, is_representative)
+                    (speaker_id, cluster_id, similarity_to_centroid, is_representative, runner_up_dist)
                 VALUES %s
                 ON CONFLICT (speaker_id) DO UPDATE SET
                     cluster_id             = EXCLUDED.cluster_id,
                     similarity_to_centroid = EXCLUDED.similarity_to_centroid,
                     is_representative      = EXCLUDED.is_representative,
+                    runner_up_dist         = EXCLUDED.runner_up_dist,
                     assigned_at            = NOW()
             """, members_data)
+            # n_files recalculé sur l'ensemble des clusters concernés par cette passé
             cur.execute("""
                 UPDATE speaker_clusters sc SET n_files = sub.n_files
                 FROM (
@@ -395,14 +630,50 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
                 WHERE sc.id = sub.cluster_id
             """)
 
+        # 4) Recalcul des métadonnées des clusters 'validated' enrichis en Phase A.
+        #    Ces clusters existent déjà (on n'y insère que de nouveaux membres) : leurs
+        #    colonnes n_speakers, total_speech_s, centroid, avg_intra_similarity étaient
+        #    restées figées sur l'ancienne composition. On les recalcule sur l'ensemble
+        #    COMPLET des membres actuels (anciens + nouveaux), avec le même principe que
+        #    pour les nouveaux clusters (A_person / B_groups) : centroid = moyenne pondérée
+        #    par total_speech_s+1.0 des embeddings normalisés, avg_intra_similarity = cosinus
+        #    moyen des membres à ce centroid. On ne touche NI à person_id NI au status
+        #    (ils restent 'validated', c'est voulu et hors périmètre de ce lot).
+        for cid in A_cluster.keys():
+            with conn.cursor() as cur:
+                cur.execute("""
+                    SELECT s.acoustic_embedding, s.total_speech_s
+                    FROM speaker_cluster_members scm
+                    JOIN speakers s ON s.id = scm.speaker_id
+                    WHERE scm.cluster_id = %s
+                """, (cid,))
+                mrows = cur.fetchall()
+            if not mrows:
+                continue
+            c_embs   = np.array([_parse_vector(r["acoustic_embedding"]) for r in mrows], dtype=np.float32)
+            c_speech = np.array([r["total_speech_s"] or 0.0 for r in mrows], dtype=np.float32)
+            weights  = c_speech + 1.0
+            centroid = np.average(c_embs, axis=0, weights=weights)
+            centroid = _normalize_rows(centroid.reshape(1, -1))[0]
+            sims     = c_embs @ centroid
+            with conn.cursor() as cur:
+                cur.execute("""
+                    UPDATE speaker_clusters SET
+                        n_speakers         = %s,
+                        total_speech_s     = %s,
+                        centroid           = %s,
+                        avg_intra_similarity = %s,
+                        updated_at         = NOW()
+                    WHERE id = %s
+                """, (len(mrows), float(c_speech.sum()), centroid.tolist(),
+                      float(np.mean(sims)), cid))
+
         # Correctif P0-1 (garde-fou) : par construction, l'exclusion de la requête
-        # source empêche désormais l'upsert de vider un cluster validated. On
-        # vérifie quand même après coup — échec bruyant plutôt que corruption
-        # silencieuse. Les ghost clusters PRÉ-existant à ce correctif feront
-        # échouer ce garde-fou tant qu'ils n'ont pas été requalifiés (cf.
-        # docs/audits/corrections_proposees_20260711.md, section "Requalification
-        # des ghost clusters existants") — --allow-orphans permet de ne pas
-        # bloquer --watch le temps de cette requalification.
+        # source empêche tout écriture sur un cluster validated. On vérifie quand
+        # même après coup — échec bruyant plutôt que corruption silencieuse. Les
+        # ghost clusters PRÉ-existants feront échouer ce garde-fou tant qu'ils
+        # n'ont pas été requalifiés (cf. docs/audits/corrections_proposees_20260711.md)
+        # — --allow-orphans permet de ne pas bloquer --watch le temps de cette requalification.
         with conn.cursor() as cur:
             cur.execute("""
                 SELECT COUNT(*) AS n FROM speaker_clusters sc
@@ -425,8 +696,10 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
         conn.rollback()
         raise
 
-    print(f"  ✓ {n_clusters} clusters insérés ({time.perf_counter()-t0:.1f}s total)")
-    return {"n_speakers": n, "n_clusters": n_clusters, "orphan_validated_clusters": orphans}
+    print(f"  ✓ {n_clusters_total} affectations ({time.perf_counter()-t0:.1f}s total)")
+    return {"n_speakers": n, "n_clusters": n_clusters_total,
+            "phase_a_attached": n_a_attached, "phase_b_groups": n_b_groups,
+            "orphan_validated_clusters": orphans}
 
 
 # ── Mode WATCH (démon temps réel) ─────────────────────────────────────────────
