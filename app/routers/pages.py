@@ -28,6 +28,7 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "styleguide":        ("v2/styleguide.html", "Styleguide", "styleguide"),
     "narratif":          ("v2/narrative.html", "Narratif", "narration"),
     "voice-persons":     ("v2/voice_persons.html", "Personnes à compléter", "voice"),
+    "voice-identify":    ("v2/voice_identify.html", "Identification", "voice"),
     "voice-candidates":  ("v2/voice_candidates.html", "Candidats multiples", "voice"),
     "voice-discovery":   ("v2/voice_discovery.html", "Découverte", "voice"),
     "voice-clusters":    ("v2/voice_clusters.html", "Clusters", "voice"),

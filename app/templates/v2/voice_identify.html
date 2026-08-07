@@ -1,0 +1,654 @@
+{% extends "v2/base.html" %}
+{% block title %}Identification — Vocale{% endblock %}
+
+{% block content %}
+{# =====================================================================
+   v2/voice_identify.html — Identification vocale (vue orientée personne)
+   Valide un cluster entier d'un geste : "Oui, c'est {Prénom}".
+   Clusters candidats partiellement issus de GET /api/voice-id/person/{id}/candidate-clusters
+   (lot 2) ; validation via POST /api/clusters/{id}/assign (une seule porte).
+   Style : UNIQUEMENT des classes de primitives.css + styles inline de layout.
+   ===================================================================== #}
+<div class="v2-page-title">
+  <div class="v2-page-main">
+    <div class="v2-page-eyebrow module-voice">
+      <svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="7.5" y="2.5" width="5" height="10" rx="2.5"/><path d="M4 10a6 6 0 0 0 12 0"/><path d="M10 16v2"/></svg>
+      Module Vocale
+    </div>
+    <h1 class="v2-page-heading">Identification</h1>
+    <p class="v2-page-subtitle">Validez un cluster vocal entier d'un geste. Raccourcis : <strong>Entrée</strong> = « Oui, c'est {Prénom} », <strong>N</strong> = passer au suivant.</p>
+  </div>
+</div>
+
+<div style="display:flex; gap:16px; align-items:flex-start; flex-wrap:wrap; margin-top:20px;">
+  {# ------------------------------ COLONNE GAUCHE : personnes ------------------------------ #}
+  <div style="flex:0 1 360px; min-width:300px;">
+    <div class="v2-card" style="padding:0; display:flex; flex-direction:column; max-height:calc(100vh - 180px);">
+      <div style="padding:14px 16px; border-bottom:1px solid var(--border);">
+        <label class="v2-field">
+          <span class="v2-label">Rechercher une personne</span>
+          <input type="text" id="vi-search" class="v2-input" placeholder="Nom ou dossard…" autocomplete="off" aria-label="Rechercher une personne">
+        </label>
+        <div style="display:flex; align-items:center; gap:10px; margin-top:12px;">
+          <span class="v2-label" style="white-space:nowrap;">Seuil</span>
+          <div class="v2-slider" style="flex:1;">
+            <div class="v2-slider-track"></div>
+            <div class="v2-slider-fill"></div>
+            <div class="v2-slider-thumb"></div>
+            <input type="range" id="vi-threshold" min="0" max="100" step="1" value="0" aria-label="Seuil minimal de similarité">
+          </div>
+          <span class="v2-mono v2-tnum" id="vi-threshold-val" style="font-size:12px; color:var(--text-2); width:34px; text-align:right;">0%</span>
+        </div>
+      </div>
+      <div style="padding:10px 16px 0; display:flex; gap:8px; align-items:baseline; justify-content:space-between;">
+        <span class="v2-stat-sub" id="vi-list-count">–</span>
+        <span class="v2-stat-sub" id="vi-list-hidden" hidden></span>
+      </div>
+      <div id="vi-persons-list" style="flex:1; overflow-y:auto; padding:6px;"></div>
+    </div>
+  </div>
+
+  {# ------------------------------ COLONNE DROITE : focus cluster ------------------------------ #}
+  <div style="flex:1 1 420px; min-width:0;">
+    <div id="vi-right">
+      <div class="v2-card" style="padding:40px; text-align:center;">
+        <div style="font-size:15px; color:var(--text-2);">Sélectionnez une personne pour commencer</div>
+        <div style="font-size:13px; color:var(--text-3); margin-top:6px;">La liste à gauche montre les personnes avec une référence vocale.</div>
+      </div>
+    </div>
+  </div>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script src="/static/js/voice_id_common.js"></script>
+<script>
+(function () {
+  'use strict';
+
+  // ===================================================================
+  // STATE — un objet, tout en mémoire
+  // ===================================================================
+  const state = {
+    persons: [],       // summary /api/voice-id/persons-summary
+    selectedId: null,  // person currently selected
+    personData: null,
+    rawClusters: [],   // candidate clusters renvoyés par l'API (min_score=0)
+    clusters: [],      // après filtre seuil (queue affichée)
+    currentIdx: 0,
+    threshold: 0,      // 0..100 (%) — défaut 0 : rien n'est masqué par défaut
+    processedThisSession: 0, // validations effectuées pour la personne courante (état vide)
+    samples: [],       // échantillons du cluster en cours (GET /api/clusters/{id})
+    busy: false,       // protège contre les doubles soumissions
+  };
+
+  const el = (id) => document.getElementById(id);
+  const firstname = () => {
+    const n = (state.personData && state.personData.name) || '';
+    return (n.split(' ')[0] || n || '').trim();
+  };
+
+  // ===================================================================
+  // API helpers
+  // ===================================================================
+  async function apiGet(url) {
+    const r = await fetch(url);
+    if (!r.ok) throw new Error(`GET ${url} -> ${r.status}`);
+    return r.json();
+  }
+  async function apiPost(url, body) {
+    const r = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body || {}),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error((data && data.detail) || `POST ${url} -> ${r.status}`);
+    return data;
+  }
+
+  // ===================================================================
+  // Helpers DOM
+  // ===================================================================
+  function escapeHtml(s) {
+    if (s == null) return '';
+    return String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  }
+  function initialsOf(name) {
+    if (!name) return '?';
+    return name.trim().split(/\s+/).slice(0, 2).map(w => w[0] || '').join('').toUpperCase() || '?';
+  }
+  function avatarHtml(p, sizeCls) {
+    if (p && p.dossard != null) {
+      return `<span class="v2-avatar bib ${sizeCls}${String(p.dossard).length >= 3 ? ' is-long' : ''}" aria-hidden="true">${escapeHtml(String(p.dossard))}</span>`;
+    }
+    return `<span class="v2-avatar initials ${sizeCls}" data-name="${escapeHtml((p && p.name) || '')}" aria-hidden="true">${escapeHtml(initialsOf(p && p.name))}</span>`;
+  }
+  function durStr(s) {
+    const v = Number(s);
+    if (Number.isFinite(v)) return v.toFixed(1) + 's';
+    return '—';
+  }
+
+  // ===================================================================
+  // CHARGE : personnes
+  // ===================================================================
+  async function loadPersons(silent) {
+    if (!silent) window.v2.loading(el('vi-persons-list'), 'Chargement des personnes…');
+    try {
+      const d = await apiGet('/api/voice-id/persons-summary?limit=500&offset=0');
+      state.persons = (d.persons || []).map(p => ({
+        ...p,
+        n_validated: p.n_validated || 0,
+        n_candidates: p.n_candidates || 0,
+        has_centroid: !!p.has_centroid,
+      }));
+      renderPersonsList();
+    } catch (e) {
+      console.error('loadPersons failed', e);
+      window.v2.error(el('vi-persons-list'), 'Impossible de charger les personnes.');
+    }
+  }
+
+  // ===================================================================
+  // RENDER : liste personnes (gauche)
+  // ===================================================================
+  function renderPersonsList() {
+    const listEl = el('vi-persons-list');
+    const countEl = el('vi-list-count');
+    const hiddenEl = el('vi-list-hidden');
+    if (!state.persons.length) {
+      listEl.innerHTML = '<div class="v2-empty">Aucune personne</div>';
+      countEl.textContent = '0 personne';
+      hiddenEl.hidden = true;
+      return;
+    }
+
+    const q = el('vi-search').value.trim().toLowerCase();
+    // Vue par défaut : personnes pourvues d'une référence vocale (seules celles-ci
+    // peuvent avoir des clusters candidats). La recherche fédère toutes les personnes.
+    const pool = q.length > 0 ? state.persons : state.persons.filter(p => p.has_centroid);
+    const filtered = q.length > 0
+      ? pool.filter(p => {
+          const name = (p.name || '').toLowerCase();
+          const dossard = p.dossard != null ? String(p.dossard) : '';
+          return name.includes(q) || dossard.includes(q);
+        })
+      : pool;
+
+    const hidden = state.persons.length - filtered.length;
+    countEl.textContent = `${filtered.length} personne${filtered.length > 1 ? 's' : ''}`;
+    if (q.length === 0) {
+      hiddenEl.hidden = hidden <= 0;
+      hiddenEl.textContent = `${hidden} sans référence masquée(s)`;
+    } else {
+      hiddenEl.hidden = true;
+    }
+
+    if (filtered.length === 0) {
+      listEl.innerHTML = `<div class="v2-empty">Aucune personne pour « ${escapeHtml(q || 'cette vue')} »</div>`;
+      return;
+    }
+
+    listEl.innerHTML = filtered.map(p => {
+      const active = p.id === state.selectedId;
+      return `
+        <button type="button" data-vi-pid="${p.id}"
+                style="width:100%; display:flex; align-items:center; gap:10px; padding:9px 10px; border-radius:10px;
+                       text-align:left; background:${active ? 'var(--surface-3)' : 'transparent'};
+                       color:var(--text); transition:background .12s;"
+                role="listitem">
+          ${avatarHtml(p, 'v2-avatar-md')}
+          <span style="flex:1; min-width:0;">
+            <span style="display:block; font-size:14px; font-weight:500; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">${escapeHtml(p.name || '—')}</span>
+            <span style="display:block; font-size:12px; color:var(--text-3); margin-top:2px;">
+              <span class="v2-mono v2-tnum">${p.n_validated}</span> validés
+            </span>
+          </span>
+        </button>
+      `;
+    }).join('');
+
+    listEl.querySelectorAll('.v2-avatar.initials[data-name]').forEach(av => {
+      av.style.setProperty('--av-hue', String(window.v2.avatarHue(av.getAttribute('data-name'))));
+    });
+    listEl.querySelectorAll('[data-vi-pid]').forEach(row => {
+      const pid = parseInt(row.getAttribute('data-vi-pid'), 10);
+      row.addEventListener('mouseenter', () => {
+        if (pid !== state.selectedId) row.style.background = 'var(--surface-2)';
+      });
+      row.addEventListener('mouseleave', () => {
+        if (pid !== state.selectedId) row.style.background = 'transparent';
+      });
+      row.addEventListener('click', () => selectPerson(pid));
+    });
+  }
+
+  function selectPerson(personId) {
+    if (state.busy) return;
+    state.selectedId = personId;
+    state.personData = state.persons.find(p => p.id === personId) || null;
+    renderPersonsList();
+    loadCandidates(personId);
+  }
+
+  // ===================================================================
+  // CHARGE : clusters candidats de la personne
+  // ===================================================================
+  async function loadCandidates(personId) {
+    window.v2.loading(el('vi-right'), 'Chargement des clusters candidats…');
+    state.rawClusters = [];
+    state.clusters = [];
+    state.currentIdx = 0;
+    state.processedThisSession = 0;
+    try {
+      const d = await apiGet(`/api/voice-id/person/${personId}/candidate-clusters?min_score=0`);
+      state.rawClusters = d.candidate_clusters || [];
+      applyThreshold();
+      renderRightPanel();
+    } catch (e) {
+      console.error('loadCandidates failed', e);
+      window.v2.error(el('vi-right'), 'Impossible de charger les clusters candidats.');
+    }
+  }
+
+  // Filtre client-side par similarité (défaut 0 : rien masqué). Compteur honnête :
+  // state.clusters.length = nombre réellement affiché.
+  function applyThreshold() {
+    const thr = state.threshold / 100;
+    state.clusters = state.rawClusters
+      .filter(c => (Number(c.similarity) || 0) >= thr)
+      .slice();
+    if (state.currentIdx >= state.clusters.length) state.currentIdx = 0;
+  }
+
+  // ===================================================================
+  // RENDER : panneau droit (header + focus + actions + file)
+  // ===================================================================
+  function renderRightPanel() {
+    const right = el('vi-right');
+    if (!state.personData) {
+      right.innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;"><div style="font-size:15px; color:var(--text-2);">Sélectionnez une personne pour commencer</div></div>';
+      return;
+    }
+
+    const cands = state.clusters;
+    const c = cands[state.currentIdx];
+
+    // placeholder si aucun cluster à montrer pour cette personne
+    if (!c) {
+      renderEmptyRight(right);
+      return;
+    }
+
+    right.innerHTML = `
+      <div class="v2-card" id="vi-header-card" style="padding:16px;"></div>
+      <div class="v2-card" id="vi-focus" style="padding:0; margin-top:12px;"></div>
+      <div class="v2-card" id="vi-actions" style="padding:14px 16px; margin-top:12px;"></div>
+      <div class="v2-card" style="padding:0; margin-top:12px;" id="vi-queue-card"></div>
+    `;
+    renderHeaderCard();
+    renderFocusCard();
+    renderActionBar();
+    renderQueueCard();
+  }
+
+  function renderEmptyRight(right) {
+    const rawTotal = state.rawClusters.length;
+    const noCentroid = state.personData && !state.personData.has_centroid;
+    // Message d'état vide exhaustif : distingue TOUTES les causes possibles
+    // pour ne jamais se contenter d'un vague « abaissez le seuil ».
+    const causes = [];
+    if (noCentroid) {
+      causes.push('cette personne n\x27a pas de référence vocale');
+    } else if (rawTotal === 0) {
+      causes.push(state.processedThisSession > 0
+        ? 'tous les clusters candidats ont déjà été traités'
+        : 'aucun cluster candidat pour cette personne');
+    } else if (state.threshold > 0) {
+      causes.push(`tous les candidats sont sous le seuil de ${state.threshold}%`);
+    } else {
+      // rawTotal > 0, seuil 0, file vide => tout a été mis de côté (Non), non traité.
+      causes.push('tous les clusters ont été mis de côté (Non)');
+    }
+
+    const resetBtn = (rawTotal > 0 && state.threshold > 0)
+      ? `<button type="button" class="v2-btn v2-btn-sm ghost" id="vi-reset-threshold" style="margin-top:10px;">Réinitialiser le seuil à 0%</button>`
+      : '';
+
+    right.innerHTML = `
+      <div class="v2-card vp-header-card" id="vi-header-card" style="padding:16px;"></div>
+      <div class="v2-card" style="padding:40px; text-align:center; margin-top:12px;">
+        <div style="font-size:15px; color:var(--text-2);">Rien à examiner</div>
+        <div style="font-size:13px; color:var(--text-3); margin-top:6px;">${causes.map(escapeHtml).join(' · ') || '—'}</div>
+        ${resetBtn}
+      </div>
+    `;
+    renderEmptyHeader();
+    const rb = el('vi-reset-threshold');
+    if (rb) rb.addEventListener('click', () => {
+      state.threshold = 0;
+      el('vi-threshold').value = 0;
+      el('vi-threshold-val').textContent = '0%';
+      applyThreshold();
+      renderRightPanel();
+    });
+  }
+
+  function renderEmptyHeader() {
+    const p = state.personData;
+    const wrap = el('vi-header-card');
+    if (!wrap || !p) return;
+    wrap.innerHTML = `
+      <div style="display:flex; align-items:center; gap:14px;">
+        ${avatarHtml(p, 'v2-avatar-lg')}
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:18px; font-weight:600;">${escapeHtml(p.name || '—')}</div>
+          <div class="v2-stat-sub"><span class="v2-mono v2-tnum">${p.n_validated}</span> validés</div>
+        </div>
+      </div>
+    `;
+    const av = wrap.querySelector('.v2-avatar.initials');
+    if (av) av.style.setProperty('--av-hue', String(window.v2.avatarHue(av.getAttribute('data-name'))));
+  }
+
+  function renderHeaderCard() {
+    const p = state.personData;
+    const cands = state.clusters;
+    const wrap = el('vi-header-card');
+    if (!wrap || !p) return;
+    const pct = Math.round(((state.currentIdx + 1) / Math.max(1, cands.length)) * 100);
+    wrap.innerHTML = `
+      <div style="display:flex; align-items:center; gap:14px;">
+        ${avatarHtml(p, 'v2-avatar-lg')}
+        <div style="flex:1; min-width:0;">
+          <div style="font-size:18px; font-weight:600;">${escapeHtml(p.name || '—')}</div>
+          <div class="v2-stat-sub">
+            <span class="v2-mono v2-tnum">${p.n_validated}</span> validés ·
+            <span class="v2-mono v2-tnum ${cands.length ? '' : ''}">${cands.length}</span> cluster${cands.length > 1 ? 's' : ''} en attente
+          </div>
+        </div>
+        <div style="display:flex; flex-direction:column; align-items:center; gap:4px;">
+          <div id="vi-header-ring" style="display:flex; align-items:center; justify-content:center;"></div>
+          <div class="v2-stat-sub" style="font-size:11px;">${state.currentIdx + 1}/${cands.length}</div>
+        </div>
+      </div>
+    `;
+    const av = wrap.querySelector('.v2-avatar.initials');
+    if (av) av.style.setProperty('--av-hue', String(window.v2.avatarHue(av.getAttribute('data-name'))));
+    window.v2.renderScoreRing(el('vi-header-ring'), pct, { size: 44, stroke: 4, label: false });
+  }
+
+  function renderFocusCard() {
+    const focus = el('vi-focus');
+    if (!focus) return;
+    const cands = state.clusters;
+    const c = cands[state.currentIdx];
+    if (!c) { focus.innerHTML = ''; return; }
+
+    const signals = [{ label: 'Vocal', v: Math.round((c.similarity || 0) * 100) }];
+    const sigMap = {
+      's_gps':        { label: 'GPS' },
+      's_cofile':     { label: 'Co-file' },
+      's_transcript': { label: 'Transcript' },
+      's_composite':  { label: 'Composite' },
+    };
+    Object.keys(sigMap).forEach(key => {
+      const v = c.signals ? c.signals[key] : null;
+      if (v != null) signals.push({ label: sigMap[key].label, v: Math.round(Number(v) * 100) });
+    });
+
+    const first = firstname();
+    focus.innerHTML = `
+      <div style="padding:16px 16px 10px; display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span class="v2-chip accent">Cluster #${escapeHtml(String(c.cluster_id))}</span>
+        <span class="v2-chip neutral"><span class="v2-mono v2-tnum">${c.n_speakers || 0}</span> voix</span>
+        <span class="v2-chip neutral"><span class="v2-mono v2-tnum">${durStr(c.total_speech_s)}</span> de voix</span>
+      </div>
+      <div style="padding:4px 16px 12px; display:flex; align-items:center; gap:14px; flex-wrap:wrap;">
+        <div style="display:flex; gap:12px; flex-wrap:wrap;" id="vi-signals"></div>
+        <div style="flex:1;"></div>
+        <button type="button" class="v2-btn v2-btn-md secondary" id="vi-btn-audio" aria-label="Écouter un extrait du cluster">
+          <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4M7 5v10M10 3v14M13 6v8M16 9v2"/></svg>
+          Écouter
+        </button>
+      </div>
+      <div id="vi-player-zone" style="padding:0 16px 12px;"></div>
+      <div style="padding:12px 16px 14px; border-top:1px solid var(--border);">
+        <div class="v2-label" style="margin-bottom:6px;">C'est une nouvelle personne</div>
+        <div style="display:flex; gap:8px;">
+          <input type="text" id="vi-new-name" class="v2-input" style="flex:1;" placeholder="Prénom Nom de la nouvelle personne…" autocomplete="off" aria-label="Nom de la nouvelle personne">
+          <button type="button" class="v2-btn v2-btn-md secondary" id="vi-btn-create" aria-label="Créer cette personne et valider le cluster">Créer &amp; valider</button>
+        </div>
+      </div>
+    `;
+
+    const sigWrap = el('vi-signals');
+    signals.forEach(sig => {
+      const pill = document.createElement('div');
+      pill.style.cssText = 'display:flex; flex-direction:column; align-items:center; gap:4px;';
+      const ringEl = document.createElement('span');
+      pill.appendChild(ringEl);
+      const lbl = document.createElement('span');
+      lbl.textContent = sig.label;
+      lbl.style.cssText = 'font-size:11px; color:var(--text-3);';
+      pill.appendChild(lbl);
+      sigWrap.appendChild(pill);
+      window.v2.renderScoreRing(ringEl, sig.v, { size: 40, stroke: 3.5, label: true });
+    });
+
+    el('vi-btn-audio').addEventListener('click', () => playClusterAudio(c.cluster_id));
+    const nn = el('vi-new-name');
+    const createBtn = el('vi-btn-create');
+    const doCreate = () => validateNewPerson();
+    createBtn.addEventListener('click', doCreate);
+    nn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); doCreate(); }
+    });
+  }
+
+  // Récupère les membres via GET /api/clusters/{id} puis écoute le 1er échantillon.
+  async function playClusterAudio(clusterId) {
+    const zone = el('vi-player-zone');
+    if (!zone) return;
+    window.v2.loading(zone, 'Préparation de l\x27extrait…');
+    try {
+      const d = await apiGet(`/api/clusters/${clusterId}`);
+      const samples = d.samples || [];
+      if (!samples.length || !samples[0].speaker_id) {
+        zone.innerHTML = '<div class="v2-error">Aucun extrait audio disponible pour ce cluster.</div>';
+        return;
+      }
+      zone.innerHTML = '';
+      playAudio(samples[0].speaker_id, 'vi-player-zone');
+    } catch (e) {
+      console.error('playClusterAudio failed', e);
+      zone.innerHTML = '<div class="v2-error">Impossible de charger l\x27extrait audio.</div>';
+    }
+  }
+
+  function renderActionBar() {
+    const wrap = el('vi-actions');
+    if (!wrap) return;
+    const c = state.clusters[state.currentIdx];
+    if (!c) { wrap.innerHTML = ''; return; }
+    const fn = firstname() || 'cette personne';
+    wrap.innerHTML = `
+      <div style="display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <button type="button" class="v2-btn v2-btn-md danger-soft" id="vi-btn-no" aria-label="Passer au cluster suivant sans valider">
+          Non
+        </button>
+        <span class="v2-hint">(N)</span>
+        <div style="flex:1;"></div>
+        <span class="v2-hint" style="text-align:right;">Entrée = valider</span>
+        <button type="button" class="v2-btn v2-btn-md ok" id="vi-btn-yes" aria-label="Valider ce cluster pour cette personne">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10.5 4 4 8-8"/></svg>
+          Oui, c'est ${escapeHtml(fn)}
+        </button>
+      </div>
+    `;
+    el('vi-btn-no').addEventListener('click',  () => skipNext());
+    el('vi-btn-yes').addEventListener('click', () => validateCluster());
+  }
+
+  function renderQueueCard() {
+    const card = el('vi-queue-card');
+    if (!card) return;
+    const cands = state.clusters;
+    if (!cands.length) { card.innerHTML = ''; return; }
+    card.innerHTML = `
+      <div style="padding:12px 16px; border-bottom:1px solid var(--border); display:flex; align-items:baseline; justify-content:space-between; flex-wrap:wrap; gap:6px;">
+        <span class="v2-label">File de clusters candidats</span>
+        <span class="v2-stat-sub"><span class="v2-mono v2-tnum">${cands.length}</span> cluster${cands.length > 1 ? 's' : ''} · tri similarité · seuil ≥ <span class="v2-mono v2-tnum">${state.threshold}%</span></span>
+      </div>
+      <div style="max-height:240px; overflow-y:auto; padding:6px;" id="vi-queue-scroll"></div>
+    `;
+    const scroll = el('vi-queue-scroll');
+    cands.forEach((c, i) => {
+      const row = document.createElement('button');
+      row.type = 'button';
+      row.style.cssText = `width:100%; display:flex; align-items:center; gap:10px; padding:8px 10px; border-radius:8px; text-align:left; background:${i === state.currentIdx ? 'var(--surface-3)' : 'transparent'}; color:var(--text);`;
+      const sim = Math.round((c.similarity || 0) * 100);
+      row.innerHTML = `
+        <span class="v2-mono v2-tnum" style="font-size:12px; color:var(--text-3); width:24px; text-align:right;">${String(i + 1).padStart(2, '0')}</span>
+        <span style="flex:1; min-width:0;">
+          <span style="display:block; font-size:13px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">Cluster #${escapeHtml(String(c.cluster_id))}</span>
+          <span style="display:block; font-size:11.5px; color:var(--text-3); margin-top:1px;"><span class="v2-mono v2-tnum">${c.n_speakers || 0}</span> voix · ${durStr(c.total_speech_s)}</span>
+        </span>
+        <span id="vi-q-ring-${i}" style="display:flex;"></span>
+      `;
+      row.addEventListener('click', () => {
+        state.currentIdx = i;
+        renderRightPanel();
+      });
+      scroll.appendChild(row);
+      window.v2.renderScoreRing(el(`vi-q-ring-${i}`), sim, { size: 26, stroke: 2.5, label: true });
+    });
+  }
+
+  // ===================================================================
+  // ACTIONS
+  // ===================================================================
+  // « Non » : navigation locale — passe au suivant sans appel API. Le cluster
+  // reste pending côté serveur (il pourra ressortir pour une autre personne).
+  // Trace serveur volontairement absente : assigner 'rejected' ici marquerait le
+  // cluster comme bruit global (erroné : « pas cette personne » ≠ « cluster bruyant »)
+  // et 'skip' est un no-op. On préfère donc simple + local.
+  function skipNext() {
+    if (state.busy) return;
+    const cands = state.clusters;
+    if (!cands.length) return;
+    cands.splice(state.currentIdx, 1);
+    if (state.currentIdx >= cands.length) state.currentIdx = Math.max(0, cands.length - 1);
+    renderRightPanel();
+  }
+
+  async function validateCluster() {
+    if (state.busy) return;
+    const c = state.clusters[state.currentIdx];
+    if (!c || !state.personData) return;
+    state.busy = true;
+    window.v2.loading(el('vi-focus'), 'Validation en cours…');
+    try {
+      await apiPost(`/api/clusters/${c.cluster_id}/assign`, {
+        action: 'validated',
+        person_id: state.personData.id,
+      });
+      window.v2.toast(`Cluster ${c.cluster_id} validé pour ${state.personData.name}`, 'ok');
+      removeCurrentCluster();
+    } catch (e) {
+      console.error('validateCluster failed', e);
+      window.v2.toast('Erreur lors de la validation', 'danger');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  // Validation vers une nouvelle personne. La garde de dédoublonnage insensible à
+  // la casse est désormais SERVEUR-side (assign_cluster, lot 4) : si on envoie
+  // new_person_name en doublon, le back renvoie une 409 propre. La recherche locale
+  // ci-dessous est donc une pure OPTIMISATION UX (évite un aller-retour réseau qui
+  // finirait en 409) : on réutilise person_id quand un nom équivalent existe déjà.
+  async function validateNewPerson() {
+    if (state.busy) return;
+    const input = el('vi-new-name');
+    const name = (input && input.value || '').trim();
+    if (!name) { window.v2.toast('Saisissez un nom.', 'warn'); if (input) input.focus(); return; }
+    const c = state.clusters[state.currentIdx];
+    if (!c) return;
+
+    const existing = state.persons.find(p => (p.name || '').trim().toLowerCase() === name.toLowerCase());
+    state.busy = true;
+    window.v2.loading(el('vi-focus'), 'Enregistrement…');
+    try {
+      let payload;
+      if (existing) {
+        payload = { action: 'validated', person_id: existing.id };
+      } else {
+        payload = { action: 'validated', new_person_name: name, new_person_role: 'participant' };
+      }
+      await apiPost(`/api/clusters/${c.cluster_id}/assign`, payload);
+      if (existing) {
+        window.v2.toast(`Cluster ${c.cluster_id} validé pour ${existing.name}`, 'ok');
+      } else {
+        window.v2.toast(`Nouvelle personne « ${name} » créée et cluster validé`, 'ok');
+        // recharge la liste pour que la nouvelle personne serve au futur dédoublonnage
+        loadPersons(true);
+      }
+      if (input) input.value = '';
+      removeCurrentCluster();
+    } catch (e) {
+      console.error('validateNewPerson failed', e);
+      window.v2.toast(e.message || 'Erreur lors de la création', 'danger');
+    } finally {
+      state.busy = false;
+    }
+  }
+
+  // Retire le cluster courant de la file puis avance (ou bascule en état vide).
+  function removeCurrentCluster() {
+    const cands = state.clusters;
+    cands.splice(state.currentIdx, 1);
+    // Resynchronise rawClusters : retire le cluster traité, pour que le décompte
+    // « sous le seuil » de l'état vide reste cohérent (voir renderEmptyRight).
+    state.rawClusters = state.rawClusters.filter(x => cands.some(y => y === x));
+    if (state.currentIdx >= cands.length) state.currentIdx = Math.max(0, cands.length - 1);
+    if (state.personData) state.personData.n_validated += 1;
+    state.processedThisSession += 1;
+    renderRightPanel();
+  }
+
+  // ===================================================================
+  // ÉVÉNEMENTS
+  // ===================================================================
+  function onThresholdChange() {
+    const input = el('vi-threshold');
+    state.threshold = parseInt(input.value, 10) || 0;
+    el('vi-threshold-val').textContent = state.threshold + '%';
+    applyThreshold();
+    renderRightPanel();
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    el('vi-search').addEventListener('input', renderPersonsList);
+
+    const thr = el('vi-threshold');
+    thr.addEventListener('input', onThresholdChange);
+    thr.addEventListener('change', onThresholdChange);
+    if (window.v2 && window.v2.bindSlider) window.v2.bindSlider(thr);
+
+    // Raccourcis clavier — même garde que validate.html : on ignore quand un
+    // champ de formulaire a le focus (la logique du champ nouvelle personne a
+    // son propre gestionnaire Enter).
+    document.addEventListener('keydown', (e) => {
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      if (e.key === 'Enter') { e.preventDefault(); validateCluster(); }
+      else if (e.key === 'n' || e.key === 'N') { e.preventDefault(); skipNext(); }
+    });
+
+    loadPersons(false);
+  });
+
+})();
+</script>
+{% endblock %}

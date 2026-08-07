@@ -532,6 +532,19 @@ def assign_cluster(cluster_id: int, payload: dict = Body(...)):
             raise HTTPException(status_code=404, detail="Cluster introuvable")
 
         if new_person_name and new_person_name.strip() and not person_id:
+            # Garde de dédoublonnage insensible à la casse (même pattern que
+            # voice_id_create_person) : on ne crée jamais un doublon via cette porte.
+            # Voir livrables du lot 4 — corrigé à la source après vérification que
+            # l'INSERT aval ne faisait aucun contrôle LOWER().
+            existing_person = conn.execute(
+                "SELECT id FROM persons WHERE LOWER(name) = LOWER(?)",
+                (new_person_name.strip(),),
+            ).fetchone()
+            if existing_person:
+                raise HTTPException(
+                    status_code=409,
+                    detail=f"La personne '{new_person_name.strip()}' existe déjà (id={existing_person['id']})",
+                )
             row = conn.execute(
                 "INSERT INTO persons (name, role) VALUES (?, ?) RETURNING id",
                 (new_person_name.strip(), new_person_role),
