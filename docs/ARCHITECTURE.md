@@ -341,8 +341,27 @@ même algorithme — elle n'importe pas `app/modules/voice_helpers.py` par const
 d'accès à `app/modules` hors du container). Les deux implémentations doivent rester
 algorithmiquement alignées si l'une évolue.
 
-**Règle pour l'avenir** : plus jamais de moyenne pondérée non filtrée sur `voice_centroid`, et
-plus jamais d'auto-validation de cluster à un seuil de similarité — un score est une
+**Deuxième exception, non documentée jusqu'ici (trouvée en audit le 2026-08-04)** :
+`scripts/voice/process_selfie_pyannote.py` (méthode `selfie_fallback`, ligne ~222) écrit lui
+aussi `persons.voice_centroid` directement depuis l'embedding du selfie — mais uniquement si la
+personne n'a **encore aucun speaker validé** (garde-fou `NOT EXISTS` sur les speakers
+non-bruit). Il ne peut donc jamais écraser un centroïde déjà calculé par medoid ; c'est un
+repli initial, remplacé dès la première identification humaine.
+
+**Portée de la règle — à ne pas confondre avec `speaker_clusters.centroid`** : la règle
+ci-dessous porte exclusivement sur `persons.voice_centroid` (l'empreinte de référence d'une
+**personne**). Elle ne s'applique pas à `speaker_clusters.centroid` (le centroïde d'un
+**cluster**, une colonne différente, sur une autre table, à un autre usage — suggestions et
+regroupement, pas identité de référence). Cette dernière colonne est calculée par moyenne
+pondérée par temps de parole dans `scripts/voice/ingest_diar.py:344` (le clustering
+lui-même) et par moyenne simple dans `merge_clusters()` de `app/routers/voice.py` (fusion
+manuelle) — c'est voulu et sans risque : audité le 2026-08-04, aucun code ne fait remonter
+`speaker_clusters.centroid` vers `persons.voice_centroid`. Une confusion entre les deux
+colonnes a généré une fausse alerte d'audit (agent local Qwen) le 2026-08-03 — voir
+`docs/TODO.md` décision D8 pour la question de fond que ça soulève sur la méthode elle-même.
+
+**Règle pour l'avenir** : plus jamais de moyenne pondérée non filtrée sur `persons.voice_centroid`,
+et plus jamais d'auto-validation de cluster à un seuil de similarité — un score est une
 suggestion, une validation est un acte humain.
 
 ### Gladia ≠ PyAnnote — Gladia ne sert jamais à l'identification vocale

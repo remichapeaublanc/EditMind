@@ -115,6 +115,10 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
   - [ ] Requalifier en base avec les requêtes SQL du 09/07 (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`)
   - [ ] Faire un backup avant (règle absolue du projet), puis exécuter
 
+- **`merge_clusters()` peut invalider un cluster déjà `validated` sans garde-fou** (`app/routers/voice.py:593-701`, trouvé et vérifié le 2026-08-05 par l'agent local OpenCode/Qwen, confirmé dans le code). La requête qui récupère les membres à fusionner (lignes ~613-619) filtre uniquement sur l'existence des `cluster_ids`, jamais sur leur `status` — rien n'empêche de passer l'ID d'un cluster déjà validé dans une fusion manuelle. Ses speakers seraient migrés vers le nouveau cluster fusionné et l'ancien marqué `merged`, **perdant silencieusement sa validation humaine**. Distinct de la question D8 (portée du calcul de centroïde) — ici c'est un vrai trou de garde-fou, pas une ambiguïté de règle.
+  - [ ] Décider : bloquer la fusion si un `cluster_id` fourni a `status='validated'` (erreur explicite), ou l'autoriser avec confirmation UI explicite ?
+  - [ ] Vérifier côté front (page voix) si l'UI empêche déjà ce cas de figure ou l'expose tel quel
+
 ### Couverture de tests
 
 - [ ] Tests de fumée présents pour chaque domaine porté (Jalon 2 validé)
@@ -147,6 +151,7 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 | **D5 : Nom BDD** | Cosmétique | Garder `editmind_legacy` (zéro risque, actuellement en place) vs renommer `editmind` ($1 session) | ⏳ Rémi |
 | **D6 : Famille `/voice/*` legacy** | Endpoints | Abandon **validé par Rémi le 2026-08-02** — page `voice_validation` non migrée, trace de débogage complète dans `DECISIONS/0003` | ✅ Tranché |
 | **D7 : Console Claude intégrée** | Feature | Abandonner legacy `/claude/*` (3 endpoints, jamais fonctionnel) ou réimplémenter proprement plus tard ? Rémi veut la garder en tête pour une réimplémentation future mieux pensée — **ne pas la ressusciter telle quelle**. | ⏳ Rémi (mais orientation déjà donnée, voir ci-dessus) |
+| **D8 : Méthode de calcul du centroïde vocal (medoid seul vs pondéré)** | Voix / qualité d'identification (impacte le Chantier 4 — la recherche dépendra de la fiabilité des identifications) | La méthode actuelle (`voice_helpers.compute_person_medoid_centroid` — medoid + cascade de pureté 70→50→0, sans pondération) a été choisie pour corriger le bug P0-2 (contamination par une moyenne pondérée non filtrée + auto-validation à 0.90), mais elle n'a jamais été validée contre l'objectif produit réel : **trouver un maximum d'empreintes vocales appartenant au même interlocuteur, tout en limitant à la fois les faux positifs et les faux négatifs**. Le medoid protège bien contre les faux positifs (robuste aux outliers, par construction) mais pourrait être trop conservateur et laisser passer des faux négatifs (des empreintes qui appartiennent bien à la personne mais que le seuil de pureté écarte). Une repondération réfléchie (pas le retour à l'ancienne moyenne non filtrée — plutôt une pondération qui reste filtrée/robuste, ex. par pureté ou par confiance) mériterait d'être étudiée et comparée empiriquement à la méthode actuelle avant de la considérer comme définitivement acquise. Découvert le 2026-08-04 en clarifiant une fausse alerte d'audit sur `merge_clusters` (voir `ARCHITECTURE.md` §6). | ⏳ Rémi — à traiter comme une vraie session d'investigation, pas une simple case à cocher |
 
 ---
 

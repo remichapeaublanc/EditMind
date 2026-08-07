@@ -23,3 +23,4 @@ venv/
 # (et d'autres .py) du suivi Git — une erreur grave qui a fait perdre le vrai code
 # de prod hors de tout contrôle de version. Aucune exclusion de fichier .py ici,
 # volontairement.
+.aider*
