@@ -31,6 +31,12 @@ existent.
    (`pg_dump`) avant toute migration.
 7. **Production** : ne pas redémarrer/reconstruire les containers de production du NAS
    (`editmind`, `EditMind_v0_DB`) sans instruction explicite de la mission.
+8. **Périmètre du NAS** : ton espace de travail sur le NAS se limite à
+   `/mnt/system/appdata/EditMind/` et aux containers Docker EditMind. **N'écris jamais dans
+   `/root/`** — c'est le dossier personnel du compte administrateur système d'unRAID, pas un
+   espace de travail, et il n'est visible par personne via les partages réseau. Toute
+   sauvegarde va dans `/mnt/user/DATA/BACKUPS/`. Ne touche à rien d'autre du système unRAID
+   (autres containers, plugins, configuration système) sans instruction explicite.
 
 ## Tests
 
