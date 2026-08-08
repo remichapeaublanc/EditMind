@@ -1963,7 +1963,20 @@ def voice_id_person_candidate_clusters(
     min_score: float = Query(default=0.0, ge=0.0, le=1.0,
                              description="Seuil minimal de similarité du centroïde (0 = tous)"),
 ):
-    """Clusters de statut 'pending' candidats pour une personne (future page Identification).
+    """Clusters de statut 'pending' candidats pour une personne.
+
+    ⚠️ SANS APPELANT depuis la suppression de la page « Identification » (2026-08-08) :
+    c'était son unique consommateur. Conservé volontairement — il reste la seule vue
+    « clusters candidats d'une personne » et resservira si un écran de validation par
+    groupe est reconstruit. À supprimer sur décision explicite, pas par inadvertance.
+
+    Défaut connu si on le remet en service : la requête ne vérifie pas qu'un cluster
+    possède au moins un membre. Douze clusters `pending` vides avaient ainsi été
+    proposés comme candidats (dont un en tête de liste, avec « 0 voix »). Ils ont été
+    supprimés par la migration 006, mais la garde manque toujours côté code —
+    ajouter un `AND EXISTS (SELECT 1 FROM speaker_cluster_members ...)` avant toute
+    réutilisation.
+
 
     C'est l'inverse de `cluster_suggestions` : celui-ci score des personnes pour un
     cluster donné ; ici on score les clusters `pending` par rapport à la référence

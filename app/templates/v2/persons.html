@@ -270,7 +270,10 @@
     msg.textContent = 'Consolidation en cours…';
     try {
       const d = await fetch('/api/persons/consolidate', { method: 'POST' }).then(r => r.json());
-      msg.textContent = `${d.persons_updated || 0} centroïdes recalculés, ${d.clusters_auto_assigned || 0} clusters auto-assignés.`;
+      // « clusters auto-assignés » a été retiré : le champ n'est plus renvoyé depuis la
+      // suppression de l'auto-validation par score (règle P0-2), et la page affichait donc
+      // en permanence « 0 clusters auto-assignés » — un chiffre faux et anxiogène.
+      msg.textContent = `${d.persons_updated || 0} voix de référence recalculées. Les scores se rafraîchissent en arrière-plan.`;
       window.v2.toast('Consolidation terminée', 'ok');
       loadPersons();
     } catch (e) {
@@ -284,7 +287,9 @@
     msg.textContent = `Consolidation de ${name}…`;
     try {
       const d = await fetch(`/api/persons/${pid}/consolidate`, { method: 'POST' }).then(r => r.json());
-      msg.textContent = `${name} : centroïde calculé sur ${d.n_speakers_used || 0} speaker(s), ${d.clusters_auto_assigned || 0} clusters auto-assignés.`;
+      msg.textContent = d.voice_centroid_updated === false
+        ? `${name} : aucune voix validée exploitable, voix de référence inchangée.`
+        : `${name} : voix de référence calculée sur ${d.n_speakers_used || 0} extrait(s) validé(s).`;
       window.v2.toast(`${name} consolidé`, 'ok');
       loadPersons();
     } catch (e) {

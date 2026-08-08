@@ -352,9 +352,15 @@ Complément et correctifs exécutés après l'audit post-déploiement (voir `doc
   — comportement normal, pas une anomalie, cible volontairement absente. Le bouton « Réparer »
   ne promeut que la première catégorie, jamais les propositions (les promouvoir serait une
   auto-validation par score).
-- **`POST /voice-id/refresh-all`** : endpoint utilisé par la page Erreurs pour relancer de bout
-  en bout la chaîne de suggestions (`score_clusters.py` puis `compute_candidates.py`) en
-  sous-processus sur `/scripts/voice/`.
+- **`POST /voice-id/refresh-all`** (+ `GET /voice-id/refresh-all/status`) : déclenché par le
+  bouton « Recalculer regroupement et suggestions » de la page **Personnes** (`persons.html`,
+  à côté de « Consolider tous »). Enchaîne en arrière-plan, dans cet ordre,
+  `ingest_diar.py --cluster-only --threshold 0.42` **puis** `compute_candidates.py --reset`,
+  en sous-processus sur `/scripts/voice/`. Non bloquant, une seule exécution à la fois
+  (verrou + 409), code retour et fin de stderr de chaque étape journalisés et exposés par
+  `/status` — contrairement aux rafraîchissements plus anciens (`consolidate_all`/`_one`) qui
+  jettent la sortie de leurs sous-processus. À lancer après un import de selfies, une fois
+  l'empreinte extraite depuis le Mac (voir `docs/GUIDE_SIMPLE.md`).
 
 > ⚠️ **Piège des apostrophes dans les commentaires SQL.** `_convert_sql()` d'`editmind_client`
 > traduit les placeholders `?` en `%s` en suivant les apostrophes, **sans connaître les
