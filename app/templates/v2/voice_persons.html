@@ -1215,7 +1215,7 @@
   }
 
   // Créer une personne à la volée et lui attribuer la voix courante.
-  // Adapté de voice_identify.html : ici on travaille au niveau d'une VOIX (et non
+  // Ici on travaille au niveau d'une VOIX (et non
   // d'un cluster) → POST /api/voice-id/create-person { name, speaker_id }.
   // Anti-doublon client (insensible à la casse) : si le nom existe déjà, on bascule
   // sur la réattribution habituelle plutôt que la création — le serveur renverrait
@@ -1938,7 +1938,7 @@
       renderPersonsList();
     });
 
-    // Raccourcis clavier — même garde que voice_identify.html : on ignore quand un
+    // Raccourcis clavier — garde de saisie : on ignore quand un
     // champ de formulaire a le focus (sinon taper dans la recherche déclencherait
     // les actions). Le champ « nouvelle personne » a son propre gestionnaire Enter.
     document.addEventListener('keydown', (e) => {

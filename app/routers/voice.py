@@ -1072,6 +1072,133 @@ async def recompute_cluster_groups():
 
 
 # ============================================================================
+# REFRESH ALL — étape 3 après import de selfies vocaux
+# (regroupement + suggestions, lancé depuis l'interface « Personnes »)
+# Relance en arrière-plan ingest_diar --cluster-only puis compute_candidates
+# --reset. Une seule exécution à la fois ; l'état est exposé via /status.
+# Contrairement aux rafraîchissements plus anciens (consolidate_all/_one),
+# le code retour et les dernières lignes de stderr de chaque étape sont
+# journalisés et mémorisés : un échec ne passe plus inaperçu.
+# ============================================================================
+
+import threading as _threading
+
+# Protège le couple « test du drapeau running + prise du drapeau » : sans lui,
+# deux requêtes simultanées lanceraient deux fois le même traitement lourd.
+_refresh_lock = _threading.Lock()
+
+_refresh_status = {
+    "running": False,
+    "step": None,
+    "started_at": None,
+    "finished_at": None,
+    "ok": None,
+    "steps": [],
+    "error": None,
+}
+
+
+def _now_iso():
+    import datetime
+    return datetime.datetime.now().isoformat()
+
+
+def _run_refresh_all():
+    import logging
+    import time
+    log = logging.getLogger("editmind.voice")
+
+    steps = [
+        {
+            "name": "ingest_diar",
+            "cmd": ["python", "/scripts/voice/ingest_diar.py", "--cluster-only", "--threshold", "0.42"],
+            "timeout": 600,
+        },
+        {
+            "name": "compute_candidates",
+            "cmd": ["python", "/scripts/voice/compute_candidates.py", "--reset"],
+            "timeout": 1800,
+        },
+    ]
+
+    ok = True
+    error = None
+    try:
+        for s in steps:
+            _refresh_status["step"] = s["name"]
+            t0 = time.time()
+            try:
+                r = subprocess.run(s["cmd"], capture_output=True, text=True, timeout=s["timeout"])
+                dur = round(time.time() - t0, 1)
+                tail = ((r.stderr or r.stdout) if r.returncode != 0 else r.stderr or "") or ""
+                tail = tail[-2000:].strip()
+                s["returncode"] = r.returncode
+                s["duration_s"] = dur
+                s["tail"] = tail
+                if r.returncode != 0:
+                    ok = False
+                    log.error("refresh-all: %s échec rc=%s tail=%s", s["name"], r.returncode, tail[-500:])
+                else:
+                    log.info("refresh-all: %s OK en %.1fs tail=%s", s["name"], dur, tail[-200:])
+            except subprocess.TimeoutExpired:
+                s["returncode"] = None
+                s["duration_s"] = round(time.time() - t0, 1)
+                s["tail"] = "TIMEOUT (dépasse {0}s)".format(s["timeout"])
+                ok = False
+                log.error("refresh-all: %s timeout après %ss", s["name"], s["timeout"])
+    except Exception:
+        ok = False
+        error = "Exception inattendue dans refresh-all"
+        log.exception("refresh-all: exception inattendue")
+
+    _refresh_status["running"] = False
+    _refresh_status["step"] = None
+    _refresh_status["finished_at"] = _now_iso()
+    _refresh_status["ok"] = ok
+    _refresh_status["error"] = error
+    _refresh_status["steps"] = steps
+
+
+@router.post("/voice-id/refresh-all")
+def voice_id_refresh_all():
+    """Relance le regroupement et les suggestions après import de selfies vocaux.
+
+    Étape 3 de la chaîne (l'étape 2, l'extraction de l'empreinte, est faite par
+    process_selfie_pyannote.py lancé depuis le Mac). Enchaîne en arrière-plan,
+    dans l'ordre : ingest_diar.py --cluster-only --threshold 0.42, puis
+    compute_candidates.py --reset. Non bloquant pour le client. Refuse une
+    seconde exécution simultanée (409). Suivre l'état via GET .../status.
+    """
+    import threading
+    # Le test « déjà en cours » et la prise du drapeau doivent être atomiques :
+    # sans verrou, deux requêtes rapprochées passent toutes les deux le test et
+    # lancent deux fois un traitement de plusieurs minutes sur les mêmes données.
+    with _refresh_lock:
+        if _refresh_status["running"]:
+            raise HTTPException(
+                status_code=409,
+                detail="Un recalcul du regroupement et des suggestions est déjà en cours",
+            )
+        _refresh_status.update({
+            "running": True,
+            "step": None,
+            "started_at": _now_iso(),
+            "finished_at": None,
+            "ok": None,
+            "steps": [],
+            "error": None,
+        })
+    threading.Thread(target=_run_refresh_all, daemon=True).start()
+    return {"running": True, "step": None}
+
+
+@router.get("/voice-id/refresh-all/status")
+def voice_id_refresh_all_status():
+    """État de la dernière exécution de refresh-all (regroupement + suggestions)."""
+    return dict(_refresh_status)
+
+
+# ============================================================================
 # CENTROID CONSOLIDATION — persons.voice_centroid (correctif P0-2)
 # ============================================================================
 # Avant correctif : moyenne pondérée par total_speech_s, sans filtre is_noise,
@@ -3447,7 +3574,7 @@ def voice_id_errors_reassign(payload: dict = Body(...)):
 
 
 # ============================================================================
-# SANTÉ DES DONNÉES — filet de sécurité (page voice_review)
+# SANTÉ DES DONNÉES — filet de sécurité
 # ============================================================================
 # Expose les trois invariants de cohérence posés par la refonte (lot 2/migration 005) :
 #   1. 0 cluster 'validated' SANS membre (fantômes)

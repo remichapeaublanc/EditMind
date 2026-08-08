@@ -88,6 +88,32 @@ Contrairement à `app/`, qui tourne en continu, ces scripts sont lancés manuell
 
 ---
 
+## 3 bis. Après un import de selfies vocaux : la procédure en 3 temps
+
+Un selfie vocal sert à donner à une personne une « empreinte » de sa voix, pour ensuite
+retrouver tous ses passages. Après avoir importé un selfie, tout se passe en 3 temps.
+
+1. **Import dans l'interface** — tu ajoutes la vidéo selfie dans la fiche de la personne.
+   La transcription automatique (Gladia) démarre toute seule, tu n'as rien à lancer.
+2. **Extraction de l'empreinte vocale** — c'est le point qui se lance **depuis ton Mac**,
+   pas depuis le navigateur (cette étape a besoin d'un calcul lourd qui ne tourne pas dans
+   le container). Dans un terminal sur ton Mac, tape :
+   ```bash
+   python3 scripts/voice/process_selfie_pyannote.py --nas 192.168.1.100
+   ```
+   Ce script extrait la voix de référence de la personne et met à jour son empreinte.
+3. **Regroupement et suggestions** — une fois l'empreinte à jour, clique dans l'interface
+   sur le bouton **« Recalculer regroupement et suggestions »** (page Personnes). Tu auras
+   une confirmation puis un suivi de l'avancement en arrière-plan ; cela prend quelques
+   minutes. Le premier selfie d'une personne qui n'avait aucune référence crée un nouvel
+   ancrage de regroupement, d'où l'intérêt de relancer à ce moment-là.
+
+**Aucune tâche planifiée n'existe ni n'est nécessaire.** Le tournage est terminé : aucun
+nouveau rush n'arrive, rien ne bouge tout seul. Seul un import de selfies réclame ces
+3 gestes, et c'est toi qui déclenches les étapes 2 et 3.
+
+---
+
 ## 4. Le vocabulaire du projet
 
 **Claim** — une information affirmée sur quelque chose, avec une source et un niveau de confiance : par exemple « le fichier X a été filmé par tel opérateur » ou « telle personne parle dans ce segment ». Un claim n'est jamais modifié une fois créé — on le rejette ou on en crée un nouveau à la place, pour garder une trace de qui a affirmé quoi et quand.

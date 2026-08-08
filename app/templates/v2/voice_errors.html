@@ -76,6 +76,19 @@
             <input type="checkbox" id="ve-only-ambig">
             <span>Ambigus seulement</span>
           </label>
+          {# Réglage du seuil de distance : sans lui, la page était figée sur le
+             seuil par défaut du serveur (0.35), sans moyen de l'ajuster. #}
+          <label class="ve-threshold-row" title="Distance au centroïde de la personne au-delà de laquelle une voix est jugée suspecte. Plus le seuil est bas, plus la page est sévère.">
+            <span>Seuil distance</span>
+            <select id="ve-threshold" class="v2-input" aria-label="Seuil de distance">
+              <option value="0.25">0.25</option>
+              <option value="0.30">0.30</option>
+              <option value="0.35" selected>0.35</option>
+              <option value="0.40">0.40</option>
+              <option value="0.45">0.45</option>
+              <option value="0.50">0.50</option>
+            </select>
+          </label>
         </div>
         <div class="ve-list-head" id="ve-list-count">– personne</div>
         <div class="ve-list-scroll" id="ve-list" role="list">
@@ -92,7 +105,7 @@
 
   </div>
 
-  {# --- Santé des données (transplanté de voice_review.html, visible dans les deux onglets) --- #}
+  {# --- Santé des données (visible dans les deux onglets) --- #}
   <div class="v2-card" style="padding:0;">
     <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
       <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="color:var(--info);" aria-hidden="true"><path d="M10 2.5 17 5v5c0 3.5-2.5 6-7 7.5C5.5 16 3 13.5 3 10V5l7-2.5Z"/><path d="m7.5 10 1.8 1.8 3.2-3.6"/></svg>
@@ -128,6 +141,7 @@
     fileDetail: null,          // {file, speakers}
     hideConfirmed: true,       // masquer les speakers confirmés par défaut (parité v1)
     onlyAmbiguous: false,      // filtre d'affichage « ambigus seulement » (côté client)
+    threshold: 0.35,           // distance au centroïde au-delà de laquelle une voix est suspecte
     health: null,              // /api/voice-id/data-health
     // Liste des personnes pour l'autocomplétion de réattribution. Chargée par la
     // page elle-même : la variable partagée `allPersonsCache` de voice_id_common.js
@@ -278,7 +292,7 @@
   async function loadOverview() {
     window.v2.loading(el('ve-list'), 'Chargement…');
     try {
-      const data = await apiGet('/api/voice-id/errors/overview');
+      const data = await apiGet(`/api/voice-id/errors/overview?threshold=${state.threshold}`);
       state.overview = data.persons || [];
       renderPersonList();
     } catch (e) {
@@ -338,7 +352,7 @@
   async function loadPersonDetail(personId) {
     window.v2.loading(el('ve-right'), 'Chargement des speakers…');
     try {
-      const data = await apiGet(`/api/voice-id/errors/person/${personId}?ambiguity_gap=0.05`);
+      const data = await apiGet(`/api/voice-id/errors/person/${personId}?threshold=${state.threshold}&ambiguity_gap=0.05`);
       state.personDetail = data;
       renderRightPanel();
     } catch (e) {
@@ -782,7 +796,7 @@
   }
 
   // ===================================================================
-  // SANTÉ DES DONNÉES (transplanté de voice_review.html)
+  // SANTÉ DES DONNÉES
   // ===================================================================
   async function loadHealth() {
     const wrap = el('ve-health');
@@ -914,6 +928,15 @@
 
   document.addEventListener('DOMContentLoaded', () => {
     el('ve-only-ambig').addEventListener('change', (e) => { state.onlyAmbiguous = e.target.checked; renderRightPanel(); });
+
+    // Le seuil est appliqué CÔTÉ SERVEUR (il change la liste des suspects) : il faut
+    // donc recharger, pas seulement re-rendre. Le mode fichier n'est pas concerné —
+    // /errors/file ne prend pas de seuil.
+    el('ve-threshold').addEventListener('change', (e) => {
+      state.threshold = parseFloat(e.target.value) || 0.35;
+      loadOverview();
+      if (state.mode === 'person' && state.selectedPersonId) loadPersonDetail(state.selectedPersonId);
+    });
     el('ve-health-refresh').addEventListener('click', loadHealth);
     el('ve-repair').addEventListener('click', repairHealth);
     loadStatsBar();

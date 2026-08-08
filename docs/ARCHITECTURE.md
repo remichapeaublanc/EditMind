@@ -282,45 +282,93 @@ au lot 1.
 7. `process_selfie_pyannote.py` — empreinte vocale des selfies de référence uploadés
    (indépendant du reste de la chaîne, port API paramétrable).
 
-> ⚠️ **DÉCISION RÉVISÉE LE 2026-08-08 (après-midi) — cette sous-section est périmée.**
-> À l'usage réel, `voice_identify` et `voice_review` (lots 4 et 5) se sont révélées **plus pauvres**
-> que les pages historiques qu'elles devaient remplacer (pas de recherche par nom de fichier, pas
-> de filtre de pureté, pas de tri composite/vocal, pas de prévisualisation vidéo, pas de contexte
-> co-fichier ni de mentions transcript, pas de navigation par fichier côté révision, pas de
-> masquage des confirmés). **Rémi a décidé de conserver `voice_persons` et `voice_errors`**, d'y
-> transplanter les 4 apports réels des nouvelles pages (santé des données, filtre des
-> rattachements ambigus, raccourcis clavier, création de personne à la volée), puis de supprimer
-> `voice_identify` et `voice_review`. Voir `docs/TODO.md` § « AUDIT POST-DÉPLOIEMENT DE LA REFONTE
-> VOIX ». La description ci-dessous reste valable comme description **technique** de ce qui existe
-> aujourd'hui, mais **plus comme direction cible**.
->
-> Vérifié au même moment : les 4 pages sont correctement câblées, et `voice_persons`/`voice_errors`
-> passent bien par la porte unique `_apply_person_to_cluster` — les conserver ne réintroduit aucun
-> des bugs corrigés par le lot 2.
+**Interface du module (2 pages, depuis la fin de journée du 2026-08-08)** : concentration de
+l'ancien éparpillement à 6 pages sur **2 pages vivantes** — les pages `voice_identify` et
+`voice_review` créées aux lots 4 et 5 ont été **supprimées** (elles se sont révélées plus pauvres
+que les pages historiques) ; leurs 4 apports réels ont été transplantés dans les deux pages
+ci-dessous avant suppression. Voir `docs/TODO.md` § « AUDIT POST-DÉPLOIEMENT DE LA REFONTE VOIX ».
+- **`voice-persons`** (`voice_persons.html`) — « Personnes à compléter », l'écran de travail
+  principal du module. Vue orientée personne : colonne gauche = personnes ayant une voix de
+  référence, colonne droite = candidats du focus. Deux onglets « Candidats (N) » et
+  « À confirmer (N) » (les rattachements automatiques du regroupement en attente de validation
+  humaine), un onglet vide étant masqué. Filtres seuil de distance et pureté, tri
+  composite/vocal, recherche par nom de fichier, filtre « Ambigus seulement ». Création d'une
+  personne à la volée. Toute identification passe par la porte unique
+  `_apply_person_to_cluster` (lot 2).
+- **`voice-errors`** (`voice_errors.html`) — « Erreurs », filet de sécurité. Repère et corrige
+  les erreurs d'identification (réassignation atomique), et surveille la santé des données sur
+  les trois invariants de cohérence de la refonte et sur les propositions de la machine.
+  Réglage du seuil de distance.
 
-**Interface du module (3 pages utiles après le lot 6)** : concentration de l'ancien
-éparpillement à 6 pages en 3 pages vivantes :
-- **`voice-identify`** (`voice_identify.html`, lot 4) — « Identification », l'écran de travail
-  principal. Vue orientée personne : colonne gauche = personnes ayant une voix de référence,
-  colonne droite = leurs clusters candidats (`GET /voice-id/person/{id}/candidate-clusters`,
-  endpoint du lot 2), triés par similarité. Action nominale unique « Oui, c'est {Prénom} » →
-  `POST /clusters/{id}/assign`, qui valide tout le cluster par la porte unique. Raccourcis
-  Entrée (valider) / N (passer). Absorbe la logique de l'ancienne `voice_clusters.html`.
-- **`voice-review`** (`voice_review.html`, lot 5) — « Révision des erreurs », filet de
-  sécurité complémentaire. Repère et corrige les erreurs d'identification, surveille la santé
-  des données (réassignation atomique `POST /voice-id/errors/reassign`, santé des données
-  `GET/POST /voice-id/data-health`).
-- **`voice-persons`** (`voice_persons.html`) — « Personnes à compléter », conservée en usage
-  transitoire (elle passe par la porte unique du lot 2, donc n'est plus dangereuse) mais son
-  ergonomie sera remplacée à terme par `voice_identify.html`.
-- **`voice-errors`** (`voice_errors.html`) — « Erreurs », conservée, complémentaire à
-  `voice-review.html`, mise à jour au lot 5 pour utiliser la réassignation atomique.
+Endpoints utilisés par `voice-persons` : `/voice-id/persons-summary`,
+`/voice-id/person/{id}/candidates`, `/voice-id/person/{id}/pending-attachments`,
+`/voice-id/attachments/confirm`, `/voice-id/attachments/reject`, `/voice-id/unknown-speakers`,
+`/voice-id/speaker/{id}/candidates`, `/voice-id/validate-and-refresh`, `/voice-id/assign-speaker`,
+`/voice-id/mark-as-noise`, `/voice-id/reject`, `/voice-id/create-person`, `/clusters/{id}/assign`,
+`/voice-id/stats`.
+Endpoints utilisés par `voice-errors` : `/voice-id/errors/overview`,
+`/voice-id/errors/person/{id}`, `/voice-id/errors/reassign`, `/voice-id/errors/confirm`,
+`/voice-id/errors/unconfirm`, `/voice-id/errors/unassign`, `/voice-id/errors/search-files`,
+`/voice-id/data-health`, `/voice-id/data-health/repair`, `/voice-id/stats`,
+`/voice-id/refresh-all`, `/api/persons/list`.
 
-**Note d'infrastructure non résolue** : les rafraîchissements en tâche de fond de
-`routers/voice.py` lancent `subprocess.run(["python", "/app/scripts/voice/<script>.py"])`, ce
-qui suppose `scripts/voice/` monté dans le container à `/app/scripts/voice`. Le montage est
-présent dans `docker-compose.yaml` actuel (`scripts:/app/scripts:ro`) ; il a été ajouté après
-le portage initial du router — à revérifier au premier déploiement réel.
+Ces deux pages passent par la porte unique `_apply_person_to_cluster()` posée au lot 2 — les
+conserver ne réintroduit **aucun** des bugs corrigés par la refonte.
+
+### Nouveautés de la session du 2026-08-08 (soir)
+
+Complément et correctifs exécutés après l'audit post-déploiement (voir `docs/TODO.md`) :
+
+- **Affectation en deux phases réellement exécutée** : l'audit avait montré que le nouvel
+  algorithme du lot 1 n'avait **jamais** tourné en production (tous les clusters dataient des
+  2026-04-01/02). Une première passe réelle du regroupement (`ingest_diar.py --cluster-only`)
+  a été exécutée : elle a rattaché des centaines de voix inconnues à des clusters déjà
+  `validated` (sans leur poser d'identité, conformément à P0-2 — voir les rattachements
+  ci-dessous) et recalculé les compteurs des groupes.
+- **Helper `_assign_speaker_identity`** : les 5 endpoints qui agissent au niveau d'une voix
+  (`voice_id_validate`, `validate_and_refresh`, `assign_speaker`, `errors/reassign`,
+  `create_person`) appelaient tous `_apply_person_to_cluster` sans regarder à qui le cluster
+  appartenait — attribuer une voix à Marie réattribuait **tout le cluster validé du Participant A à
+  Marie**. Le nouveau helper centralise la règle : une voix déjà rattachée à un cluster tranché
+  pour une **autre** personne est **détachée et identifiée seule** (le groupe d'origine reste
+  intact), elle est seulement alignée si c'est la même personne. Une voix sans cluster reste
+  identifiée seule ; un cluster `pending` continue de se valider en entier (levier d'échelle
+  du produit, préservé).
+- **Rattachements automatiques en attente de confirmation** : la Phase A rattache des voix
+  inconnues à des clusters validés **sans** poser `person_id` (auto-validation par score
+  interdite par P0-2). Trois endpoints rendent ce travail confirmaible, aujourd'hui exploité
+  dans l'onglet « À confirmer » de `voice_persons` :
+  - `GET /voice-id/person/{id}/pending-attachments` — voix en attente pour une personne, même
+    forme de réponse que `/candidates` plus `similarity_to_centroid`, `runner_up_dist` et le
+    drapeau `ambiguous` ;
+  - `POST /voice-id/attachments/confirm` — la voix reçoit l'identité de **son** cluster (le
+    `person_id` est lu sur le cluster, jamais reçu de la requête) ;
+  - `POST /voice-id/attachments/reject` — la voix est détachée, le groupe garde sa personne et
+    ses autres membres.
+- **Distinction `machine_suggestions` vs anomalie dans la santé des données** : l'endpoint
+  `/voice-id/data-health` distingue désormais les clusters `pending` porteurs d'une personne
+  avec **une trace de décision humaine** (`human_confirmed_at`, vraie anomalie, cible 0) des
+  **propositions de la machine** (cluster `pending` créé par la Phase A, aucun membre confirmé)
+  — comportement normal, pas une anomalie, cible volontairement absente. Le bouton « Réparer »
+  ne promeut que la première catégorie, jamais les propositions (les promouvoir serait une
+  auto-validation par score).
+- **`POST /voice-id/refresh-all`** : endpoint utilisé par la page Erreurs pour relancer de bout
+  en bout la chaîne de suggestions (`score_clusters.py` puis `compute_candidates.py`) en
+  sous-processus sur `/scripts/voice/`.
+
+> ⚠️ **Piège des apostrophes dans les commentaires SQL.** `_convert_sql()` d'`editmind_client`
+> traduit les placeholders `?` en `%s` en suivant les apostrophes, **sans connaître les
+> commentaires `--`**. Une apostrophe française isolée dans un commentaire SQL (« qui n'ont
+> pas ») casse la conversion de **tous** les placeholders suivants. Symptôme rencontré :
+> `syntax error at or near "OFFSET"` sur un `LIMIT ? OFFSET ?` pourtant valide, à cause d'un
+> commentaire situé 20 lignes plus haut. **Jamais d'apostrophe dans un commentaire `--` SQL** —
+> vérifier par une recherche `'` dans les requêtes de `routers/voice.py` avant tout envoi.
+
+**Infrastructure** : les rafraîchissements en tâche de fond de `routers/voice.py` lancent
+`subprocess.run(["python", "/scripts/voice/<script>.py"])`. `scripts/voice/` est monté dans le
+container à `/scripts/voice` via un volume dédié (`scripts:/scripts:ro` dans
+`docker-compose.yaml`) — monté à la racine, pas sous `/app`, car `/app` est lui-même en
+lecture seule et Docker ne peut pas y imbriquer un montage.
 
 ### Transcription / consolidation
 
@@ -479,9 +527,10 @@ Design system v2 unique (`app/static/css/v2/tokens.css` + `primitives.css`, `app
 shell.js`), généralisé à **21 pages réelles** (`app/templates/v2/*.html`) — plus une page
 `/styleguide` qui sert de contrat vivant (toutes les primitives visibles et démontrables).
 **Au lot 6, trois pages voix factices ont été supprimées** — `voice_candidates.html`,
-`voice_discovery.html` (maquettes jamais branchées) et `voice_clusters.html` (logique absorbée
-par `voice_identify.html`) — ainsi que leurs CSS dédiés ; le module voix se résume désormais à
-4 pages (`voice_identify`, `voice_review`, `voice_persons`, `voice_errors`).
+`voice_discovery.html` (maquettes jamais branchées) et `voice_clusters.html` — ainsi que leurs
+CSS dédiés ; puis, fin de journée du 2026-08-08, `voice_identify.html` et `voice_review.html`
+(pages plus pauvres que les pages historiques) ont été supprimées à leur tour. Le module voix
+se résume désormais à **2 pages** : `voice_persons` et `voice_errors`.
 Règles imposées à chaque page portée : zéro `<style>` embarqué (le style va dans
 `static/css/v2/pages/<page>.css`), zéro `alert()`/`confirm()` natif (`window.v2.toast()` /
 `window.v2.confirm()`), état de chargement/vide/erreur systématique sur chaque appel réseau,

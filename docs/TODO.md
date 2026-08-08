@@ -110,10 +110,12 @@ cette mission) :
   `GET/POST /voice-id/data-health`).
 - **Lot 6 (nettoyage, non commité)** — suppression des 3 pages factices
   (`voice_candidates.html`, `voice_discovery.html`, `voice_clusters.html`), de leurs CSS, des
-  entrées PAGES/nav, resynchronisation de cette doc.
+  entrées PAGES/nav, resynchronisation de cette doc. **`voice_identify` et `voice_review` — créées
+  aux lots 4 et 5 — ont ensuite été supprimées à leur tour** (session du soir, voir section
+  « 2026-08-08 (soir) » ci-dessous).
 
-**Interface du module : 4 pages** (`voice_identify`, `voice_review`, `voice_persons` (transitoire),
-`voice_errors`) remplaçant l'ancien éparpillement à 6 pages. Voir `ARCHITECTURE.md` §5 et §6.
+**Interface du module : 2 pages** (`voice_persons`, `voice_errors`) remplaçant l'ancien
+éparpillement à 6 pages. Voir `ARCHITECTURE.md` §5 et §6.
 
 ---
 
@@ -133,6 +135,12 @@ les 2026-04-01/02 ; `pending_with_person = 0` (le nouvel algo en produirait). Le
 `pending` sont donc les résidus de l'ancien seuil 0,25 → **96,5 % restent mono-rush, le problème
 central de la refonte est intact**. Le seuil 0,42 attend une passe `--cluster-only`.
 
+> ✅ **RÉSOLU (2026-08-08 soir)** : une première passe réelle de regroupement (`--cluster-only`) a
+> été exécutée — elle a alimenté `runner_up_dist` sur ~1020 rattachements et produit les
+> propositions `machine_suggestions`. La **recalibration des seuils de `compute_candidates.py`**
+> reste ouverte (voir la section « 2026-08-08 (soir) : resynchronisation » en bas de la présente
+> section).
+
 ### Le regroupement est 100 % manuel — et c'est correct
 Aucun cron, aucun démon `--watch`, `ingest_diar.py` n'est appelé depuis aucun endpoint. Le tournage
 étant terminé (aucun nouveau rush), **aucune automatisation n'est nécessaire**. Seul cas justifiant
@@ -151,6 +159,13 @@ deux manques en découlent :
    (`person_id IS NULL`) ; l'attribuer à une personne Q via `assign-speaker` appelle
    `_apply_person_to_cluster(cluster_id, Q)` et **réattribue tout le cluster validé de P à Q**.
 
+> ✅ **RÉSOLU (2026-08-08 soir)** — manque 1 : trois endpoints (`GET/voice-id/person/{id}/
+> pending-attachments`, `POST /voice-id/attachments/confirm`, `POST /voice-id/attachments/reject`)
+> rendent les rattachements confirmaibles, exploités dans l'onglet « À confirmer » de
+> `voice_persons`. Manque 2 : le helper commun `_assign_speaker_identity` (commit `93876dc`)
+> empêche qu'une voix attribuée réattribue le groupe validé d'une **autre** personne — la voix est
+> détachée et identifiée seule, le groupe d'origine reste intact.
+
 ### Données à nettoyer
 - **12 clusters `pending` totalement vides** (0 membre) mais avec un centroïde : ils sont proposés
   comme candidats. Le n°230650 arrive **en tête pour Remi Chapeaublanc** (« 0 voix, 0.0s »).
@@ -160,6 +175,12 @@ deux manques en découlent :
   speakers inconnus avec empreinte**, dernier calcul 2026-05-04. C'est la vraie cause du « la page
   Personnes à compléter est vide », pas un défaut de la page. `compute_candidates.py --reset`
   suffit à la reconstruire (aucune dépendance au clustering).
+
+> ✅ **RÉSOLU (2026-08-08 soir)** : 12 clusters `pending` vides nettoyés et cluster 225300
+> rétrogradé en `pending` (migration 006, commit `f86e365`) ; `speaker_candidates` reconstruite via
+> `POST /voice-id/refresh-all` (relance `compute_candidates.py`). Le **réglage des seuils** de
+> `compute_candidates.py` reste ouvert (voir la section « 2026-08-08 (soir) » en fin de la présente
+> section).
 
 ### ❌ DÉCISION RÉVISÉE PAR RÉMI — les nouvelles pages sont abandonnées
 Les lots 4 et 5 sont un **échec fonctionnel constaté à l'usage** : `voice_identify` et
@@ -182,6 +203,82 @@ Défaut mineur relevé dans `voice_persons` : en mode recherche fichier, les ges
 curseurs Seuil/Pureté et du tri rappellent `renderPersonsList()` sans tester le mode, ce qui
 remplace la liste de résultats fichier par la liste des personnes (le champ de recherche par nom
 est, lui, correctement protégé).
+
+> ✅ **EXÉCUTÉ (2026-08-08 soir)** : la direction « conserver `voice_persons` et `voice_errors` »
+> a été réalisée — enrichissement des deux pages (santé des données et filtre ambigus `aa62412`,
+> onglet « À confirmer » + raccourcis clavier + création à la volée `70fe249`, réparations
+> navigateur `12d4d16` et `2af2da2`, endpoints `2f5d48a`/`6ce0f6b`/`93876dc`/`f86e365`), puis
+> **suppression de `voice_identify` et `voice_review`** (session de resynchronisation du soir).
+> `ARCHITECTURE.md` §5/§8 corrigés en conséquence. Le défaut mineur ci-dessus (mode recherche
+> fichier) est corrigé par `12d4d16` (les trois gestionnaires testent désormais le mode courant).
+
+## ✅ FAIT — 2026-08-08 (soir) : dernière passe sur les pages voix + resynchronisation
+
+Récapitulatif de la session de la fin de journée du 2026-08-08, qui **clôt la refonte voix du
+point de vue fonctionnel** en traitant l'audit ci-dessus et en supprimant les pages abandonnées.
+Repose sur les commits (`git log` dans l'ordre) : `f86e365`, `93876dc`, `6ce0f6b`, `2f5d48a`,
+`2af2da2`, `12d4d16`, `70fe249`, `aa62412`.
+
+### Fait (commités)
+- **Migration 006 (`f86e365`)** — nettoyage des clusters résiduels hors périmètre de la 005 :
+  12 clusters `pending` sans membre mais porteurs d'un centroïde (le 230650 arrivait en tête des
+  candidats de Remi Chapeaublanc avec « 0 voix, 0.0s ») supprimés ; cluster 225300 (`validated`
+  sans `person_id`) rétrogradé en `pending`. Non supprimés/rétrogradés que si aucun membre ni
+  `merged_into_id`. Invariants après : 2670 voix, 2027 clusters validés, tout à 0.
+- **`_assign_speaker_identity` (`93876dc`)** — helper partagé supprimant le risque que 5 endpoints
+  d'attribution à une voix (`voice_id_validate`, `validate_and_refresh`, `assign_speaker`,
+  `errors/reassign`, `create_person`) réattribuent par erreur tout un cluster `validated` d'une
+  **autre** personne. Une voix rattachée à un cluster d'autrui est désormais détachée et
+  identifiée seule ; un cluster `pending` se valide toujours en entier (cas nominal préservé).
+  Corrige au passage `create_person` (posait `person_id` sans toucher au cluster ni à
+  `human_confirmed_at`).
+- **Distinction `machine_suggestions` vs anomalie (`6ce0f6b`)** — la santé des données ne compte
+  plus les propositions de la Phase A (clusters `pending` porteurs d'une personne, aucun membre
+  confirmé) comme des anomalies de cible 0. Une proposition n'est une anomalie que si au moins un
+  membre a `human_confirmed_at`. Le bouton « Réparer » ne promeut que la vraie anomalie.
+- **Endpoints de confirmation des rattachements (`2f5d48a`)** — `GET /voice-id/person/{id}/
+  pending-attachments`, `POST /voice-id/attachments/confirm` (identité lue sur le cluster, jamais
+  reçue de la requête), `POST /voice-id/attachments/reject` ; plus `n_pending_attachments` dans
+  `/voice-id/persons-summary`.
+- **Page Erreurs réparée (`2af2da2`)** — la réattribution par recherche renvoyait toujours
+  « Aucun résultat » (lecture d'un `window.allPersonsCache` jamais défini : un `let` de portée
+  script ne crée pas de propriété sur `window`). La page charge désormais elle-même
+  `/api/persons/list`. Confirmations ajoutées sur la réattribution, garde anti-double-soumission,
+  touche Entrée. **Statistiques inventées supprimées** de `_stats_bar.html` (chiffres de maquette
+  `62/114`, `+12% vs hier`…) neutralisés à `—`, et les champs servis pour de vrai par
+  `/voice-id/stats` (`total_persons`, `validated_today`, `rejected_today`, `pending_attachments`).
+- **Page Personnes à compléter réparée (`12d4d16`)** — filtre de pureté remis à 0 par défaut (il
+  masquait 125 candidats exploitables sur 214), message d'état vide exhaustif, `min_score=0` sur
+  `validate-and-refresh` (le serveur plafonne la réponse à 50, le filtrage est côté client),
+  trois gestionnaires (seuil/pureté/tri) corrigés pour ne plus écraser la recherche par fichier,
+  réattribution atomique via `errors/reassign`, confirmations sur « Bruit » et les réattributions,
+  mémorisation de la personne sélectionnée en sortie de recherche fichier, champs manquants
+  (`purity_pct`, `best_candidate_person_name`) fournis. **Piège des apostrophes SQL documenté** en
+  tête du routeur et commentaires nettoyés.
+- **Onglet confirmation + raccourcis + création à la volée (`70fe249`)** — vue « À confirmer »
+  dans `voice_persons` (onglets Candidats/À confirmer, personne visible malgré les filtres si elle
+  a des rattachements, cations confirm/reject, badge « ⚠ Rattachement ambigu »), raccourcis clavier
+  (Entrée/N/B/flèches) avec garde de saisie, création de personne dédoublonnée insensible à la
+  casse via `/voice-id/create-person`.
+- **Transplantations (hist.) puis suppression (`aa62412`)** — Santé des données et filtre
+  « Ambigus seulement » repris côté `voice_errors`, avant suppression de `voice_review`. Puis la
+  session de resynchronisation supprime `voice_identify` et `voice_review` (fichiers, entrées
+  `PAGES`/`nav`, références redirigées vers `voice-persons`/`voice-errors`) et met à jour
+  `ARCHITECTURE.md`/`README.md`/ce fichier.
+
+### Encore ouverts
+L'audit a laissé **deux points mesurés, non tranchés** :
+
+- **Recalibration des seuils de `compute_candidates.py`** (`VOCAL_FLOOR` 0.40, `MIN_COMPOSITE` 0.25,
+  `MIN_VOCAL_THRESHOLD` 0.50). Le commentaire du code affirme que les similarités « se
+  concentrent dans [0.5, 0.7] », or la mesure réelle donne une **médiane de 0.436 sur 5246 voix**.
+  Les seuils du scoring composite sont donc à re-calibrer sur la distribution réelle (risque de
+  suggestions trop strictes / vides selon le réglage actuel).
+- **Signal « rattachement ambigu »** : 679 des 1020 rattachements (75 %) seraient marqués ambigus.
+  Cause probable : `ingest_diar.py` n'enregistre que la **distance** au 2ᵉ ancrage, jamais son
+  **identité** — or le « 2ᵉ meilleur ancrage » est le plus souvent un **autre groupe de la même
+  personne** (2027 groupes validés pour 86 personnes), ce qui n'a rien d'ambigu. Le signal restera
+  bruyant tant que la Phase A ne mémorisera pas à qui appartenait le second ancrage.
 
 ---
 

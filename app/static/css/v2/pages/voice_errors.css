@@ -119,3 +119,18 @@
   .ve-dist-wrap { width: 100%; text-align: left; }
   .ve-card-actions .v2-btn { flex: 1; min-width: 100px; }
 }
+
+/* Réglage du seuil de distance */
+.ve-threshold-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: var(--text-3);
+  white-space: nowrap;
+}
+.ve-threshold-row select {
+  width: 86px;
+  padding: 4px 6px;
+  font-size: 12px;
+}

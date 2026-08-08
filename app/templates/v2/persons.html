@@ -25,6 +25,7 @@
     </div>
     <div class="v2-page-actions">
       <button type="button" class="v2-btn primary" id="pn-btn-consolidate-all">Consolider tous</button>
+      <button type="button" class="v2-btn secondary" id="pn-btn-refresh-all">Recalculer regroupement et suggestions</button>
     </div>
   </div>
   <div class="v2-hint" id="pn-msg"></div>
@@ -234,7 +235,7 @@
             <div class="pn-card-extras">${plateBadge}${bikeBadge}${teamBadge}</div>
             <div class="pn-card-actions">
               <a href="/v2/corpus?person=${encodeURIComponent(p.name)}" class="v2-btn secondary v2-btn-sm">Rushes</a>
-              <a href="/v2/voice-identify" class="v2-btn secondary v2-btn-sm">Identification</a>
+              <a href="/v2/voice-persons" class="v2-btn secondary v2-btn-sm">Identification</a>
               <button type="button" class="v2-btn secondary v2-btn-sm" data-action="consolidate" data-id="${p.id}" data-name="${escapeHtml(p.name)}">Consolider</button>
               <button type="button" class="v2-btn secondary v2-btn-sm" data-action="selfies" data-id="${p.id}" data-name="${escapeHtml(p.name)}">📹 Selfies</button>
             </div>
@@ -293,6 +294,64 @@
     }
   }
   el('pn-btn-consolidate-all').addEventListener('click', consolidateAll);
+
+  // ===================================================================
+  // Refresh all — regroupement + suggestions (étape 3 après selfies)
+  // ===================================================================
+  const _refreshBtn = el('pn-btn-refresh-all');
+  let _refreshPoll = null;
+
+  async function refreshAll() {
+    const ok = await window.v2.confirm({
+      title: 'Recalculer le regroupement et les suggestions ?',
+      message: 'Cette opération dure plusieurs minutes : elle regroupe toutes les voix et recalcule les identifications proposées quand aucune n\u2019est validée. À lancer après avoir importé de nouveaux selfies.',
+      confirmLabel: 'Recalculer',
+    });
+    if (!ok) return;
+    try {
+      const r = await fetch('/api/voice-id/refresh-all', { method: 'POST' });
+      if (!r.ok) {
+        const d = await r.json().catch(() => ({}));
+        el('pn-msg').textContent = d.detail || 'Impossible de lancer le recalcul.';
+        return;
+      }
+      _refreshBtn.disabled = true;
+      el('pn-msg').textContent = 'Recalcul lancé, suivi de l\u2019avancement…';
+      if (_refreshPoll) clearInterval(_refreshPoll);
+      _refreshPoll = setInterval(pollRefreshAll, 3000);
+      await pollRefreshAll();
+    } catch (e) {
+      console.error('refreshAll failed', e);
+      el('pn-msg').textContent = '';
+      window.v2.toast('Erreur réseau', 'danger');
+    }
+  }
+
+  async function pollRefreshAll() {
+    try {
+      const d = await fetch('/api/voice-id/refresh-all/status').then(r => r.json());
+      if (d.running) {
+        const stepNames = { ingest_diar: 'Regroupement des voix (ingest_diar)', compute_candidates: 'Calcul des suggestions (compute_candidates)' };
+        el('pn-msg').textContent = 'Recalcul en cours : ' + (stepNames[d.step] || 'préparation') + '…';
+        return;
+      }
+      if (_refreshPoll) { clearInterval(_refreshPoll); _refreshPoll = null; }
+      _refreshBtn.disabled = false;
+      if (!d.ok) {
+        const failed = (d.steps || []).filter(s => s.returncode == null || s.returncode !== 0);
+        const detail = failed.length ? failed[0].name + (failed[0].tail ? ' : ' + failed[0].tail : '') : (d.error || '');
+        el('pn-msg').textContent = 'Recalcul en échec (' + detail + ').';
+        window.v2.toast('Recalcul en échec', 'danger');
+        return;
+      }
+      el('pn-msg').textContent = 'Recalcul terminé : regroupement et suggestions actualisés.';
+      window.v2.toast('Regroupement et suggestions recalculés', 'ok');
+      loadPersons();
+    } catch (e) {
+      console.error('pollRefreshAll failed', e);
+    }
+  }
+  el('pn-btn-refresh-all').addEventListener('click', refreshAll);
 
   // ===================================================================
   // Create person

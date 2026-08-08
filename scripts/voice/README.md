@@ -41,7 +41,8 @@ jamais de connexion psycopg2 réimplémentée) et acceptent `--host` pour surcha
 ## Note d'infrastructure
 
 Les rafraîchissements automatiques déclenchés par `app/routers/voice.py`
-(`subprocess.run(["python", "/app/scripts/voice/..."])`) supposent que ce dossier
-soit monté dans le container à `/app/scripts/voice`. Ce n'est pas encore le cas
-dans `docker-compose.yaml` au moment de ce portage (seul `app/` y est monté) —
-voir le docstring de `app/routers/voice.py` pour le détail.
+(`subprocess.run(["python", "/scripts/voice/..."])`) supposent que ce dossier
+est monté dans le container à `/scripts/voice`. C'est le cas dans
+`docker-compose.yaml` (volume dédié `scripts:/scripts:ro`) — monté à la racine,
+pas sous `/app`, car `/app` est lui-même en lecture seule et Docker ne peut pas
+y imbriquer un montage. Voir le docstring de `app/routers/voice.py`.
