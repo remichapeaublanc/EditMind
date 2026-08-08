@@ -19,6 +19,7 @@
       </div>
       <h1 class="v2-page-heading">Personnes à compléter</h1>
       <p class="v2-page-subtitle">Validez les candidats vocaux pour rattacher chaque speaker à une personne connue. Concentrez-vous sur un candidat à la fois.</p>
+      <p class="v2-page-subtitle" style="color:var(--text-4);">Raccourcis : <strong>Entrée</strong> = valider / confirmer · <strong>N</strong> = non · <strong>B</strong> = bruit (candidats) · <strong>←</strong>/<strong>→</strong> = précédent / suivant</p>
     </div>
   </div>
 
@@ -246,6 +247,7 @@
         best_purity:    p.best_purity || 0,   // % pureté max parmi les candidats (migration 016)
         n_candidates:   p.n_candidates || 0,
         n_validated:    p.n_validated  || 0,
+        n_pending_attachments: p.n_pending_attachments || 0,
         total_speech_s: p.total_speech_s || 0,
       }));
       renderPersonsList();
@@ -269,7 +271,11 @@
       renderRightPanel();
     } catch (e) {
       console.error('loadCandidates failed', e);
+      state.rawCandidates = [];
       window.v2.error(el('vp-right'), 'Impossible de charger les candidats de cette personne.');
+    } finally {
+      state._candCompleted = true;
+      maybeSetDefaultView();
     }
   }
 
@@ -321,10 +327,12 @@
         return name.includes(searchRaw) || dossard.includes(searchRaw);
       });
     } else {
-      // Filtre score + filtre pureté : la personne doit avoir AU MOINS un candidat à best_purity >= purMin
+      // Filtre score + filtre pureté : la personne doit avoir AU MOINS un candidat à best_purity >= purMin.
+      // Exception : une personne qui a des rattachements à confirmer reste TOUJOURS visible, même si
+      // seuil ou pureté la masqueraient — sinon ses voix à confirmer deviendraient introuvables.
       filtered = all.filter(p =>
-        personMetric(p) >= thr &&
-        (Number(p.best_purity) || 0) >= purMin
+        (Number(p.n_pending_attachments) || 0) > 0 ||
+        (personMetric(p) >= thr && (Number(p.best_purity) || 0) >= purMin)
       );
     }
 
@@ -382,6 +390,9 @@
           <span class="vp-person-row-meta">
             <span class="v2-mono v2-tnum">${p.n_validated}</span> validés ·
             <span class="v2-mono v2-tnum">${p.n_candidates}</span> cand.
+            ${(Number(p.n_pending_attachments) || 0) > 0
+              ? `<span class="vp-pending-badge"><span class="v2-mono v2-tnum">${p.n_pending_attachments}</span> à confirmer</span>`
+              : ''}
           </span>
         </span>
         <span class="vp-person-row-scores" data-dual
@@ -414,10 +425,43 @@
   function selectPerson(personId) {
     state.selectedId = personId;
     state.personData = state.persons.find(p => p.id === personId) || null;
+    state._candCompleted = false;
+    state._attachCompleted = false;
     document.querySelectorAll('.vp-person-row').forEach(r => r.classList.remove('is-active'));
     const row = document.querySelector(`.vp-person-row[data-person-id="${personId}"]`);
     if (row) row.classList.add('is-active');
     loadCandidates(personId);
+    loadAttachments(personId);
+  }
+
+  // ===================================================================
+  // Load pending attachments (rattachements automatiques à confirmer)
+  // ===================================================================
+  async function loadAttachments(personId) {
+    try {
+      const data = await apiGet(`/api/voice-id/person/${personId}/pending-attachments?limit=200`);
+      state.attachments = data.attachments || [];
+    } catch (e) {
+      console.error('loadAttachments failed', e);
+      state.attachments = [];
+    }
+    state.attachIdx = 0;
+    state._attachCompleted = true;
+    maybeSetDefaultView();
+  }
+
+  // Les deux chargements (candidats + rattachements) sont lancés en parallèle ;
+  // on ne fixe la vue par défaut qu'une fois les DEUX terminés, sinon une réponse
+  // plus lente ferait ouvrir sur la mauvaise vue. Règle : une personne qui n'a QUE
+  // des rattachements ouvre directement sur « À confirmer » ; sinon c'est « Candidats ».
+  function maybeSetDefaultView() {
+    if (!state._candCompleted || !state._attachCompleted) return;
+    state.view = (state.candidates.length === 0 && state.attachments.length > 0)
+      ? 'attachments'
+      : 'candidates';
+    state._candCompleted = false;
+    state._attachCompleted = false;
+    renderRightPanel();
   }
 
   // ===================================================================
@@ -436,27 +480,70 @@
     }
 
     const cands = state.candidates;
+    const attachs = state.attachments;
     if (state.currentIdx >= cands.length) state.currentIdx = 0;
+    if (state.attachIdx >= attachs.length) state.attachIdx = 0;
+    // Gardes de vue : un onglet vide ne se laisse pas ouvrir (via raccourci ou restant).
+    if (state.view === 'attachments' && attachs.length === 0) state.view = 'candidates';
+    if (state.view === 'candidates' && cands.length === 0 && attachs.length > 0) state.view = 'attachments';
 
     right.innerHTML = `
+      <div class="v2-card pad-none" id="vp-tabs"></div>
       <div class="v2-card vp-header-card" id="vp-header-card"></div>
-      <div class="v2-card" id="vp-action-bar-wrap" style="padding:14px 16px; ${cands.length ? '' : 'display:none;'}"></div>
+      <div class="v2-card" id="vp-action-bar-wrap" style="padding:14px 16px;"></div>
       <div class="v2-card vp-focus" id="vp-focus" style="padding:0;"></div>
-      <div class="v2-card" id="vp-queue-card" style="padding:0; ${cands.length ? '' : 'display:none;'}"></div>
+      <div class="v2-card" id="vp-queue-card" style="padding:0;"></div>
     `;
 
+    renderTabs();
     renderHeaderCard();
-    renderFocusCard();
-    renderActionBar();
-    renderQueueCard();
+    if (state.view === 'attachments') {
+      renderAttachmentFocus();
+      renderAttachmentActionBar();
+      renderAttachmentQueue();
+    } else {
+      renderFocusCard();
+      renderActionBar();
+      renderQueueCard();
+    }
+  }
+
+  // --- Tabs Candidats / À confirmer ---
+  function renderTabs() {
+    const wrap = el('vp-tabs');
+    if (!wrap) return;
+    const nCand = state.candidates.length;
+    const nAtt = state.attachments.length;
+    if (nCand === 0 && nAtt === 0) { wrap.style.display = 'none'; return; }
+    wrap.style.display = '';
+    const candTab = nCand > 0
+      ? `<button class="vp-tab ${state.view === 'candidates' ? 'is-active' : ''}" data-view="candidates">Candidats (<span class="v2-mono v2-tnum">${nCand}</span>)</button>`
+      : '';
+    const attTab = nAtt > 0
+      ? `<button class="vp-tab ${state.view === 'attachments' ? 'is-active' : ''}" data-view="attachments">À confirmer (<span class="v2-mono v2-tnum">${nAtt}</span>)</button>`
+      : '';
+    wrap.innerHTML = attTab || candTab ? `<div class="vp-tabs">${candTab}${attTab}</div>` : '';
+    wrap.querySelectorAll('.vp-tab').forEach(b => {
+      b.addEventListener('click', () => {
+        const v = b.getAttribute('data-view');
+        if (v === state.view) return;
+        state.view = v;
+        renderRightPanel();
+      });
+    });
   }
 
   // --- Header card ---
   function renderHeaderCard() {
     const p = state.personData;
     const cands = state.candidates;
+    const attachs = state.attachments;
     const container = el('vp-header-card');
     if (!p || !container) return;
+    // Barre de progression centrée sur la vue courante (candidats ou rattachements)
+    const isAtt = state.view === 'attachments';
+    const activeCount = isAtt ? attachs.length : cands.length;
+    const activeIdx = isAtt ? state.attachIdx : state.currentIdx;
 
     // Avatar : bib (dossard blanc) si participant, sinon cercle initiales coloré (staff)
     const avatar = p.dossard != null
@@ -472,6 +559,9 @@
         <div class="vp-header-stats">
           <span><span class="v2-mono v2-tnum vp-stat-ok">${p.n_validated}</span> validés</span>
           <span><span class="v2-mono v2-tnum vp-stat-val">${cands.length}</span> à examiner</span>
+          ${attachs.length > 0
+            ? `<span><span class="v2-mono v2-tnum vp-stat-val">${attachs.length}</span> à confirmer</span>`
+            : ''}
           <span><span class="v2-mono v2-tnum">${Math.round(p.total_speech_s || 0)}s</span> de speech</span>
         </div>
       </div>
@@ -484,11 +574,11 @@
     if (av) av.style.setProperty('--av-hue', String(window.v2.avatarHue(av.getAttribute('data-name'))));
 
     const ring = el('vp-header-ring');
-    if (cands.length > 0) {
-      const pct = Math.round(((state.currentIdx + 1) / cands.length) * 100);
+    if (activeCount > 0) {
+      const pct = Math.round(((activeIdx + 1) / activeCount) * 100);
       window.v2.renderScoreRing(ring, pct, { size: 44, stroke: 4, label: false });
       ring.insertAdjacentHTML('beforeend',
-        `<span class="v2-score-label v2-mono v2-tnum" style="font-size:11px; color:var(--accent);">${state.currentIdx + 1}/${cands.length}</span>`);
+        `<span class="v2-score-label v2-mono v2-tnum" style="font-size:11px; color:var(--accent);">${activeIdx + 1}/${activeCount}</span>`);
     } else {
       ring.innerHTML = '<span class="v2-mono v2-tnum" style="font-size:12px; color:var(--text-3);">0/0</span>';
     }
@@ -741,6 +831,12 @@
           <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 10h12M12 6l4 4-4 4"/></svg>
           Autre personne
         </button>
+        <div class="vp-create-person">
+          <input type="text" id="vp-new-name" class="vp-new-name-input" placeholder="Nouvelle personne (Prénom Nom)…" autocomplete="off" aria-label="Nom de la nouvelle personne">
+          <button class="v2-btn v2-btn-md secondary" id="vp-btn-create" aria-label="Créer cette personne et lui attribuer la voix">
+            Créer &amp; attribuer
+          </button>
+        </div>
         <button class="v2-btn v2-btn-md ok" id="vp-btn-yes" aria-label="Valider ce candidat">
           <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10.5 4 4 8-8"/></svg>
           Oui, c'est ${escapeHtml(firstname)}
@@ -763,6 +859,11 @@
     el('vp-btn-no').addEventListener('click',       () => handleReject(c));
     el('vp-btn-yes').addEventListener('click',      () => handleValidate(c));
     el('vp-btn-reassign').addEventListener('click', () => toggleReassign(c));
+    el('vp-btn-create').addEventListener('click',   () => handleCreatePerson(c));
+    const nn = el('vp-new-name');
+    if (nn) nn.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') { e.preventDefault(); handleCreatePerson(c); }
+    });
   }
 
   // --- Queue card ---
@@ -844,6 +945,168 @@
         wrap.appendChild(pill);
         window.v2.renderScoreRing(r, parseInt(val, 10) || 0, { size: 22, stroke: 2.5, label: true });
       });
+    });
+  }
+
+  // ===================================================================
+  // ATTACHMENTS VIEW — « À confirmer » (rattachements automatiques)
+  // Réutilise le rendu de carte des candidats (fichier, lecteurs, contexte)
+  // mais sans signaux GPS/transcript : à la place un anneau de similarité
+  // au groupe validé, et un avertissement si le rattachement est ambigu.
+  // ===================================================================
+  function renderAttachmentFocus() {
+    const focus = el('vp-focus');
+    if (!focus) return;
+    const attachs = state.attachments;
+    const a = attachs[state.attachIdx];
+    if (!a) { focus.innerHTML = ''; return; }
+    focus.classList.remove('is-validated', 'is-rejected');
+    focus.setAttribute('data-speaker-id', String(a.speaker_id));
+
+    // NOTE (hypothèse de rendu) : le blueprint candidate porte `purity_pct`,
+    // mais le rattachement n'est PAS soumis aux filtres seuil/pureté — on
+    // affiche donc directement le total de parole et l'heure murale, comme
+    // `renderFocusCard()` le fait pour un candidat.
+    const wc = formatWallClockTime(a.wall_clock_start);
+    const duration = a.total_speech_s != null ? Number(a.total_speech_s).toFixed(1) : '?';
+    const simPct = Math.round((Number(a.similarity_to_centroid) || 0) * 100);
+
+    focus.innerHTML = `
+      <div class="vp-filehead">
+        <div class="vp-file-icon" aria-hidden="true">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 3.5h8l4 4V17H4V3.5z"/><path d="M12 3.5v4h4"/></svg>
+        </div>
+        <div class="vp-file-main">
+          <div class="vp-file-name v2-mono" title="${escapeAttr(a.filename || '')}">${escapeHtml(a.filename || 'N/A')}</div>
+          <div class="vp-file-meta">
+            <span class="v2-mono">${escapeHtml(a.operator || '—')}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono">${escapeHtml(a.shoot_date || '—')}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono v2-tnum">${escapeHtml(wc)}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono">${escapeHtml(a.speaker_label || '—')}</span>
+            <span class="vp-sep">·</span>
+            <span class="v2-mono v2-tnum">${duration}s</span>
+          </div>
+        </div>
+        <div class="vp-signal-row">
+          <div class="vp-signal-pill" title="Similarité de la voix avec le groupe validé (rattachement automatique, à confirmer)">
+            <span id="vp-att-sim-ring"></span>
+            <span class="vp-signal-label">Sim</span>
+          </div>
+        </div>
+        <div class="vp-file-media-btns">
+          <button class="v2-btn v2-btn-md secondary" id="vp-att-btn-audio" aria-label="Lire audio">
+            <svg width="15" height="15" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4 8v4M7 5v10M10 3v14M13 6v8M16 9v2"/></svg>
+            Audio
+          </button>
+          <button class="v2-btn v2-btn-md secondary" id="vp-att-btn-video" aria-label="Lire vidéo">
+            <svg width="14" height="14" viewBox="0 0 20 20" fill="currentColor"><path d="M5 3.5v13l11-6.5z"/></svg>
+            Vidéo
+          </button>
+        </div>
+      </div>
+
+      ${a.ambiguous
+        ? `<div class="vp-att-warn" title="Le deuxième groupe candidat était presque aussi proche (écart de similarité inférieur à 5 %). Vérifiez l'extrait avant de confirmer.">⚠ Rattachement ambigu</div>`
+        : ''}
+
+      <div class="vp-player-zone" id="vp-player-zone"></div>
+
+      <div class="vp-context" id="vp-context"></div>
+    `;
+
+    window.v2.renderScoreRing(el('vp-att-sim-ring'), simPct, { size: 28, stroke: 3, label: true });
+    el('vp-att-btn-audio').addEventListener('click', () => {
+      playAudio(a.speaker_id, 'vp-player-zone');
+    });
+    el('vp-att-btn-video').addEventListener('click', () => {
+      playVideo(a.file_id, a.speaker_label, 'vp-player-zone');
+    });
+    // Le contexte co-fichier + mentions transcript a exactement la même forme
+    // que celui d'un candidat → on réutilise le rendu existant.
+    renderContextBlock(a);
+  }
+
+  function renderAttachmentActionBar() {
+    const wrap = el('vp-action-bar-wrap');
+    if (!wrap) return;
+    const a = state.attachments[state.attachIdx];
+    if (!a) { wrap.style.display = 'none'; return; }
+    wrap.style.display = '';
+    const firstname = (state.personData && state.personData.name || '').split(' ')[0] || 'cette personne';
+
+    wrap.innerHTML = `
+      <div class="vp-actions">
+        <button class="v2-btn v2-btn-md ghost" id="vp-att-btn-prev" aria-label="Rattachement précédent" ${state.attachIdx === 0 ? 'disabled' : ''}>
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m12 4-6 6 6 6"/></svg>
+          Précédent
+        </button>
+        <div class="vp-actions-spacer"></div>
+        <button class="v2-btn v2-btn-md danger-soft" id="vp-att-btn-no" aria-label="Détacher cette voix du groupe">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m5 5 10 10M15 5 5 15"/></svg>
+          Non
+        </button>
+        <button class="v2-btn v2-btn-md ok" id="vp-att-btn-yes" aria-label="Confirmer ce rattachement">
+          <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="m4 10.5 4 4 8-8"/></svg>
+          Oui, c'est ${escapeHtml(firstname)}
+        </button>
+      </div>
+    `;
+
+    el('vp-att-btn-prev').addEventListener('click', () => {
+      if (state.attachIdx > 0) {
+        state.attachIdx -= 1;
+        renderRightPanel();
+      }
+    });
+    el('vp-att-btn-yes').addEventListener('click', () => handleAttachmentConfirm(a));
+    el('vp-att-btn-no').addEventListener('click',  () => handleAttachmentReject(a));
+  }
+
+  function renderAttachmentQueue() {
+    const card = el('vp-queue-card');
+    if (!card) return;
+    const attachs = state.attachments;
+    if (attachs.length === 0) { card.style.display = 'none'; return; }
+    card.style.display = '';
+
+    card.innerHTML = `
+      <div class="vp-queue-head">
+        <span class="vp-queue-title">À confirmer</span>
+        <span class="vp-queue-sub">
+          <span class="v2-mono v2-tnum">${attachs.length}</span> rattachement${attachs.length > 1 ? 's' : ''} ·
+          tri similarité avec le groupe validé
+        </span>
+      </div>
+      <div class="vp-queue-scroll" id="vp-queue-scroll" role="list"></div>
+    `;
+
+    const scroll = el('vp-queue-scroll');
+    attachs.forEach((a, i) => {
+      const row = document.createElement('button');
+      row.className = 'vp-queue-row' + (i === state.attachIdx ? ' is-active' : '');
+      row.setAttribute('role', 'listitem');
+      row.innerHTML = `
+        <span class="vp-queue-idx">${String(i + 1).padStart(2, '0')}</span>
+        <span class="vp-queue-row-main">
+          <span class="vp-queue-row-file" title="${escapeAttr(a.filename || '')}">${escapeHtml(a.filename || '—')}</span>
+          <span class="vp-queue-row-meta">
+            <span class="v2-mono">${escapeHtml(a.operator || '—')}</span>
+            <span>·</span>
+            <span class="v2-mono">${escapeHtml(a.speaker_label || '—')}</span>
+            <span>·</span>
+            <span class="v2-mono">${Math.round((Number(a.similarity_to_centroid) || 0) * 100)}%</span>
+            ${a.ambiguous ? '<span class="vp-alt-pill-warn" title="Rattachement ambigu">⚠</span>' : ''}
+          </span>
+        </span>
+      `;
+      row.addEventListener('click', () => {
+        state.attachIdx = i;
+        renderRightPanel();
+      });
+      scroll.appendChild(row);
     });
   }
 
@@ -951,6 +1214,45 @@
     });
   }
 
+  // Créer une personne à la volée et lui attribuer la voix courante.
+  // Adapté de voice_identify.html : ici on travaille au niveau d'une VOIX (et non
+  // d'un cluster) → POST /api/voice-id/create-person { name, speaker_id }.
+  // Anti-doublon client (insensible à la casse) : si le nom existe déjà, on bascule
+  // sur la réattribution habituelle plutôt que la création — le serveur renverrait
+  // de toute façon une 409 propre, affichée telle quelle si on passe à travers.
+  async function handleCreatePerson(c) {
+    const input = el('vp-new-name');
+    const name = (input && input.value || '').trim();
+    if (!name) { window.v2.toast('Saisissez un nom.', 'warn'); if (input) input.focus(); return; }
+    const existing = state.persons.find(p => (p.name || '').trim().toLowerCase() === name.toLowerCase());
+    if (existing) {
+      if (input) input.value = '';
+      await handleReassign(c, existing.id);
+      return;
+    }
+    await withBusy(async () => {
+    try {
+      await apiPost('/api/voice-id/create-person', {
+        name: name,
+        speaker_id: c.speaker_id,
+      });
+      state.decisions[c.speaker_id] = 'yes';
+      if (input) input.value = '';
+      slideOutThen(() => {
+        removeCandidateLocal(c.speaker_id);
+        renderRightPanel();
+        loadStatsBar();
+      });
+      showToast(`Nouvelle personne « ${name} » créée et attribuée`, 'ok');
+      // Recharge la liste pour que la nouvelle personne serve au futur anti-doublon.
+      loadPersons();
+    } catch (e) {
+      console.error('create person failed', e);
+      showToast(e.message || 'Erreur lors de la création', 'err');
+    }
+    });
+  }
+
   function removeCandidateLocal(speakerId) {
     state.rawCandidates = state.rawCandidates.filter(x => x.speaker_id !== speakerId);
     applySortAndFilter();
@@ -961,16 +1263,84 @@
     state.currentIdx = Math.min(state.currentIdx, Math.max(0, state.candidates.length - 1));
   }
 
+  // ----- Rattachements à confirmer -----
+  // « Confirmer » attribue l'identité du groupe à la voix : c'est LE geste nominal
+  // (pas de confirmation intermédiaire). « Rejeter » détache la voix du groupe → on
+  // confirme, car le rattachement redevient une voix inconnue à réattribuer.
+  async function handleAttachmentConfirm(a) {
+    await withBusy(async () => {
+    try {
+      const data = await apiPost('/api/voice-id/attachments/confirm', {
+        speaker_id: a.speaker_id,
+      });
+      slideOutThen(() => {
+        // La voix reçoit l'identité de son groupe → le décompte « validés » du
+        // summary (COUNT speakers.person_id) augmente ; on le reflète localement.
+        if (state.personData) state.personData.n_validated += 1;
+        removeAttachmentLocal(a.speaker_id);
+        renderRightPanel();
+        loadStatsBar();
+      });
+      const who = (data && data.person_name) || 'cette personne';
+      showToast(`Confirmé comme ${who}`, 'ok');
+    } catch (e) {
+      console.error('attachment confirm failed', e);
+      showToast(e.message || 'Erreur lors de la confirmation', 'err');
+    }
+    });
+  }
+
+  async function handleAttachmentReject(a) {
+    const ok = await window.v2.confirm({
+      title: 'Détacher cette voix du groupe ?',
+      message: 'La voix sera retirée du groupe validé et redeviendra une voix inconnue, à réattribuer manuellement sur un autre écran.',
+      confirmLabel: 'Détacher',
+      danger: true,
+    });
+    if (!ok) return;
+    await withBusy(async () => {
+    try {
+      await apiPost('/api/voice-id/attachments/reject', {
+        speaker_id: a.speaker_id,
+      });
+      slideOutThen(() => {
+        removeAttachmentLocal(a.speaker_id);
+        renderRightPanel();
+        loadStatsBar();
+      });
+      showToast('Rattachement rejeté, voix détachée', 'ok');
+    } catch (e) {
+      console.error('attachment reject failed', e);
+      showToast(e.message || 'Erreur lors du rejet', 'err');
+    }
+    });
+  }
+
+  function removeAttachmentLocal(speakerId) {
+    state.attachments = state.attachments.filter(x => x.speaker_id !== speakerId);
+    if (state.personData) {
+      state.personData.n_pending_attachments = Math.max(0, (state.personData.n_pending_attachments || 0) - 1);
+    }
+    const p = state.persons.find(x => x.id === state.selectedId);
+    if (p) p.n_pending_attachments = Math.max(0, (p.n_pending_attachments || 0) - 1);
+    syncPersonRow(state.selectedId);
+    state.attachIdx = Math.min(state.attachIdx, Math.max(0, state.attachments.length - 1));
+  }
+
   function syncPersonRow(personId) {
     const p = state.persons.find(x => x.id === personId);
     if (!p || !state.personData) return;
     p.n_validated  = state.personData.n_validated;
     p.n_candidates = state.personData.n_candidates;
+    p.n_pending_attachments = state.personData.n_pending_attachments || 0;
     const row = document.querySelector(`.vp-person-row[data-person-id="${personId}"] .vp-person-row-meta`);
     if (row) {
       row.innerHTML = `
         <span class="v2-mono v2-tnum">${p.n_validated}</span> validés ·
-        <span class="v2-mono v2-tnum">${p.n_candidates}</span> cand.`;
+        <span class="v2-mono v2-tnum">${p.n_candidates}</span> cand.
+        ${p.n_pending_attachments > 0
+          ? `<span class="vp-pending-badge"><span class="v2-mono v2-tnum">${p.n_pending_attachments}</span> à confirmer</span>`
+          : ''}`;
     }
   }
 
@@ -1477,6 +1847,32 @@
   }
 
   // ===================================================================
+  // Raccourcis clavier — dispatch selon la vue courante
+  // ===================================================================
+  function currentCandidateAction(action) {
+    const c = state.candidates[state.currentIdx];
+    if (!c) return;
+    if (action === 'validate') handleValidate(c);
+    else if (action === 'reject') handleReject(c);
+    else handleNoise(c);
+  }
+  function currentAttachmentAction(action) {
+    const a = state.attachments[state.attachIdx];
+    if (!a) return;
+    if (action === 'confirm') handleAttachmentConfirm(a);
+    else handleAttachmentReject(a);
+  }
+  function navItem(dir) {
+    if (state.view === 'attachments') {
+      if (dir === 1 && state.attachIdx < state.attachments.length - 1) { state.attachIdx += 1; renderRightPanel(); }
+      else if (dir === -1 && state.attachIdx > 0) { state.attachIdx -= 1; renderRightPanel(); }
+    } else {
+      if (dir === 1 && state.currentIdx < state.candidates.length - 1) { state.currentIdx += 1; renderRightPanel(); }
+      else if (dir === -1 && state.currentIdx > 0) { state.currentIdx -= 1; renderRightPanel(); }
+    }
+  }
+
+  // ===================================================================
   // Init
   // ===================================================================
   document.addEventListener('DOMContentLoaded', () => {
@@ -1540,6 +1936,36 @@
     el('vp-search').addEventListener('input', () => {
       if (state.mode === 'file') return; // ignoré en mode fichier
       renderPersonsList();
+    });
+
+    // Raccourcis clavier — même garde que voice_identify.html : on ignore quand un
+    // champ de formulaire a le focus (sinon taper dans la recherche déclencherait
+    // les actions). Le champ « nouvelle personne » a son propre gestionnaire Enter.
+    document.addEventListener('keydown', (e) => {
+      if (['INPUT', 'SELECT', 'TEXTAREA'].includes(e.target.tagName)) return;
+      if (state.busy) return;
+      // Indispensable : le mode recherche par fichier n'efface ni `candidates` ni
+      // `attachments`, qui contiennent encore ceux de la personne précédente. Sans
+      // ce garde, « b » y marquerait comme bruit une voix de cette ancienne
+      // sélection — une action bien réelle sur la mauvaise voix.
+      if (state.mode === 'file') return;
+      const k = e.key;
+      if (k === 'Enter') {
+        e.preventDefault();
+        if (state.view === 'attachments') currentAttachmentAction('confirm');
+        else currentCandidateAction('validate');
+      } else if (k === 'n' || k === 'N') {
+        e.preventDefault();
+        if (state.view === 'attachments') currentAttachmentAction('reject');
+        else currentCandidateAction('reject');
+      } else if (k === 'b' || k === 'B') {
+        // « Bruit » n'existe que côté candidats
+        if (state.view === 'candidates') { e.preventDefault(); currentCandidateAction('noise'); }
+      } else if (k === 'ArrowRight') {
+        e.preventDefault(); navItem(1);
+      } else if (k === 'ArrowLeft') {
+        e.preventDefault(); navItem(-1);
+      }
     });
 
     // Feature 1 — recherche par fichier

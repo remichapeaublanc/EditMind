@@ -149,6 +149,28 @@
 /* Animations (slide-out uniquement — le toast utilise désormais .v2-toast) */
 .vp-slide-out { transition: transform .3s, opacity .3s; transform: translateX(40px); opacity: 0; pointer-events: none; }
 
+/* Badge « à confirmer » sur les lignes de personne (rattachements en attente) */
+.vp-pending-badge { font-family: var(--font-mono); font-variant-numeric: tabular-nums; font-size: 10.5px; padding: 1px 6px; border-radius: 4px; background: var(--warn-soft, var(--surface-3)); color: var(--warn, var(--text-2)); }
+.vp-person-row-meta .vp-pending-badge { margin-left: 6px; }
+
+/* Onglets Candidats / À confirmer */
+.vp-tabs { padding: 8px 16px; border-bottom: 1px solid var(--border); display: flex; gap: 4px; background: var(--surface-2); border-radius: var(--r-md) var(--r-md) 0 0; }
+.vp-tabs:empty { display: none; }
+.vp-tab { padding: 7px 14px; font-size: 12.5px; font-weight: 500; border-radius: 8px; color: var(--text-3); background: transparent; cursor: pointer; transition: background .12s, color .12s; }
+.vp-tab:hover { color: var(--text-2); }
+.vp-tab.is-active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.vp-tab .v2-mono { opacity: .85; }
+
+/* Avertissement rattachement ambigu */
+.vp-att-warn { padding: 8px 18px; font-size: 12px; color: var(--warn, var(--text-2)); background: var(--warn-soft, var(--surface-2)); border-bottom: 1px solid var(--border); }
+.vp-signal-pill[title] { cursor: help; }
+
+/* Créer & attribuer (champ de nouvelle personne, barre d'actions candidats) */
+.vp-create-person { display: flex; align-items: center; gap: 8px; flex: 1 1 260px; min-width: 220px; }
+.vp-new-name-input { flex: 1; min-width: 0; height: 34px; padding: 0 10px; background: var(--surface-2); border: 1px solid var(--border); border-radius: 8px; color: var(--text); font-size: 13px; outline: none; }
+.vp-new-name-input:focus { border-color: var(--accent); }
+.vp-new-name-input::placeholder { color: var(--text-4); }
+
 /* Responsive */
 @media (max-width: 900px) {
   .vp-layout { grid-template-columns: 1fr; }
