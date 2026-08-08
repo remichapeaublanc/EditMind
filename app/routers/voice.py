@@ -3242,10 +3242,39 @@ def voice_id_data_health():
             ORDER BY sc.id
         """).fetchall()
 
+        # Un cluster 'pending' porteur d'une personne a DEUX origines possibles,
+        # qu'il faut distinguer — les confondre reviendrait à auto-valider par score
+        # (interdit par P0-2) :
+        #   - séquelle de l'ancien comportement à 4 portes : un humain avait validé,
+        #     mais le statut n'avait pas suivi. Trace : au moins un membre porte
+        #     `human_confirmed_at`. C'est une vraie anomalie, à réparer.
+        #   - suggestion de la Phase A du regroupement (ingest_diar.py) : la machine
+        #     a rapproché des voix du `voice_centroid` d'une personne et crée un
+        #     cluster pending porteur de cette personne, EN ATTENTE de relecture
+        #     humaine. Aucun membre n'est confirmé. Ce n'est pas une anomalie, c'est
+        #     le fonctionnement normal — et surtout, la promouvoir automatiquement
+        #     serait une auto-validation par score.
         pending_with_person = conn.execute("""
             SELECT sc.id, sc.person_id
             FROM speaker_clusters sc
             WHERE sc.status = 'pending' AND sc.person_id IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM speaker_cluster_members scm
+                  JOIN speakers s ON s.id = scm.speaker_id
+                  WHERE scm.cluster_id = sc.id AND s.human_confirmed_at IS NOT NULL
+              )
+            ORDER BY sc.id
+        """).fetchall()
+
+        machine_suggestions = conn.execute("""
+            SELECT sc.id, sc.person_id, sc.n_speakers
+            FROM speaker_clusters sc
+            WHERE sc.status = 'pending' AND sc.person_id IS NOT NULL
+              AND NOT EXISTS (
+                  SELECT 1 FROM speaker_cluster_members scm
+                  JOIN speakers s ON s.id = scm.speaker_id
+                  WHERE scm.cluster_id = sc.id AND s.human_confirmed_at IS NOT NULL
+              )
             ORDER BY sc.id
         """).fetchall()
 
@@ -3268,8 +3297,15 @@ def voice_id_data_health():
         "pending_with_person": {
             "count": len(pending_with_person),
             "ids": [r["id"] for r in pending_with_person],
-            "meaning": "cluster pending qui porte pourtant une personne",
+            "meaning": "cluster pending validé par un humain dont le statut n'a pas suivi",
             "target": 0,
+        },
+        "machine_suggestions": {
+            "count": len(machine_suggestions),
+            "n_speakers": sum(r["n_speakers"] or 0 for r in machine_suggestions),
+            "ids": [r["id"] for r in machine_suggestions],
+            "meaning": "propositions du regroupement en attente de relecture — normal, pas une anomalie",
+            "target": None,
         },
         "person_vs_best_match": {
             "count": len(conflicts),
@@ -3314,10 +3350,19 @@ def voice_id_data_health_repair():
             )
 
         # ── 2. Clusters pending porteurs d'une personne : propage + promeut ──
+        # UNIQUEMENT ceux qui portent une trace de décision humaine (un membre
+        # `human_confirmed_at`). Les autres sont des propositions de la Phase A du
+        # regroupement : les promouvoir serait une auto-validation par score,
+        # interdite par P0-2. Elles attendent une relecture, pas une réparation.
         pend = conn.execute("""
             SELECT sc.id, sc.person_id
             FROM speaker_clusters sc
             WHERE sc.status = 'pending' AND sc.person_id IS NOT NULL
+              AND EXISTS (
+                  SELECT 1 FROM speaker_cluster_members scm
+                  JOIN speakers s ON s.id = scm.speaker_id
+                  WHERE scm.cluster_id = sc.id AND s.human_confirmed_at IS NOT NULL
+              )
         """).fetchall()
         pending_updated = 0
         for cluster in pend:
