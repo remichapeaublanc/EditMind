@@ -234,7 +234,7 @@
             <div class="pn-card-extras">${plateBadge}${bikeBadge}${teamBadge}</div>
             <div class="pn-card-actions">
               <a href="/v2/corpus?person=${encodeURIComponent(p.name)}" class="v2-btn secondary v2-btn-sm">Rushes</a>
-              <a href="/v2/voice-clusters?person_id=${p.id}" class="v2-btn secondary v2-btn-sm">Clusters</a>
+              <a href="/v2/voice-identify" class="v2-btn secondary v2-btn-sm">Identification</a>
               <button type="button" class="v2-btn secondary v2-btn-sm" data-action="consolidate" data-id="${p.id}" data-name="${escapeHtml(p.name)}">Consolider</button>
               <button type="button" class="v2-btn secondary v2-btn-sm" data-action="selfies" data-id="${p.id}" data-name="${escapeHtml(p.name)}">📹 Selfies</button>
             </div>

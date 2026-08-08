@@ -77,7 +77,7 @@
       <button type="button" class="v2-btn v2-btn-md ghost" style="color:var(--warn);" id="val-btn-uncertain">Incertain (U)</button>
       <div class="val-actions-spacer"></div>
       <button type="button" class="v2-btn v2-btn-md ghost" id="val-btn-skip">Passer (N)</button>
-      <a id="val-link-clusters" href="/v2/voice-clusters" class="v2-btn v2-btn-md secondary">Voir dans Clusters</a>
+      <a id="val-link-clusters" href="/v2/voice-identify" class="v2-btn v2-btn-md secondary">Voir dans Identification</a>
     </div>
   </div>
 
@@ -85,7 +85,7 @@
   <div class="val-empty-wrap" id="val-empty" hidden>
     <div class="v2-empty">
       <span>Toutes les décisions ont été traitées.</span>
-      <a href="/v2/voice-clusters" class="v2-btn primary" style="margin-top:8px;">Voir tous les clusters</a>
+      <a href="/v2/voice-identify" class="v2-btn primary" style="margin-top:8px;">Aller à l'identification</a>
     </div>
   </div>
 
@@ -182,7 +182,7 @@
         el('val-person-input').value = '';
       }
 
-      el('val-link-clusters').href = `/v2/voice-clusters?cluster=${state.cluster.id}`;
+      el('val-link-clusters').href = `/v2/voice-identify`;
       updateSample();
     } catch (e) {
       console.error('loadNext failed', e);

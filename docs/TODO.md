@@ -1,6 +1,7 @@
 # TODO — EditMind Refonte
 
-**Dernière mise à jour** : 2026-08-02 (Jalon 2 terminé, état réel porté et vérifié en code)
+**Dernière mise à jour** : 2026-08-08 (refonte du module voix en 6 lots terminée — lots 1-5 commités
+`8c3451f`→`03bc32a`, lot 6 nettoyage — et état réel re-porté et vérifié en code)
 
 **Comment utiliser ce fichier** : Ce suivi traduit le plan de refonte en tâches atomiques. À la fin de chaque session de travail, les cases cochées (✅) et les notes ajoutées ici doivent être commit. Les décisions en attente sont signalées et bloquent les jalons suivants — les valider avec Rémi avant de continuer. Consulter aussi les fichiers source (`3_PLAN_REFONTE_EDITMIND.md`, `2_AUDIT.md`, `REPRISE_JALON2_20260802.md`) pour le contexte détaillé.
 
@@ -68,7 +69,7 @@ Tous les 136 endpoints du monolithe `api.py` (6 285 lignes) ont été répartis,
 
 ## ✅ FAIT — Jalon 3 (interface v2 complète, 2026-08-02/03)
 
-Socle complété (modale de confirmation, toasts, états chargement/vide/erreur, formulaires accessibles, échelles z-index/line-height, règle « zéro `<style>` par page »), page `/styleguide` vivante, et **22 pages portées/refondues** en v2 : les 8 pages simples (stats, indexer, validate, preparation, analyze, corpus, export, transcribe_search) + les pages lourdes (transcribe, voice_clusters, famille voice_id/errors/discovery/candidates, gps_map avec Leaflet auto-hébergé, gps_proximity, gps_trackers, timeline, persons, extract, narratif, dashboard). Widget « Pipeline Selfies » intégré à la page Personnes sur demande de Rémi. Bug connu « J0 Bivouac invisible » porté tel quel et documenté (correction = décision future, pas un effet de bord de la migration). Extinction de la v1 : les templates v1 ne sont simplement pas repris dans le nouveau projet (pas de suppression à faire, ils n'ont jamais été copiés).
+Socle complété (modale de confirmation, toasts, états chargement/vide/erreur, formulaires accessibles, échelles z-index/line-height, règle « zéro `<style>` par page »), page `/styleguide` vivante, et **22 pages portées/refondues** en v2 (les 3 pages voix factices — `voice_candidates`, `voice_discovery`, `voice_clusters` — depuis supprimées au lot 6 de la refonte voix, voir ci-dessous) : les 8 pages simples (stats, indexer, validate, preparation, analyze, corpus, export, transcribe_search) + les pages lourdes (transcribe, voice_clusters→`voice_identify`, famille voice_id/errors/discovery/candidates, gps_map avec Leaflet auto-hébergé, gps_proximity, gps_trackers, timeline, persons, extract, narratif, dashboard). Widget « Pipeline Selfies » intégré à la page Personnes sur demande de Rémi. Bug connu « J0 Bivouac invisible » porté tel quel et documenté (correction = décision future, pas un effet de bord de la migration). Extinction de la v1 : les templates v1 ne sont simplement pas repris dans le nouveau projet (pas de suppression à faire, ils n'ont jamais été copiés).
 
 ## ✅ FAIT — Jalon 4 (déploiement GitHub + unRAID, 2026-08-03)
 
@@ -81,6 +82,38 @@ Socle complété (modale de confirmation, toasts, états chargement/vide/erreur,
 - [x] **Données applicatives migrées** (oubli initial rattrapé grâce au test de round-trip) : `data/narrative/` (archives XML du montage réel, 32 Mo) et `data/thumbnails/` (42 Mo) copiés depuis l'ancien projet — sans ça, l'export XMEML et les vignettes étaient cassés. Les fichiers de debug/scratch de l'ancien `data/` (backups, scripts ponctuels, logs) n'ont volontairement pas été repris.
 - [x] Recette complète en conditions réelles : 22 pages en 200, API stats avec vraies données (6 568 fichiers), recherche transcriptions fonctionnelle, round-trip export XMEML réussi sur une vraie séquence (« Sequence Example 01 »), ancien container `editmind_legacy` confirmé arrêté
 - [x] Accès SSH/Docker temporaires re-verrouillés dans `.claude/settings.local.json` en fin de mission
+
+## ✅ FAIT — Refonte du module d'identification vocale (6 lots, 2026-08-08)
+
+Refonte complète du module voix, décidée après que l'audit des données réelles a révélé des
+identités incohérentes. Six lots, tous commités et vérifiés en bac à sable (jamais en prod par
+cette mission) :
+
+- **Lot 1 (`8c3451f`)** — affectation ancrée en deux phases : remplace le clustering global
+  (seuil 0,25, trop strict → 95 % de clusters mono-rush) par une affectation ancrée au seuil
+  calibré **0,42** (Phase A vers l'ancrage le plus proche, Phase B paires mutuellement plus
+  proches). Garde-fou anti-P0-1 durci (exclut aussi les speakers avec `person_id`/
+  `human_confirmed_at`). Trace `runner_up_dist` (migration 004) pour les rattachements ambigus.
+- **Lot 2 (`693f4a0`)** — validation sur **porte unique** `_apply_person_to_cluster()` : les 4
+  chemins d'écriture (`assign_cluster`, `voice_id_validate`, `validate_and_refresh`,
+  `assign_speaker`) posent désormais statut+personne+membres atomiquement. Rétrogradation
+  symétrique. Voix de référence incluant le selfie (medoid). Gardes de `merge_clusters`.
+- **Lot 3 (`473f81a`)** — migration 005 de réparation des données existantes corrompues par le
+  comportement à 4 portes (87 `pending`→`validated`, 67 fantômes supprimés, 48 conflits
+  humain/machine résolus) — appliquée sur le bac à sable **uniquement**.
+- **Lot 4 (`4730bf9`)** — page **`voice_identify.html`** (Identification, vue orientée
+  personne) + garde anti-doublon `assign_cluster`.
+- **Lot 5 (`03bc32a`)** — page **`voice_review.html`** (Vérification/filet de sécurité +
+  réassignation atomique `POST /voice-id/errors/reassign` + santé des données
+  `GET/POST /voice-id/data-health`).
+- **Lot 6 (nettoyage, non commité)** — suppression des 3 pages factices
+  (`voice_candidates.html`, `voice_discovery.html`, `voice_clusters.html`), de leurs CSS, des
+  entrées PAGES/nav, resynchronisation de cette doc.
+
+**Interface du module : 4 pages** (`voice_identify`, `voice_review`, `voice_persons` (transitoire),
+`voice_errors`) remplaçant l'ancien éparpillement à 6 pages. Voir `ARCHITECTURE.md` §5 et §6.
+
+---
 
 ## 🎯 PROCHAINE ÉTAPE — Jalon 5 : MOTEUR DE RECHERCHE MONTAGE ⭐ **PRIORITÉ PRODUIT N°1**
 
@@ -115,9 +148,8 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
   - [ ] Requalifier en base avec les requêtes SQL du 09/07 (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`)
   - [ ] Faire un backup avant (règle absolue du projet), puis exécuter
 
-- **`merge_clusters()` peut invalider un cluster déjà `validated` sans garde-fou** (`app/routers/voice.py:593-701`, trouvé et vérifié le 2026-08-05 par l'agent local OpenCode/Qwen, confirmé dans le code). La requête qui récupère les membres à fusionner (lignes ~613-619) filtre uniquement sur l'existence des `cluster_ids`, jamais sur leur `status` — rien n'empêche de passer l'ID d'un cluster déjà validé dans une fusion manuelle. Ses speakers seraient migrés vers le nouveau cluster fusionné et l'ancien marqué `merged`, **perdant silencieusement sa validation humaine**. Distinct de la question D8 (portée du calcul de centroïde) — ici c'est un vrai trou de garde-fou, pas une ambiguïté de règle.
-  - [ ] Décider : bloquer la fusion si un `cluster_id` fourni a `status='validated'` (erreur explicite), ou l'autoriser avec confirmation UI explicite ?
-  - [ ] Vérifier côté front (page voix) si l'UI empêche déjà ce cas de figure ou l'expose tel quel
+- **`merge_clusters()` peut invalider un cluster déjà `validated` sans garde-fou** — **largement traité par la refonte (lot 2, `693f4a0`)** : `app/routers/voice.py::merge_clusters` refuse désormais les fusions entre clusters de personnes différentes (409), celles impliquant un cluster `rejected`/`merged` (400), et propage `person_id`/`human_confirmed_at` sur les speakers migrés quand la fusion est validée. **Reste ouvert** : la fusion d'un cluster `validated` reste techniquement possible (seuls `rejected`/`merged` sont bloqués) — sans garde de confirmation UI explicite. À trancher si on veut fermer le cas de figure (décision unique, pas un blocage).
+  - [ ] Décider si on bloque aussi la fusion d'un cluster `status='validated'` (erreur explicite) en plus de `rejected`/`merged`, ou si l'on s'appuie sur une confirmation UI explicite
 
 ### Couverture de tests
 
@@ -128,7 +160,7 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 ### Endpoints orphelins signalés
 
 - [ ] `/stats` de la page narrative (non porté en J2-C) — à ajouter si la page migrée en dépend
-- [ ] Les pages `voice-candidates` ET `voice-discovery` tournent sur des **données factices embarquées** (héritées telles quelles de l'ancien projet — découvert aux portages du 2026-08-02) : c'étaient des prototypes visuels jamais branchés sur de vraies données. À connecter aux vrais endpoints (`/api/voice-id/*`, `/api/cluster-groups/*`), ou à retirer si la fonctionnalité est couverte ailleurs.
+- [x] **Pages factices `voice-candidates` / `voice-discovery` supprimées** (lot 6) : c'étaient des prototypes visuels jamais branchés sur de vraies données, **retirées** (avec `voice_clusters.html`, dont la logique est absorbée par `voice_identify.html`). Résolu par suppression, pas par connexion — la fonctionnalité est couverte par la page Identification.
 - [ ] Le tableau de bord affiche deux zones volontairement vides (« Activité récente », « Prochaines étapes ») : l'ancienne version y montrait des données inventées codées en dur ; les alimenter pour de vrai demandera un petit endpoint d'historique.
 - [ ] `/claude/*` (console Claude legacy, 3 endpoints) — **décision en attente** : abandonner ou conserver ?
 
@@ -151,7 +183,7 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 | **D5 : Nom BDD** | Cosmétique | Garder `editmind_legacy` (zéro risque, actuellement en place) vs renommer `editmind` ($1 session) | ⏳ Rémi |
 | **D6 : Famille `/voice/*` legacy** | Endpoints | Abandon **validé par Rémi le 2026-08-02** — page `voice_validation` non migrée, trace de débogage complète dans `DECISIONS/0003` | ✅ Tranché |
 | **D7 : Console Claude intégrée** | Feature | Abandonner legacy `/claude/*` (3 endpoints, jamais fonctionnel) ou réimplémenter proprement plus tard ? Rémi veut la garder en tête pour une réimplémentation future mieux pensée — **ne pas la ressusciter telle quelle**. | ⏳ Rémi (mais orientation déjà donnée, voir ci-dessus) |
-| **D8 : Méthode de calcul du centroïde vocal (medoid seul vs pondéré)** | Voix / qualité d'identification (impacte le Chantier 4 — la recherche dépendra de la fiabilité des identifications) | La méthode actuelle (`voice_helpers.compute_person_medoid_centroid` — medoid + cascade de pureté 70→50→0, sans pondération) a été choisie pour corriger le bug P0-2 (contamination par une moyenne pondérée non filtrée + auto-validation à 0.90), mais elle n'a jamais été validée contre l'objectif produit réel : **trouver un maximum d'empreintes vocales appartenant au même interlocuteur, tout en limitant à la fois les faux positifs et les faux négatifs**. Le medoid protège bien contre les faux positifs (robuste aux outliers, par construction) mais pourrait être trop conservateur et laisser passer des faux négatifs (des empreintes qui appartiennent bien à la personne mais que le seuil de pureté écarte). Une repondération réfléchie (pas le retour à l'ancienne moyenne non filtrée — plutôt une pondération qui reste filtrée/robuste, ex. par pureté ou par confiance) mériterait d'être étudiée et comparée empiriquement à la méthode actuelle avant de la considérer comme définitivement acquise. Découvert le 2026-08-04 en clarifiant une fausse alerte d'audit sur `merge_clusters` (voir `ARCHITECTURE.md` §6). | ⏳ Rémi — à traiter comme une vraie session d'investigation, pas une simple case à cocher |
+| **D8 : Méthode de calcul du centroïde vocal (medoid seul vs pondéré)** | Voix / qualité d'identification (impacte le Chantier 4 — la recherche dépendra de la fiabilité des identifications) | **Largement traitée par la refonte (lot 2, `693f4a0`)** : `voice_helpers.compute_person_medoid_centroid` reste l'implémentation unique (medoid + cascade de pureté 70→50→0) et inclut désormais le selfie dans le pool du medoid. La refonte a aussi recalibré le **seuil de clustering** (0,25 → 0,42, lot 1 `8c3451f`) qui était la source principale de faux négatifs (clusters mono-rush). Ce qui reste ouvert : la **comparaison empirique** medoid vs une pondération réfléchie (filtrée/robuste, ex. par pureté ou confiance — pas le retour à l'ancienne moyenne non filtrée) contre l'objectif produit réel (maximiser les empreintes du même interlocuteur en limitant faux positifs/négatifs). À traiter comme une session d'investigation, pas une simple case à cocher. | ⏳ Rémi — investigation empirique, cadre précisé par la refonte |
 
 ---
 
@@ -162,7 +194,7 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 | **Chantier 0 — Sécurisation** | ✅ 7/7 | Sauvegarde BDD (pg_dump), data/narrative sauvegardé, rushes en `:ro`, bugs P0-1/P0-2 corrigés |
 | **Chantier 1 — Fondation** | ✅ 3/3 | Repo, `editmind_client`, structure du projet |
 | **Chantier 2 — Backend** | ✅ | 135 endpoints réels sur 8 routers, correctifs P0-1/P0-2 prouvés dans le code déployé |
-| **Chantier 3 — Interface** | ✅ 22 pages | Design system v2 unique, styleguide, zéro `<style>` embarqué, Leaflet auto-hébergé |
+| **Chantier 3 — Interface** | ✅ 21 pages vivantes | Design system v2 unique, styleguide, zéro `<style>` embarqué, Leaflet auto-hébergé (3 pages voix factices retirées au lot 6) |
 | **Chantier 4 — Recherche** | ❌ **non commencé** | Seul chantier produit qui reste — voir Jalon 5 ci-dessous, priorité n°1 |
 | **Chantier 5 — Docs & extinction** | ✅ | ARCHITECTURE/GUIDE_SIMPLE/HISTORIQUE/DECISIONS/TODO à jour, `editmind_legacy` éteint (pas supprimé) |
 | **Hors enveloppe — Vision** | ❌ non commencé | Normal, explicitement hors budget de cette mission |

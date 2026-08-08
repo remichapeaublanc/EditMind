@@ -31,13 +31,10 @@
 {# Structure NAV — registre des pages cibles du nouveau projet EditMind #}
 {% set nav_groups = [
   {'id': 'voice', 'module': 'voice', 'label': 'Vocale', 'children': [
-    {'id': 'voice-persons',    'label': 'Personnes à compléter'},
-    {'id': 'voice-identify',   'label': 'Identification'},
-    {'id': 'voice-candidates', 'label': 'Candidats multiples'},
-    {'id': 'voice-discovery',  'label': 'Découverte'},
-    {'id': 'voice-clusters',   'label': 'Clusters'},
-    {'id': 'voice-errors',     'label': 'Erreurs'},
-    {'id': 'voice-review',     'label': 'Révision des erreurs'},
+    {'id': 'voice-persons',  'label': 'Personnes à compléter'},
+    {'id': 'voice-identify', 'label': 'Identification'},
+    {'id': 'voice-errors',   'label': 'Erreurs'},
+    {'id': 'voice-review',   'label': 'Révision des erreurs'},
   ]},
   {'id': 'text', 'module': 'text', 'label': 'Texte', 'children': [
     {'id': 'transcribe',        'label': 'Transcription'},

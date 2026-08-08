@@ -1,10 +1,11 @@
 # ARCHITECTURE — EditMind
 
-> Document technique. Décrit ce qui EST dans le code au **2026-08-03** (Jalons 1 à 4 terminés :
-> fondation, backend porté, interface v2 généralisée aux 22 pages, déployé et vérifié en
-> production sur le serveur unRAID). Toute affirmation ci-dessous est vérifiable dans le code
-> référencé ; les points non tranchés sont signalés comme tels plutôt qu'inventés. Seul le
-> Chantier 4 du plan (moteur de recherche) reste à construire — voir §7.
+> Document technique. Décrit ce qui EST dans le code au **2026-08-08** (Jalons 1 à 4 terminés,
+> fondation, backend porté, interface v2 généralisée, déployé et vérifié en production sur le
+> serveur unRAID, **refonte du module d'identification vocale en 6 lots — lots 1-5 commités le
+> 2026-08-08, lot 6 = nettoyage + resynchronisation doc**). Toute affirmation ci-dessous est
+> vérifiable dans le code référencé ; les points non tranchés sont signalés comme tels plutôt
+> qu'inventés. Seul le Chantier 4 du plan (moteur de recherche) reste à construire — voir §7.
 
 ## 1. Vue d'ensemble
 
@@ -173,7 +174,7 @@ par router (compté par `grep -c '@router\.'`) :
 | `gps.py` | 10 | Traces GPS, trackers, co-présence, points trophy |
 | `transcription.py` | 3 | Consultation des transcriptions (résumé, détail, usage) — lecture seule |
 | `search.py` | 1 | Recherche plein texte dans `transcript_preview` (filtres portés par `files.py`) |
-| `pages.py` | 3 | Sert les 22 pages HTML v2 (`/`, `/styleguide`, `/v2/{slug}` générique) — voir §8 |
+| `pages.py` | 3 | Sert les pages HTML v2 (`/`, `/styleguide`, et le mappage `/v2/{slug}` générique avec 23 slugs enregistrés, 22 fichiers présents sur disque — voir §8) |
 
 **Réconciliation des comptages** (question laissée ouverte lors de la rédaction, tranchée
 depuis) : le total de 135 endpoints ne se compare pas directement aux 121 endpoints du
@@ -228,25 +229,76 @@ par `routers/files.py` (`/indexer/*`, `/analyzer/*`, `/extractor/*`, `/transcrib
 
 ### Voix (identification vocale)
 
-Chaîne documentée dans `scripts/voice/README.md`, pas un pipeline entièrement automatisé — un
-démon d'ingestion + des scripts CLI + de la validation humaine dans l'UI :
+Chaîne documentée dans `scripts/voice/README.md`, et **refondue en 6 lots (2026-08-08)** pour
+corriger les désynchronisations identité/statut et le clustering trop strict. Elle reste un
+pipeline à étapes : démon d'ingestion + scripts CLI + validation humaine dans l'UI.
 
-1. `ingest_diar.py --watch` (ou `--cluster` en one-shot, tourne sur l'hôte NAS) — ingère les
-   `.diar.json` produits par PyAnnote (hors de ce repo) dans `speakers`, puis reclusterise dans
-   `speaker_clusters`.
+**Pertinence de chaque script à la suite de la refonte** : `ingest_diar.py` (le `--cluster`
+calibré à 0,42, voir lot 1) reste le cœur du chargement des `.diar.json`. `score_clusters.py`
+/ `compute_candidates.py` / `group_clusters.py` alimentent les suggestions et le regroupement ;
+ils sont relancés en tâche de fond par `/api/persons/consolidate` et
+`/api/persons/{id}/consolidate`. `process_selfie_pyannote.py` (Mac, `torch`/`pyannote.audio`)
+produit l'empreinte vocale des selfies de référence — son port a été paramétré (`--api-port`)
+au lot 1.
+
+1. `ingest_diar.py --watch` (ou `--cluster`/`--blast` en one-shot, tourne sur l'hôte NAS) —
+   **affectation ancrée en deux phases** (lot 1, remplace l'ancien clustering hiérarchique
+   global au seuil 0,25, trop strict : la distance médiane entre deux extraits d'une même
+   personne mesurée à 0,476 laissait 95 % des clusters mono-rush) :
+   - **Seuil calibré 0,42** (mesuré sur 2×500 paires réelles).
+   - **Phase A** : chaque empreinte non assignée rejoint l'**ancrage le plus proche** (cluster
+     `validated` ou `persons.voice_centroid`) si `distance ≤ 0,42`. La distance au deuxième
+     meilleur ancrage est tracée (`runner_up_dist`, nouvelle colonne de la migration 004) pour
+     signaler les rattachements ambigus en aval.
+   - **Phase B** : découverte entre empreintes restantes, limitée aux paires **mutuellement
+     plus proches voisines** (empêche l'effet de chaîne).
+   - Le garde-fou de non-régression (anti P0-1) est **durci** : exclut aussi les speakers avec
+     `person_id` ou `human_confirmed_at` déjà posés, pas seulement le statut du cluster.
+   - Les clusters `validated` enrichis en Phase A recalculent leurs métadonnées
+     (`n_speakers`, `total_speech_s`, `centroid`, `avg_intra_similarity`) sur l'ensemble de
+     leurs membres.
 2. `populate_speaker_segments.py` — peuple `speaker_segments`, calcule la pureté par segment.
-3. **Validation humaine** des clusters via l'UI (`routers/voice.py`, endpoints `/clusters/*`)
-   → `speaker_clusters.status = 'validated'` + assignation à une `persons.id`.
-4. `recompute_centroids_adaptive.py` (ou `POST /api/persons/{id}/recompute-centroid`, même
+3. **Validation humaine — porte unique** (lot 2) : avant la refonte, **quatre chemins
+   d'écriture** posaient une identité avec des effets divergents (cause racine des 1719
+   clusters incohérents mesurés). Une fonction unique `_apply_person_to_cluster()` pose
+   désormais `status='validated'` + `person_id` sur le cluster **et** propage `person_id` +
+   `human_confirmed_at` à tous ses membres, **atomiquement**. Les 4 chemins originels
+   (`assign_cluster`, `voice_id_validate`, `validate_and_refresh`, `assign_speaker`) passent
+   tous par elle — valider un speaker valide tout son cluster (fallback conservé pour un
+   speaker orphelin sans cluster). Rétrogradation symétrique : `incertain`/`rejected`
+   efface aussi `person_id`/`human_confirmed_at` des membres (`_clear_speakers_from_person`).
+   Valider sans `person_id` renvoie 400. `merge_clusters` refuse une fusion de clusters à
+   personnes différentes (409) ou de statut `rejected`/`merged` (400).
+4. **Voix de référence incluant le selfie** (lot 2) : `voice_helpers.
+   compute_person_medoid_centroid` intègre le selfie (`persons.voice_embedding`) dans le pool
+   de candidats du medoid au même titre qu'un speaker validé (pureté conventionnelle 100,0),
+   au lieu de l'écraser dès le premier speaker validé. Un selfie seul (zéro speaker) ne
+   déclenche toujours aucun recalcul.
+5. `recompute_centroids_adaptive.py` (ou `POST /api/persons/{id}/recompute-centroid`, même
    algorithme) — recalcule les centroïdes medoid après un lot de validations.
-5. `group_clusters.py` — regroupe les clusters proches (union-find) pour faciliter la
-   validation en lot.
 6. `score_clusters.py` puis `compute_candidates.py` — rafraîchissent les suggestions
    (`speaker_candidates`, scoring composite à 5 signaux : vocal 0.70, GPS 0.10, co-fichier
-   0.10, transcript 0.05, fenêtre horaire opérateur 0.05). Relancés automatiquement en tâche
-   de fond par `/api/persons/consolidate` et `/api/persons/{id}/consolidate`.
-7. `process_selfie_pyannote.py` (Mac uniquement, dépend de `torch`/`pyannote.audio`) —
-   empreinte vocale des selfies de référence uploadés, indépendant du reste de la chaîne.
+   0.10, transcript 0.05, fenêtre horaire opérateur 0.05).
+7. `process_selfie_pyannote.py` — empreinte vocale des selfies de référence uploadés
+   (indépendant du reste de la chaîne, port API paramétrable).
+
+**Interface du module (3 pages utiles après le lot 6)** : concentration de l'ancien
+éparpillement à 6 pages en 3 pages vivantes :
+- **`voice-identify`** (`voice_identify.html`, lot 4) — « Identification », l'écran de travail
+  principal. Vue orientée personne : colonne gauche = personnes ayant une voix de référence,
+  colonne droite = leurs clusters candidats (`GET /voice-id/person/{id}/candidate-clusters`,
+  endpoint du lot 2), triés par similarité. Action nominale unique « Oui, c'est {Prénom} » →
+  `POST /clusters/{id}/assign`, qui valide tout le cluster par la porte unique. Raccourcis
+  Entrée (valider) / N (passer). Absorbe la logique de l'ancienne `voice_clusters.html`.
+- **`voice-review`** (`voice_review.html`, lot 5) — « Révision des erreurs », filet de
+  sécurité complémentaire. Repère et corrige les erreurs d'identification, surveille la santé
+  des données (réassignation atomique `POST /voice-id/errors/reassign`, santé des données
+  `GET/POST /voice-id/data-health`).
+- **`voice-persons`** (`voice_persons.html`) — « Personnes à compléter », conservée en usage
+  transitoire (elle passe par la porte unique du lot 2, donc n'est plus dangereuse) mais son
+  ergonomie sera remplacée à terme par `voice_identify.html`.
+- **`voice-errors`** (`voice_errors.html`) — « Erreurs », conservée, complémentaire à
+  `voice-review.html`, mise à jour au lot 5 pour utiliser la réassignation atomique.
 
 **Note d'infrastructure non résolue** : les rafraîchissements en tâche de fond de
 `routers/voice.py` lancent `subprocess.run(["python", "/app/scripts/voice/<script>.py"])`, ce
@@ -292,9 +344,22 @@ d'archive, en append-only strict. Voir §6 pour l'invariant de non-régression e
 ## 6. Points de vigilance hérités
 
 Trois éléments à ne jamais réintroduire par erreur lors d'un futur refactoring — chacun a
-causé un dégât réel ou un risque réel dans l'ancien projet.
+causé un dégât réel ou un risque réel dans l'ancien projet. **Deux d'entre eux (P0-1 et P0-2)
+ont été traités en profondeur par la refonte du module voix en 6 lots (2026-08-08)**, pas
+simplement corrigé ponctuellement : ce sont désormais des invariants du code et non plus des
+« correctifs à préserver ». Le troisième (Gladia ≠ PyAnnote) reste une règle d'architecture.
 
-### Le reclustering qui écrasait les validations humaines (P0-1)
+> **Résumé de la refonte (lots 1-5, liés par `git log`)** : l'audit des données réelles a
+> montré que le fonctionnement hérité posait des identités incohérentes (quatre chemins
+> d'écriture divergents → 1719 clusters désynchronisés ; clustering global trop strict →
+> clusters mono-rush). Les lots 1-5 ont calmé ça : affectation ancrée en deux phases au seuil
+> 0,42 avec garde-fou durci (lot 1, `8c3451f`), validation sur porte unique (lot 2, `693f4a0`),
+> réparation des données existantes corrompues par l'ancien comportement à 4 portes (lot 3,
+> `473f81a`), page Identification (lot 4, `4730bf9`), page Vérification + réassignation
+> atomique + santé des données (lot 5, `03bc32a`). Le lot 6 (nettoyage) retire les 3 pages
+> factices. Voir le §5 « Voix ».
+
+### Le reclustering qui écrasait les validations humaines (P0-1) — **résolu par la refonte**
 
 **Mécanisme du bug** (ancien `app/ingest_diar.py:263-270`) : à chaque cycle de reclustering
 (toutes les 30 minutes en mode `--watch`), la requête qui sélectionne les speakers à
@@ -316,7 +381,14 @@ flag est passé explicitement, pour la période de transition).
 EXISTS` — un cluster validé ne doit jamais pouvoir perdre ses membres lors d'une passe de
 clustering suivante.
 
-### La contamination des centroïdes (P0-2)
+> **Durcissement par la refonte (lot 1, `8c3451f`)** : dans `ingest_diar.py`, la sélection des
+> speakers à réaffecter exclut désormais aussi ceux porteurs d'un `person_id` ou d'un
+> `human_confirmed_at` déjà posés — pas seulement les membres d'un cluster non-`pending`.
+> Vérifié sur le bac à sable : zéro speaker protégé déplacé (0/985) pendant la retraite du
+> clustering global. La règle précédente reste au minimum : préserver le `NOT EXISTS` si ce
+> durcissement est modifié.
+
+### La contamination des centroïdes (P0-2) — **résolu par la refonte**
 
 **Mécanisme du bug** (ancien `app/routes/api.py:2360-2513`) : deux méthodes incompatibles
 écrivaient `persons.voice_centroid` — un medoid filtré (excluant le bruit) sur l'endpoint
@@ -364,6 +436,17 @@ colonnes a généré une fausse alerte d'audit (agent local Qwen) le 2026-08-03 
 et plus jamais d'auto-validation de cluster à un seuil de similarité — un score est une
 suggestion, une validation est un acte humain.
 
+> **Traitement par la refonte (lot 2, `693f4a0`)** : `compute_person_medoid_centroid` donne
+> désormais au selfie (`persons.voice_embedding`) la même place qu'un speaker validé dans le
+> pool du medoid (pureté conventionnelle 100,0), corrigeant le défaut de la 2e exception
+> documentée ci-dessus (`process_selfie_pyannote.py` écrivait le centroïde depuis le selfie
+> seul, puis ce centroïde pouvait être écrasé dès le premier speaker validé). L'exception
+> `recompute_centroids_adaptive.py` (hors container) reste autonome. Et **la désynchronisation
+> speakers/clusters** — identité posée sans statut cohérent (4 portes divergentes, 1719
+> clusters incohérents) — est traitée par la porte unique `_apply_person_to_cluster()` (lot 2)
+> et la migration de réparation des données existantes (lot 3, `473f81a`, sur le bac à sable,
+> jamais en production).
+
 ### Gladia ≠ PyAnnote — Gladia ne sert jamais à l'identification vocale
 
 Règle respectée dans tout le code vivant porté : Gladia fournit la transcription (texte), pas
@@ -377,8 +460,12 @@ différent) n'a pas été porté, précisément pour éviter qu'il soit un jour 
 ## 8. Interface (front-end)
 
 Design system v2 unique (`app/static/css/v2/tokens.css` + `primitives.css`, `app/static/js/v2/
-shell.js`), généralisé à **22 pages réelles** (`app/templates/v2/*.html`) — plus une page
+shell.js`), généralisé à **21 pages réelles** (`app/templates/v2/*.html`) — plus une page
 `/styleguide` qui sert de contrat vivant (toutes les primitives visibles et démontrables).
+**Au lot 6, trois pages voix factices ont été supprimées** — `voice_candidates.html`,
+`voice_discovery.html` (maquettes jamais branchées) et `voice_clusters.html` (logique absorbée
+par `voice_identify.html`) — ainsi que leurs CSS dédiés ; le module voix se résume désormais à
+4 pages (`voice_identify`, `voice_review`, `voice_persons`, `voice_errors`).
 Règles imposées à chaque page portée : zéro `<style>` embarqué (le style va dans
 `static/css/v2/pages/<page>.css`), zéro `alert()`/`confirm()` natif (`window.v2.toast()` /
 `window.v2.confirm()`), état de chargement/vide/erreur systématique sur chaque appel réseau,
@@ -409,10 +496,12 @@ clusters.
 
 ### Dette connue, sciemment reportée (pas un oubli)
 
-- **~100 clusters vocaux « fantômes »** (statut `validated`, zéro membre) toujours présents en
-  base au 2026-08-03 — séquelle du bug P0-1 (§6), qui ne s'aggrave plus depuis le correctif mais
-  dont l'historique n'a jamais été nettoyé. La requête de requalification est écrite
-  (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`), jamais exécutée.
+- **Clusters vocaux « fantômes »** (statut `validated`, zéro membre) : **67 supprimés par la
+  migration 005 (lot 3 de la refonte, `473f81a`) sur le bac à sable** `editmind_new`, jamais en
+  production — la migration attend son application manuelle sur `editmind_legacy` si on veut
+  nettoyer la production (elle contient aussi la réparation des 87 `pending` porteurs d'une
+  identité et des 48 conflits humain/machine). La requête historique de requalification est
+  écrite (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`).
 - **Couverture de tests quasi nulle** : 2 fichiers de test dans tout le projet
   (`app/modules/narrative/tests/`). Pas de CI configurée.
 - **Décisions D2, D4, D5, D7 du plan de refonte encore ouvertes** — voir `docs/TODO.md` et

@@ -3458,7 +3458,8 @@ def validate_queue(
 
 
 # Seul rescapé de la famille legacy /voice/* (les 5 autres endpoints sont abandonnés,
-# cf. DECISIONS/0003) : reclassé utilitaire média, il sert les extraits audio joués par voice_clusters.html.
+# cf. DECISIONS/0003) : reclassé utilitaire média, il sert les extraits audio FLAC (/lrt/)
+# référencés par les champs audio_url des écrans de pipeline (analyse, extraction, indexation…).
 @router.get("/voice/audio/{file_id}")
 def voice_audio(file_id: int):
     """Sert le fichier FLAC depuis /lrt/ pour lecture dans le navigateur."""
