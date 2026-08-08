@@ -1,7 +1,9 @@
 # TODO — EditMind Refonte
 
-**Dernière mise à jour** : 2026-08-08 (refonte du module voix en 6 lots terminée — lots 1-5 commités
-`8c3451f`→`03bc32a`, lot 6 nettoyage — et état réel re-porté et vérifié en code)
+**Dernière mise à jour** : 2026-08-08 après-midi (refonte voix déployée en production + migrations
+004/005 appliquées ; audit post-déploiement mené — voir la section « AUDIT POST-DÉPLOIEMENT » :
+le nouveau regroupement n'a jamais tourné, et les pages des lots 4/5 sont abandonnées sur
+décision de Rémi au profit des pages historiques)
 
 **Comment utiliser ce fichier** : Ce suivi traduit le plan de refonte en tâches atomiques. À la fin de chaque session de travail, les cases cochées (✅) et les notes ajoutées ici doivent être commit. Les décisions en attente sont signalées et bloquent les jalons suivants — les valider avec Rémi avant de continuer. Consulter aussi les fichiers source (`3_PLAN_REFONTE_EDITMIND.md`, `2_AUDIT.md`, `REPRISE_JALON2_20260802.md`) pour le contexte détaillé.
 
@@ -112,6 +114,74 @@ cette mission) :
 
 **Interface du module : 4 pages** (`voice_identify`, `voice_review`, `voice_persons` (transitoire),
 `voice_errors`) remplaçant l'ancien éparpillement à 6 pages. Voir `ARCHITECTURE.md` §5 et §6.
+
+---
+
+## ⚠️ AUDIT POST-DÉPLOIEMENT DE LA REFONTE VOIX (2026-08-08, après-midi)
+
+Déploiement en production effectué (code synchronisé, container reconstruit, migrations 004 et 005
+appliquées sur `editmind`). **Toutes les incohérences de données sont réglées** : 0 cluster pending
+avec personne (1718 avant), 0 fantôme validé (100 avant), 0 conflit humain/machine (225 avant),
+2670 voix identifiées (aucune perte), 2028 clusters validés.
+
+Audit de contrôle ensuite mené (Opus + agent `editmind-dev`, vérifications SQL/HTTP/navigateur
+réelles). Conclusions **vérifiées**, à traiter :
+
+### Le nouvel algorithme de regroupement n'a JAMAIS tourné
+Trois preuves concordantes : `runner_up_dist` NULL sur les 7925 membres ; tous les clusters créés
+les 2026-04-01/02 ; `pending_with_person = 0` (le nouvel algo en produirait). Les 5088 clusters
+`pending` sont donc les résidus de l'ancien seuil 0,25 → **96,5 % restent mono-rush, le problème
+central de la refonte est intact**. Le seuil 0,42 attend une passe `--cluster-only`.
+
+### Le regroupement est 100 % manuel — et c'est correct
+Aucun cron, aucun démon `--watch`, `ingest_diar.py` n'est appelé depuis aucun endpoint. Le tournage
+étant terminé (aucun nouveau rush), **aucune automatisation n'est nécessaire**. Seul cas justifiant
+une relance : l'import d'un **premier** selfie pour une personne sans `voice_centroid` (crée un
+nouvel ancrage Phase A). Un selfie supplémentaire ne fait qu'affiner un centroïde existant → gain
+marginal.
+
+### Trou fonctionnel à corriger AVANT toute relance du regroupement
+En Phase A, une empreinte rattachée à un cluster **déjà `validated`** entre dans
+`speaker_cluster_members` **sans** que `speakers.person_id` soit posé. C'est **délibéré** (poser
+l'identité sur la seule similarité serait une auto-validation par score, interdite par P0-2) — mais
+deux manques en découlent :
+1. **Aucun écran ne permet de confirmer ces rattachements** : ils restent en suspens, ignorés des
+   compteurs (`/voice-id/stats`), de la recherche par personne et du medoid.
+2. **Vecteur de corruption réel** : le speaker reste listé dans `/voice-id/unknown-speakers`
+   (`person_id IS NULL`) ; l'attribuer à une personne Q via `assign-speaker` appelle
+   `_apply_person_to_cluster(cluster_id, Q)` et **réattribue tout le cluster validé de P à Q**.
+
+### Données à nettoyer
+- **12 clusters `pending` totalement vides** (0 membre) mais avec un centroïde : ils sont proposés
+  comme candidats. Le n°230650 arrive **en tête pour Remi Chapeaublanc** (« 0 voix, 0.0s »).
+  La migration 005 nettoyait les fantômes `validated`, pas les `pending`.
+- **Cluster 225300** : `validated` sans `person_id`, 1 membre — servirait d'ancrage sans identité.
+- **`speaker_candidates` très incomplète** : 220 lignes / 166 speakers distincts pour **5246
+  speakers inconnus avec empreinte**, dernier calcul 2026-05-04. C'est la vraie cause du « la page
+  Personnes à compléter est vide », pas un défaut de la page. `compute_candidates.py --reset`
+  suffit à la reconstruire (aucune dépendance au clustering).
+
+### ❌ DÉCISION RÉVISÉE PAR RÉMI — les nouvelles pages sont abandonnées
+Les lots 4 et 5 sont un **échec fonctionnel constaté à l'usage** : `voice_identify` et
+`voice_review` sont des versions appauvries de `voice_persons` et `voice_errors`. Manquent
+notamment : recherche par nom de fichier, filtre de pureté, tri composite/vocal, prévisualisation
+vidéo, contexte co-fichier, mentions transcript, candidats alternatifs (côté Identification) ;
+navigation par fichier, masquage des confirmés, vidéo (côté Révision).
+
+**Nouvelle direction : conserver `voice_persons` et `voice_errors`**, y transplanter les 4 apports
+réels des nouvelles pages (santé des données, filtre rattachements ambigus, raccourcis clavier,
+création de personne à la volée), puis supprimer `voice_identify` et `voice_review`.
+**`ARCHITECTURE.md` §5/§8 documente la direction inverse et doit être corrigé au moment de
+l'exécution.**
+
+Point vérifié rassurant : les 4 pages sont correctement câblées (aucun endpoint manquant), et
+`voice_persons`/`voice_errors` passent bien par la porte unique `_apply_person_to_cluster` — les
+conserver ne réintroduit **aucun** des bugs corrigés par le lot 2.
+
+Défaut mineur relevé dans `voice_persons` : en mode recherche fichier, les gestionnaires des
+curseurs Seuil/Pureté et du tri rappellent `renderPersonsList()` sans tester le mode, ce qui
+remplace la liste de résultats fichier par la liste des personnes (le champ de recherche par nom
+est, lui, correctement protégé).
 
 ---
 

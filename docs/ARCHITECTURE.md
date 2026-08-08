@@ -282,6 +282,22 @@ au lot 1.
 7. `process_selfie_pyannote.py` — empreinte vocale des selfies de référence uploadés
    (indépendant du reste de la chaîne, port API paramétrable).
 
+> ⚠️ **DÉCISION RÉVISÉE LE 2026-08-08 (après-midi) — cette sous-section est périmée.**
+> À l'usage réel, `voice_identify` et `voice_review` (lots 4 et 5) se sont révélées **plus pauvres**
+> que les pages historiques qu'elles devaient remplacer (pas de recherche par nom de fichier, pas
+> de filtre de pureté, pas de tri composite/vocal, pas de prévisualisation vidéo, pas de contexte
+> co-fichier ni de mentions transcript, pas de navigation par fichier côté révision, pas de
+> masquage des confirmés). **Rémi a décidé de conserver `voice_persons` et `voice_errors`**, d'y
+> transplanter les 4 apports réels des nouvelles pages (santé des données, filtre des
+> rattachements ambigus, raccourcis clavier, création de personne à la volée), puis de supprimer
+> `voice_identify` et `voice_review`. Voir `docs/TODO.md` § « AUDIT POST-DÉPLOIEMENT DE LA REFONTE
+> VOIX ». La description ci-dessous reste valable comme description **technique** de ce qui existe
+> aujourd'hui, mais **plus comme direction cible**.
+>
+> Vérifié au même moment : les 4 pages sont correctement câblées, et `voice_persons`/`voice_errors`
+> passent bien par la porte unique `_apply_person_to_cluster` — les conserver ne réintroduit aucun
+> des bugs corrigés par le lot 2.
+
 **Interface du module (3 pages utiles après le lot 6)** : concentration de l'ancien
 éparpillement à 6 pages en 3 pages vivantes :
 - **`voice-identify`** (`voice_identify.html`, lot 4) — « Identification », l'écran de travail
