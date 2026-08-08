@@ -110,9 +110,26 @@
     selectedFileId: null,
     fileDetail: null,          // {file, speakers}
     hideConfirmed: true,       // masquer les speakers confirmés par défaut (parité v1)
-    reassignOpenId: null,
+    // Liste des personnes pour l'autocomplétion de réattribution. Chargée par la
+    // page elle-même : la variable partagée `allPersonsCache` de voice_id_common.js
+    // est déclarée en `let`, donc jamais exposée sur `window` — la recherche
+    // renvoyait TOUJOURS « Aucun résultat ».
+    persons: [],
+    busy: false,               // garde anti-double-soumission
   };
   let fileSearchDebounce = null;
+
+  /** Empêche deux actions concurrentes : sans ça, un double-clic envoyait 2 POST. */
+  async function withBusy(fn) {
+    if (state.busy) return;
+    state.busy = true;
+    document.querySelectorAll('.ve-cards [data-action]').forEach((b) => { b.disabled = true; });
+    try {
+      await fn();
+    } finally {
+      state.busy = false;
+    }
+  }
 
   // ===================================================================
   // Utils
@@ -165,7 +182,7 @@
   async function loadStatsBar() {
     try {
       const data = await apiGet('/api/voice-id/stats');
-      syncStatCard('persons_total', `${data.identified_persons || 0}/${data.total_persons || 114}`, null);
+      syncStatCard('persons_total', `${data.identified_persons || 0}/${data.total_persons ?? '—'}`, null);
       syncStatCard('speakers_total', String(data.identified_speakers || 0),
         `/ ${(data.identified_speakers || 0) + (data.unidentified_speakers || 0)}`);
       syncStatCard('candidates', String(data.pending_candidates || 0), null);
@@ -175,8 +192,9 @@
       const pct = data.pct_identified_speech != null ? data.pct_identified_speech : 0;
       const toH = (s) => (s / 3600).toFixed(1) + 'h';
       syncStatCard('avg_score', String(pct), totSec > 0 ? `${toH(idSec)} / ${toH(totSec)}` : null);
-      syncStatCard('validated_today', String(data.validated_today != null ? data.validated_today : '—'), null);
-      syncStatCard('rejected_today', String(data.rejected_today != null ? data.rejected_today : '—'), null);
+      syncStatCard('validated_today', String(data.validated_today ?? '—'), null);
+      syncStatCard('rejected_today', String(data.rejected_today ?? '—'), null);
+      syncStatCard('pending_attachments', String(data.pending_attachments ?? '—'), null);
     } catch (e) {
       console.error('loadStatsBar failed', e);
       window.v2.toast('Impossible de charger les statistiques', 'danger');
@@ -588,9 +606,14 @@
     });
 
     cardsEl.querySelectorAll('[data-reassign-input]').forEach((input) => {
-      input.addEventListener('input', () => {
-        const speakerId = parseInt(input.getAttribute('data-reassign-input'), 10);
-        filterReassignResults(input.value, speakerId);
+      const speakerId = parseInt(input.getAttribute('data-reassign-input'), 10);
+      input.addEventListener('input', () => filterReassignResults(input.value, speakerId));
+      // Entrée sélectionne le premier résultat, comme dans les autres écrans de saisie.
+      input.addEventListener('keydown', (ev) => {
+        if (ev.key !== 'Enter') return;
+        ev.preventDefault();
+        const first = el(`ve-reassign-results-${speakerId}`)?.querySelector('[data-reassign-pick]');
+        if (first) first.click();
       });
     });
   }
@@ -613,13 +636,22 @@
   }
 
   async function unconfirmSpeaker(speakerId) {
-    try {
-      await apiPost('/api/voice-id/errors/unconfirm', { speaker_id: speakerId });
-      window.v2.toast('Confirmation annulée', 'ok');
-      refreshAfterMutation();
-    } catch (e) {
-      window.v2.toast(e.message || 'Erreur', 'danger');
-    }
+    // Annuler une confirmation défait une vérification humaine : on demande.
+    const ok = await window.v2.confirm({
+      title: 'Annuler la confirmation ?',
+      message: 'Cette voix redeviendra « à vérifier ».',
+      confirmLabel: 'Annuler la confirmation',
+    });
+    if (!ok) return;
+    await withBusy(async () => {
+      try {
+        await apiPost('/api/voice-id/errors/unconfirm', { speaker_id: speakerId });
+        window.v2.toast('Confirmation annulée', 'ok');
+        refreshAfterMutation();
+      } catch (e) {
+        window.v2.toast(e.message || 'Erreur', 'danger');
+      }
+    });
   }
 
   async function unassignSpeaker(speakerId) {
@@ -630,15 +662,17 @@
       danger: true,
     });
     if (!ok) return;
-    try {
-      const data = await apiPost('/api/voice-id/errors/unassign', { speaker_id: speakerId });
-      const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
-      if (card) card.classList.add('ve-slide-out');
-      window.v2.toast(`Speaker désassigné de ${data.previous_person_name}`, 'ok');
-      setTimeout(refreshAfterMutation, 300);
-    } catch (e) {
-      window.v2.toast(e.message || 'Erreur', 'danger');
-    }
+    await withBusy(async () => {
+      try {
+        const data = await apiPost('/api/voice-id/errors/unassign', { speaker_id: speakerId });
+        const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
+        if (card) card.classList.add('ve-slide-out');
+        window.v2.toast(`Speaker désassigné de ${data.previous_person_name}`, 'ok');
+        setTimeout(refreshAfterMutation, 300);
+      } catch (e) {
+        window.v2.toast(e.message || 'Erreur', 'danger');
+      }
+    });
   }
 
   function toggleReassignZone(speakerId) {
@@ -663,7 +697,7 @@
       resultsEl.innerHTML = '<div class="ve-reassign-empty">Tapez au moins 2 caractères…</div>';
       return;
     }
-    const matches = (window.allPersonsCache || []).filter((p) =>
+    const matches = state.persons.filter((p) =>
       (p.name && p.name.toLowerCase().indexOf(query) >= 0) ||
       (p.dossard && String(p.dossard).indexOf(query) >= 0)
     ).slice(0, 10);
@@ -688,23 +722,44 @@
     // Réattribution ATOMIQUE côté serveur (un seul appel, une transaction) :
     // remplace l'ancien antipattern « unassign PUIS assign-speaker » en 2 appels qui
     // pouvait laisser une voix sans identité si le serveur plantait entre les deux.
-    try {
-      await apiPost('/api/voice-id/errors/reassign', { speaker_id: speakerId, person_id: newPersonId });
-      const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
-      if (card) card.classList.add('ve-slide-out');
-      window.v2.toast(`Speaker réattribué à ${personName}`, 'ok');
-      setTimeout(refreshAfterMutation, 300);
-    } catch (e) {
-      window.v2.toast(e.message || 'Erreur lors de la réattribution', 'danger');
-    }
+    // Confirmation obligatoire : les deux chemins d'appel (pastille de suggestion et
+    // bouton Assigner) déplacent une identité en UN clic, sans retour possible.
+    const ok = await window.v2.confirm({
+      title: `Réattribuer cette voix à ${personName} ?`,
+      message: 'Elle sera retirée de la personne actuelle. Si son groupe est déjà validé au nom de quelqu\'un d\'autre, seule cette voix est déplacée — le groupe reste intact.',
+      confirmLabel: 'Réattribuer',
+      danger: true,
+    });
+    if (!ok) return;
+    await withBusy(async () => {
+      try {
+        await apiPost('/api/voice-id/errors/reassign', { speaker_id: speakerId, person_id: newPersonId });
+        const card = document.querySelector(`[data-speaker-id="${speakerId}"]`);
+        if (card) card.classList.add('ve-slide-out');
+        window.v2.toast(`Speaker réattribué à ${personName}`, 'ok');
+        setTimeout(refreshAfterMutation, 300);
+      } catch (e) {
+        window.v2.toast(e.message || 'Erreur lors de la réattribution', 'danger');
+      }
+    });
   }
 
   // ===================================================================
   // INIT
   // ===================================================================
+  async function loadPersons() {
+    try {
+      const data = await apiGet('/api/persons/list');
+      state.persons = Array.isArray(data) ? data : (data.persons || []);
+    } catch (e) {
+      console.error('Chargement des personnes impossible', e);
+      window.v2.toast('Liste des personnes indisponible : la réattribution ne pourra pas chercher.', 'danger');
+    }
+  }
+
   document.addEventListener('DOMContentLoaded', () => {
     loadStatsBar();
-    window.loadPersonsCache();
+    loadPersons();
     loadOverview();
   });
 

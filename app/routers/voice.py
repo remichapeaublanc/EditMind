@@ -1204,6 +1204,9 @@ def voice_id_stats():
         row = conn.execute("""
             SELECT
                 (SELECT COUNT(DISTINCT person_id) FROM speakers WHERE person_id IS NOT NULL) as identified_persons,
+                -- Lu par l'interface (« 86/114 ») mais absent d'ici : elle retombait sur
+                -- un 114 codé en dur, faux depuis longtemps (118 personnes en base).
+                (SELECT COUNT(*) FROM persons) as total_persons,
                 (SELECT COUNT(*) FROM speakers WHERE person_id IS NOT NULL AND NOT is_noise) as identified_speakers,
                 (SELECT COUNT(*) FROM speakers WHERE person_id IS NULL AND NOT is_noise) as unidentified_speakers,
                 (SELECT COUNT(*) FROM speaker_candidates WHERE status = 'suggested') as pending_candidates,
@@ -1212,7 +1215,22 @@ def voice_id_stats():
                 (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers
                     WHERE person_id IS NOT NULL AND NOT is_noise) as identified_speech_s,
                 (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers
-                    WHERE NOT is_noise) as total_speech_s
+                    WHERE NOT is_noise) as total_speech_s,
+                -- Activité du jour. Ces deux champs étaient LUS par l'interface mais
+                -- n'existaient pas ici : les cartes affichaient « — » à côté d'un
+                -- « +12% vs hier » codé en dur dans _stats_bar.html. Données réelles
+                -- désormais, et le sous-titre inventé a été retiré du gabarit.
+                (SELECT COUNT(*) FROM speakers
+                    WHERE human_confirmed_at::date = CURRENT_DATE) as validated_today,
+                (SELECT COUNT(*) FROM speaker_candidates
+                    WHERE status = 'rejected' AND computed_at::date = CURRENT_DATE) as rejected_today,
+                -- Voix rattachées automatiquement à un groupe validé, en attente de
+                -- confirmation humaine (cf. /voice-id/person/{id}/pending-attachments).
+                (SELECT COUNT(*) FROM speaker_cluster_members scm
+                    JOIN speaker_clusters c ON c.id = scm.cluster_id
+                    JOIN speakers s2 ON s2.id = scm.speaker_id
+                    WHERE c.status = 'validated' AND c.person_id IS NOT NULL
+                      AND s2.person_id IS NULL) as pending_attachments
         """).fetchone()
 
     result = dict(row) if row else {
@@ -1224,6 +1242,9 @@ def voice_id_stats():
         "best_score": 0.0,
         "identified_speech_s": 0.0,
         "total_speech_s": 0.0,
+        "validated_today": 0,
+        "rejected_today": 0,
+        "pending_attachments": 0,
     }
     # Pct durée identifiée (0-100, 1 décimale) — exclut is_noise pour fiabilité
     total = result.get("total_speech_s") or 0

@@ -18,25 +18,32 @@
 {% set _storage_key = storage_key | default('em2:stats:default') %}
 {% set _default_preset = default_preset | default('validation') %}
 
-{# Bibliothèque de stats (miroir du STAT_LIBRARY du proto). Peut être remplacée par une injection Jinja #}
+{# Bibliothèque de stats (miroir du STAT_LIBRARY du proto). Peut être remplacée par une injection Jinja.
+
+   Les 'value' ci-dessous ne sont que l'état AVANT le remplissage par l'API : elles
+   doivent rester neutres ('—'). Elles contenaient des chiffres de maquette ('62/114',
+   '84' validés, '+12% vs hier', '58' %…) qui restaient affichés tels quels dès qu'une
+   carte n'était pas rafraîchie par la page — l'utilisateur lisait des statistiques
+   purement inventées. Ne jamais y remettre de valeur plausible. #}
 {% set stat_library = stats_library_js | default({
-  'persons_total':    {'label': 'Personnes',          'value': '62/114', 'unit': '',  'sub': 'validées',        'tone': '',       'module': 'voice'},
-  'speakers_total':   {'label': 'Speakers',           'value': '1 187',  'unit': '',  'sub': '/ 8 465',         'tone': '',       'module': 'voice'},
-  'candidates':       {'label': 'Candidats',          'value': '1 299',  'unit': '',  'sub': 'en attente',      'tone': 'accent', 'module': 'voice'},
-  'best_score':       {'label': 'Meilleur score',     'value': '58',     'unit': '%', 'sub': 'du lot',          'tone': '',       'module': 'voice'},
-  'validated_today':  {'label': "Validés aujourd'hui",'value': '84',     'unit': '',  'sub': '+12% vs hier',    'tone': 'ok',     'module': 'voice'},
-  'rejected_today':   {'label': "Rejetés aujourd'hui",'value': '19',     'unit': '',  'sub': '',                'tone': '',       'module': 'voice'},
+  'persons_total':    {'label': 'Personnes',          'value': '—',      'unit': '',  'sub': 'validées',        'tone': '',       'module': 'voice'},
+  'speakers_total':   {'label': 'Speakers',           'value': '—',      'unit': '',  'sub': '',                'tone': '',       'module': 'voice'},
+  'candidates':       {'label': 'Candidats',          'value': '—',      'unit': '',  'sub': 'en attente',      'tone': 'accent', 'module': 'voice'},
+  'best_score':       {'label': 'Meilleur score',     'value': '—',      'unit': '%', 'sub': 'du lot',          'tone': '',       'module': 'voice'},
+  'validated_today':  {'label': "Validés aujourd'hui",'value': '—',      'unit': '',  'sub': '',                'tone': 'ok',     'module': 'voice'},
+  'rejected_today':   {'label': "Rejetés aujourd'hui",'value': '—',      'unit': '',  'sub': '',                'tone': '',       'module': 'voice'},
   'files_total':      {'label': 'Fichiers',           'value': '412',    'unit': '',  'sub': 'traités',         'tone': '',       'module': 'text'},
   'hours_video':      {'label': 'Heures vidéo',       'value': '87,4',   'unit': 'h', 'sub': '',                'tone': '',       'module': 'time'},
   'ocr_coverage':     {'label': 'Couverture OCR',     'value': '12',     'unit': '%', 'sub': 'en cours',        'tone': '',       'module': 'vision'},
   'narratives':       {'label': 'Clips narratifs',    'value': '214',    'unit': '',  'sub': '32 prêts',        'tone': 'info',   'module': 'narration'},
   'avg_score':        {'label': 'Durée identifiée',   'value': '—',      'unit': '%', 'sub': 'du total',        'tone': 'accent', 'module': 'voice'},
   'multi_candidates': {'label': 'Conflits',           'value': '38',     'unit': '',  'sub': 'à arbitrer',      'tone': 'warn',   'module': ''},
+  'pending_attachments': {'label': 'À confirmer',     'value': '—',      'unit': '',  'sub': 'rattachements',   'tone': 'accent', 'module': 'voice'},
 }, true) %}
 
 {% set stats_presets = {
   'production': {'label': 'Production', 'ids': ['files_total', 'hours_video', 'persons_total', 'candidates']},
-  'validation': {'label': 'Validation', 'ids': ['persons_total', 'avg_score', 'validated_today', 'rejected_today', 'best_score']},
+  'validation': {'label': 'Validation', 'ids': ['persons_total', 'avg_score', 'pending_attachments', 'validated_today', 'best_score']},
   'export':     {'label': 'Export',     'ids': ['narratives', 'hours_video', 'persons_total', 'ocr_coverage']},
 } %}
 
