@@ -453,6 +453,25 @@ def _clear_speakers_from_person(conn, cluster_id: int) -> int:
     return cur.rowcount
 
 
+# ============================================================================
+# ⚠️ PIÈGE À CONNAÎTRE — JAMAIS D'APOSTROPHE DANS UN COMMENTAIRE SQL
+#
+# `editmind_client.db._convert_sql()` traduit les placeholders `?` en `%s` en
+# suivant l'état « dans une chaîne / hors chaîne » à coups de bascule sur chaque
+# caractère `'`. Il ne connaît PAS les commentaires `--`. Une apostrophe française
+# isolée dans un commentaire (« qui n'ont pas ») fait donc croire au convertisseur
+# qu'une chaîne est ouverte : tous les `?` suivants restent tels quels, et la
+# requête part en erreur de syntaxe côté PostgreSQL, très loin de la vraie cause.
+#
+# Symptôme observé : `syntax error at or near "OFFSET"` sur un `LIMIT ? OFFSET ?`
+# parfaitement valide, à cause d'un commentaire situé 20 lignes plus haut.
+#
+# Règle : écrire les commentaires SQL sans apostrophe (« qui nont pas » -> tourner
+# la phrase autrement). Le vrai correctif serait d'apprendre les commentaires à
+# `_convert_sql`, mais cela touche le paquet partagé `editmind_client` — à traiter
+# séparément.
+# ============================================================================
+
 def _parse_embedding(emb):
     """pgvector rend parfois une chaîne '[0.1,0.2,…]', parfois déjà une liste."""
     if isinstance(emb, str):
@@ -1216,10 +1235,10 @@ def voice_id_stats():
                     WHERE person_id IS NOT NULL AND NOT is_noise) as identified_speech_s,
                 (SELECT COALESCE(SUM(total_speech_s), 0) FROM speakers
                     WHERE NOT is_noise) as total_speech_s,
-                -- Activité du jour. Ces deux champs étaient LUS par l'interface mais
-                -- n'existaient pas ici : les cartes affichaient « — » à côté d'un
-                -- « +12% vs hier » codé en dur dans _stats_bar.html. Données réelles
-                -- désormais, et le sous-titre inventé a été retiré du gabarit.
+                -- ATTENTION : aucune apostrophe dans les commentaires SQL (voir la
+                -- note plus haut dans ce fichier). Activité du jour : ces deux
+                -- champs étaient lus par le front mais absents ici, les cartes
+                -- affichaient donc un tiret sous un « +12% vs hier » codé en dur.
                 (SELECT COUNT(*) FROM speakers
                     WHERE human_confirmed_at::date = CURRENT_DATE) as validated_today,
                 (SELECT COUNT(*) FROM speaker_candidates
@@ -1278,10 +1297,12 @@ def voice_id_persons_summary(
                     WHERE sc.person_id = p.id AND sc.status = 'suggested') as best_purity,
                    (SELECT COALESCE(SUM(s.total_speech_s), 0) FROM speakers s
                     WHERE s.person_id = p.id) as total_speech_s,
-                   -- Voix rattachées automatiquement par la Phase A du regroupement à
-                   -- un cluster déjà validé pour cette personne, mais qui n'ont PAS
-                   -- reçu son identité : la machine ne valide jamais toute seule
-                   -- (règle P0-2). Elles attendent une confirmation humaine.
+                   -- Voix rattachées automatiquement par la Phase A du regroupement a
+                   -- un cluster deja valide pour cette personne, mais sans identite
+                   -- posee : la machine ne valide jamais seule (regle P0-2). Elles
+                   -- attendent une confirmation humaine.
+                   -- ATTENTION : aucune apostrophe ici, elle casserait la conversion
+                   -- des placeholders (voir la note en tete de ce fichier).
                    (SELECT COUNT(*) FROM speaker_cluster_members scm
                     JOIN speaker_clusters c ON c.id = scm.cluster_id
                     JOIN speakers s2 ON s2.id = scm.speaker_id
@@ -1980,7 +2001,7 @@ def voice_id_validate_and_refresh(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_validate_and_refresh")
+        outcome = _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_validate_and_refresh")
         conn.execute(
             "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
         )
@@ -2056,6 +2077,10 @@ def voice_id_validate_and_refresh(payload: dict = Body(...)):
         "person_id": person_id,
         "remaining_candidates": remaining,
         "candidates": result,
+        # Permet à l'interface d'annoncer l'ampleur réelle du geste : valider une
+        # voix valide tout son groupe, ce qui peut identifier plusieurs dizaines
+        # de voix d'un coup.
+        "assignment": outcome,
     }
 
 
@@ -2599,6 +2624,9 @@ def voice_id_unknown_speakers(
                 s.id as speaker_id,
                 s.speaker_label,
                 s.total_speech_s,
+                -- Lu par le mode fichier de voice_persons (badge de pureté) mais
+                -- absent d'ici : le badge n'était jamais affiché.
+                s.purity_pct,
                 s.acoustic_embedding IS NOT NULL as has_embedding,
                 f.id as file_id,
                 f.filename,

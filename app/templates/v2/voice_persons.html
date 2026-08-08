@@ -65,8 +65,8 @@
 
           <div class="vp-threshold-row" title="Filtre par pureté temporelle : pourcentage de temps où le speaker parle SEUL (sans chevauchement avec d'autres voix). 100% = voix isolée, 0% = aucune contrainte.">
             <span class="vp-threshold-label">Pureté</span>
-            <input id="vp-purity" class="vp-threshold-input" type="range" min="0" max="100" step="1" value="100" aria-label="Seuil de pureté temporelle">
-            <span class="vp-threshold-value v2-mono v2-tnum" id="vp-purity-val">100%</span>
+            <input id="vp-purity" class="vp-threshold-input" type="range" min="0" max="100" step="1" value="0" aria-label="Seuil de pureté temporelle">
+            <span class="vp-threshold-value v2-mono v2-tnum" id="vp-purity-val">0%</span>
           </div>
 
           <div class="vp-sort-row">
@@ -124,17 +124,47 @@
     rawCandidates: [],    // candidats bruts récupérés de l'API
     currentIdx: 0,        // index du candidat en focus
     threshold: 50,        // 0..100 (%) — défaut modifié session 19
-    purity: 100,          // 0..100 (%) — filtre pureté temporelle (défaut 100% : segments solo stricts)
+    // Filtre de pureté temporelle (part de parole SANS chevauchement avec une autre
+    // voix). Défaut ramené de 100 à 0 : à 100 il ne restait que 18 candidats sur 214
+    // (mesuré en production), dont 125 parfaitement exploitables entre 70 et 99 %
+    // étaient masqués d'office — la page paraissait vide sans expliquer pourquoi.
+    // Principe retenu : rien n'est masqué par défaut, l'utilisateur resserre s'il veut.
+    purity: 0,
     sortBy: 'vocal',      // 'composite' | 'vocal' — défaut modifié session 19
+    // NOTE (code mort préexistant, laissé en place volontairement) : `decisions` est
+    // écrit par les 4 actions puis lu en 506 pour poser .is-validated / .is-rejected,
+    // mais chaque action retire immédiatement le candidat de la file — la classe
+    // n'est donc jamais appliquée. À trancher séparément (retirer l'état + les
+    // classes CSS, ou faire persister la carte le temps de l'animation).
     decisions: {},        // { speaker_id: 'yes' | 'no' | 'noise' | 'reassign' }
     reassignOpen: null,   // speaker_id en cours de reassign, ou null
+    busy: false,          // garde anti-double-soumission
     // Feature 1 — mode fichier
     mode: 'person',           // 'person' | 'file'
-    fileSearchQuery: '',      // texte brut du champ #vp-file-search
+    fileSearchQuery: '',      // texte brut du champ #vp-file-search (écrit, jamais relu)
     fileSpeakers: [],         // résultats /api/voice-id/unknown-speakers
     selectedSpeakerId: null,  // speaker sélectionné en mode fichier
     speakerData: null,        // payload /api/voice-id/speaker/{id}/candidates
+    personBeforeFileMode: null, // personne à restaurer en quittant le mode fichier
+    // Feature — rattachements automatiques du regroupement en attente de confirmation
+    attachments: [],          // /voice-id/person/{id}/pending-attachments
+    attachIdx: 0,
+    view: 'candidates',       // 'candidates' | 'attachments'
   };
+
+  /** Empêche deux actions concurrentes : les boutons n'étaient pas désactivés
+   *  pendant l'appel réseau, et `slideOutThen` déclenche un délai de 300 ms —
+   *  deux clics rapides agissaient sur des index déjà décalés. */
+  async function withBusy(fn) {
+    if (state.busy) return;
+    state.busy = true;
+    document.querySelectorAll('.vp-actions button, .vp-alt-pill').forEach((b) => { b.disabled = true; });
+    try {
+      await fn();
+    } finally {
+      state.busy = false;
+    }
+  }
 
   let fileSearchDebounce = null;
 
@@ -168,7 +198,7 @@
   async function loadStatsBar() {
     try {
       const data = await apiGet('/api/voice-id/stats');
-      syncStatCard('persons_total',   `${data.identified_persons || 0}/${data.total_persons || state.persons.length || 114}`, null);
+      syncStatCard('persons_total',   `${data.identified_persons || 0}/${data.total_persons ?? '—'}`, null);
       syncStatCard('speakers_total',  String(data.identified_speakers || 0),
                    `/ ${(data.identified_speakers || 0) + (data.unidentified_speakers || 0)}`);
       syncStatCard('candidates',      String(data.pending_candidates || 0), null);
@@ -182,7 +212,8 @@
       syncStatCard('avg_score',
                    String(pct),
                    totSec > 0 ? `${toH(idSec)} / ${toH(totSec)}` : null);
-      syncStatCard('validated_today', String(data.validated_today != null ? data.validated_today : '—'), null);
+      syncStatCard('validated_today', String(data.validated_today ?? '—'), null);
+      syncStatCard('pending_attachments', String(data.pending_attachments ?? '—'), null);
       syncStatCard('rejected_today',  String(data.rejected_today  != null ? data.rejected_today  : '—'), null);
     } catch (e) {
       console.error('loadStatsBar failed', e);
@@ -309,11 +340,18 @@
     }
 
     if (filtered.length === 0) {
+      // Le message doit nommer TOUTES les causes de masquage : il ne parlait que du
+      // seuil, alors que le filtre de pureté masquait à lui seul 92 % des candidats.
+      const causes = [];
+      if (state.threshold > 0) causes.push(`un score sous ${state.threshold}%`);
+      if (state.purity > 0) causes.push(`une pureté sous ${state.purity}%`);
       const msg = searchRaw.length > 0
         ? `Aucune personne pour « ${escapeHtml(searchRaw)} »`
-        : `Aucune personne au-dessus de ${state.threshold}%`;
-      const reset = searchRaw.length === 0
-        ? `<button class="vp-empty-btn" id="vp-reset-threshold">Réinitialiser le seuil</button>`
+        : (causes.length
+            ? `Aucune personne ne passe les filtres — sont masquées celles n'ayant que des candidats avec ${causes.join(' ou ')}.`
+            : `Aucune personne n'a de candidat à examiner.`);
+      const reset = (searchRaw.length === 0 && causes.length)
+        ? `<button class="vp-empty-btn" id="vp-reset-threshold">Tout afficher (seuil et pureté à 0%)</button>`
         : '';
       listEl.innerHTML = `<div class="vp-empty">${msg}<br>${reset}</div>`;
       const btn = el('vp-reset-threshold');
@@ -321,7 +359,11 @@
         state.threshold = 0;
         el('vp-threshold').value = 0;
         el('vp-threshold-val').textContent = '0%';
+        state.purity = 0;
+        const p = el('vp-purity');
+        if (p) { p.value = 0; el('vp-purity-val').textContent = '0%'; }
         renderPersonsList();
+        if (state.selectedId) { applySortAndFilter(); state.currentIdx = 0; renderRightPanel(); }
       });
       return;
     }
@@ -815,12 +857,20 @@
     setTimeout(cb, 300);
   }
 
+  // Valider et Rejeter sont les gestes NOMINAUX, répétés des centaines de fois :
+  // pas de confirmation, elle rendrait le flux inutilisable, et les deux se
+  // défont depuis la page Erreurs. En revanche « Bruit » et les réattributions
+  // sont protégés (voir plus bas) : ils sont rares, et bien plus coûteux à défaire.
   async function handleValidate(c) {
+    await withBusy(async () => {
     try {
       const data = await apiPost('/api/voice-id/validate-and-refresh', {
         speaker_id: c.speaker_id,
         person_id: state.selectedId,
-        min_score: state.threshold / 100,
+        // Toujours 0 : la réponse REMPLACE rawCandidates, donc envoyer le seuil
+        // courant amputait définitivement la liste — rebaisser le curseur ne
+        // faisait jamais réapparaître les candidats. Le filtrage reste client.
+        min_score: 0,
       });
       state.decisions[c.speaker_id] = 'yes';
       slideOutThen(() => {
@@ -839,14 +889,20 @@
         renderRightPanel();
         loadStatsBar();
       });
-      showToast(`Validé comme ${(state.personData && state.personData.name) || 'cette personne'}`, 'ok');
+      // Valider une voix valide TOUT son groupe : on le dit, sinon l'ampleur du
+      // geste reste invisible.
+      const n = data.assignment && data.assignment.speakers_updated;
+      const who = (state.personData && state.personData.name) || 'cette personne';
+      showToast(n > 1 ? `${n} voix identifiées comme ${who} (groupe entier)` : `Validé comme ${who}`, 'ok');
     } catch (e) {
       console.error('validate failed', e);
       showToast('Erreur lors de la validation', 'err');
     }
+    });
   }
 
   async function handleReject(c) {
+    await withBusy(async () => {
     try {
       await apiPost('/api/voice-id/reject', {
         speaker_id: c.speaker_id,
@@ -863,9 +919,20 @@
       console.error('reject failed', e);
       showToast('Erreur lors du rejet', 'err');
     }
+    });
   }
 
   async function handleNoise(c) {
+    // Destructif et peu réversible : is_noise=TRUE, identité effacée, TOUS les
+    // candidats en attente de cette voix rejetés. Confirmation obligatoire.
+    const ok = await window.v2.confirm({
+      title: 'Marquer cette voix comme bruit ?',
+      message: 'Elle sera exclue de toute identification (musique, foule, silence…), son identité éventuelle sera effacée et ses autres candidatures rejetées.',
+      confirmLabel: 'Marquer comme bruit',
+      danger: true,
+    });
+    if (!ok) return;
+    await withBusy(async () => {
     try {
       await apiPost('/api/voice-id/mark-as-noise', {
         speaker_id: c.speaker_id,
@@ -881,6 +948,7 @@
       console.error('noise failed', e);
       showToast('Erreur marquage bruit', 'err');
     }
+    });
   }
 
   function removeCandidateLocal(speakerId) {
@@ -910,7 +978,11 @@
   function toggleReassign(c) {
     const panel = el('vp-reassign-panel');
     if (!panel) return;
-    if (state.reassignOpen === c.speaker_id) {
+    // On se fie à l'état RÉEL du panneau, pas à `state.reassignOpen` : la barre
+    // d'actions est réécrite à chaque rendu, ce qui recrée un panneau `hidden`
+    // alors que l'état gardait l'ancien speaker_id — le premier clic tombait
+    // dans la branche « refermer » et ne faisait rien de visible. Il en fallait deux.
+    if (!panel.hidden && state.reassignOpen === c.speaker_id) {
       panel.hidden = true;
       state.reassignOpen = null;
       return;
@@ -981,18 +1053,30 @@
   }
 
   async function handleReassign(c, newPersonId) {
+    const foundPerson = state.persons.find(p => p.id === newPersonId);
+    const targetName = (foundPerson && foundPerson.name) || 'cette personne';
+
+    // Attribuer une voix à quelqu'un d'autre en UN clic (pastille de suggestion)
+    // est trop facile à déclencher par erreur : on confirme.
+    const ok = await window.v2.confirm({
+      title: `Attribuer cette voix à ${targetName} ?`,
+      message: 'Si son groupe est déjà validé au nom de quelqu\'un d\'autre, seule cette voix est déplacée — le groupe reste intact.',
+      confirmLabel: 'Attribuer',
+    });
+    if (!ok) return;
+
+    await withBusy(async () => {
     try {
-      await apiPost('/api/voice-id/reject', {
-        speaker_id: c.speaker_id,
-        person_id: state.selectedId,
-      });
-      const data = await apiPost('/api/voice-id/assign-speaker', {
+      // Un seul appel, une seule transaction côté serveur. Avant : `reject` PUIS
+      // `assign-speaker` — si le second échouait, le candidat restait rejeté sans
+      // avoir été réattribué. C'est précisément l'antipattern que
+      // /voice-id/errors/reassign a été créé pour supprimer.
+      const data = await apiPost('/api/voice-id/errors/reassign', {
         speaker_id: c.speaker_id,
         person_id: newPersonId,
       });
       state.decisions[c.speaker_id] = 'reassign';
-      const foundPerson = state.persons.find(p => p.id === newPersonId);
-      const newPersonName = (data && data.person_name) || (foundPerson && foundPerson.name) || 'personne';
+      const newPersonName = (data && data.person_name) || targetName;
 
       const panel = el('vp-reassign-panel');
       if (panel) panel.hidden = true;
@@ -1003,11 +1087,15 @@
         renderRightPanel();
         loadStatsBar();
       });
-      showToast(`Réassigné à ${newPersonName}`, 'ok');
+      const detached = data && data.assignment && data.assignment.mode === 'detached_from_cluster';
+      showToast(detached
+        ? `Attribué à ${newPersonName} (voix détachée de son groupe)`
+        : `Attribué à ${newPersonName}`, 'ok');
     } catch (e) {
       console.error('reassign failed', e);
       showToast(e.message || 'Erreur réassignation', 'err');
     }
+    });
   }
 
   // ===================================================================
@@ -1052,7 +1140,11 @@
       const dur = s.total_speech_s != null ? Number(s.total_speech_s).toFixed(1) + 's' : '?';
       const purity = s.purity_pct != null ? Math.round(Number(s.purity_pct)) + '%' : null;
       const nCands = s.n_candidates != null ? s.n_candidates : (Array.isArray(s.candidates) ? s.candidates.length : null);
-      const bestName = (s.best_candidate && s.best_candidate.name) || s.best_match_name || null;
+      // Le champ réel renvoyé par /voice-id/unknown-speakers est
+      // `best_candidate_person_name` : les deux noms lus auparavant
+      // (`best_candidate.name`, `best_match_name`) n'existaient pas, donc le nom du
+      // meilleur candidat n'était jamais affiché.
+      const bestName = s.best_candidate_person_name || null;
       const purityHtml = purity != null ? `<span class="vp-file-row-badge">${escapeHtml(purity)}</span>` : '';
       const candsHtml = nCands != null ? `<span class="v2-mono v2-tnum">${nCands}</span> cand.` : '';
       const bestHtml = bestName ? `· <span>${escapeHtml(bestName)}</span>` : '';
@@ -1335,6 +1427,11 @@
 
   function enterFileMode() {
     state.mode = 'file';
+    // La personne sélectionnée est MÉMORISÉE au lieu d'être effacée : sans ça,
+    // `exitFileMode` ne pouvait jamais la restaurer (son test `if (state.selectedId)`
+    // était toujours faux), et vider le champ de recherche renvoyait
+    // systématiquement à l'écran d'accueil, perdant le travail en cours.
+    state.personBeforeFileMode = state.selectedId;
     state.selectedId = null;
     state.personData = null;
     state.selectedSpeakerId = null;
@@ -1347,9 +1444,11 @@
     state.fileSpeakers = [];
     state.selectedSpeakerId = null;
     state.speakerData = null;
+    const previous = state.personBeforeFileMode;
+    state.personBeforeFileMode = null;
     renderPersonsList();
-    if (state.selectedId) {
-      // re-render right panel if a person was selected before
+    if (previous) {
+      selectPerson(previous);   // restaure la personne et son panneau de droite
     } else {
       el('vp-right').innerHTML = '<div class="v2-card" style="padding:40px; text-align:center;"><div style="font-size:15px; color: var(--text-2);">Sélectionnez une personne pour commencer</div></div>';
     }
@@ -1381,14 +1480,20 @@
   // Init
   // ===================================================================
   document.addEventListener('DOMContentLoaded', () => {
+    // Les trois contrôles ci-dessous ne concernent QUE le mode personne. Sans le
+    // garde `state.mode === 'file'`, ils appelaient renderPersonsList() et
+    // écrasaient la liste des résultats de recherche fichier par la liste des
+    // personnes — la sélection en cours était perdue à chaque mouvement de curseur.
+    const inPersonMode = () => state.mode !== 'file';
+
     const thr = el('vp-threshold');
     thr.addEventListener('input', () => {
       state.threshold = parseInt(thr.value, 10) || 0;
       el('vp-threshold-val').textContent = state.threshold + '%';
-      renderPersonsList();
+      if (inPersonMode()) renderPersonsList();
     });
     thr.addEventListener('change', () => {
-      if (state.selectedId) {
+      if (inPersonMode() && state.selectedId) {
         applySortAndFilter();
         state.currentIdx = 0;
         renderRightPanel();
@@ -1401,10 +1506,10 @@
       pur.addEventListener('input', () => {
         state.purity = parseInt(pur.value, 10) || 0;
         el('vp-purity-val').textContent = state.purity + '%';
-        renderPersonsList();
+        if (inPersonMode()) renderPersonsList();
       });
       pur.addEventListener('change', () => {
-        if (state.selectedId) {
+        if (inPersonMode() && state.selectedId) {
           applySortAndFilter();
           state.currentIdx = 0;
           renderRightPanel();
@@ -1422,6 +1527,7 @@
           b.classList.toggle('is-active', active);
           b.setAttribute('aria-selected', active ? 'true' : 'false');
         });
+        if (!inPersonMode()) return;
         renderPersonsList();
         if (state.selectedId) {
           applySortAndFilter();
