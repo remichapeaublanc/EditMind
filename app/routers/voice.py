@@ -453,6 +453,147 @@ def _clear_speakers_from_person(conn, cluster_id: int) -> int:
     return cur.rowcount
 
 
+def _parse_embedding(emb):
+    """pgvector rend parfois une chaîne '[0.1,0.2,…]', parfois déjà une liste."""
+    if isinstance(emb, str):
+        return [float(x) for x in emb.strip("[]").split(",")]
+    return emb
+
+
+def _recompute_cluster_metadata(conn, cluster_id: int) -> None:
+    """Recalcule les métadonnées d'un cluster dont la composition a changé.
+
+    Même convention que `scripts/voice/ingest_diar.py` en fin de Phase A : centroïde
+    = moyenne des embeddings pondérée par le temps de parole (+1.0 pour qu'un
+    speaker muet pèse quand même), normalisée L2 ; `avg_intra_similarity` = cosinus
+    moyen des membres à ce centroïde. C'est la convention propre à
+    `speaker_clusters.centroid`, à ne pas confondre avec `persons.voice_centroid`
+    qui est un medoid (règle P0-2).
+
+    Un cluster devenu vide est laissé intact : c'est à l'appelant de décider de son
+    sort, pas à une fonction de recalcul.
+    """
+    members = conn.execute("""
+        SELECT s.id AS speaker_id, s.acoustic_embedding, s.total_speech_s, s.file_id
+        FROM speaker_cluster_members scm
+        JOIN speakers s ON s.id = scm.speaker_id
+        WHERE scm.cluster_id = ? AND s.acoustic_embedding IS NOT NULL
+    """, (cluster_id,)).fetchall()
+    if not members:
+        return
+
+    embeddings = [_parse_embedding(m["acoustic_embedding"]) for m in members]
+    weights = [(m["total_speech_s"] or 0.0) + 1.0 for m in members]
+    total_w = sum(weights)
+    dim = len(embeddings[0])
+    centroid = [
+        sum(embeddings[j][i] * weights[j] for j in range(len(embeddings))) / total_w
+        for i in range(dim)
+    ]
+    norm = sum(x * x for x in centroid) ** 0.5
+    if norm > 1e-8:
+        centroid = [x / norm for x in centroid]
+
+    sims = []
+    for emb in embeddings:
+        dot = sum(a * b for a, b in zip(emb, centroid))
+        norm_e = sum(x * x for x in emb) ** 0.5
+        sims.append(dot / norm_e if norm_e > 1e-8 else 0.0)
+    avg_sim = sum(sims) / len(sims)
+
+    conn.execute("""
+        UPDATE speaker_clusters
+        SET n_speakers = ?, n_files = ?, total_speech_s = ?, centroid = ?,
+            avg_intra_similarity = ?, updated_at = NOW()
+        WHERE id = ?
+    """, (
+        len(members),
+        len(set(m["file_id"] for m in members)),
+        sum(m["total_speech_s"] or 0.0 for m in members),
+        centroid,
+        avg_sim,
+        cluster_id,
+    ))
+
+    for m, sim in zip(members, sims):
+        conn.execute(
+            "UPDATE speaker_cluster_members SET similarity_to_centroid = ? WHERE speaker_id = ?",
+            (sim, m["speaker_id"]),
+        )
+
+
+def _assign_speaker_identity(conn, speaker_id: int, person_id: int, source: str) -> dict:
+    """Pose l'identité d'UNE voix, sans jamais écraser un regroupement déjà validé.
+
+    Les endpoints qui agissent au niveau d'un speaker (`voice_id_validate`,
+    `validate_and_refresh`, `assign_speaker`, `errors/reassign`, `create_person`)
+    appelaient tous `_apply_person_to_cluster` dès que la voix appartenait à un
+    cluster — sans regarder à qui ce cluster appartenait. Conséquence : attribuer
+    une voix à Marie réattribuait TOUT le cluster validé du Participant A à Marie, voix
+    humainement confirmées comprises. C'est précisément la corruption que le lot 2
+    devait éliminer, réintroduite par la porte de derrière.
+
+    Trois cas, dans cet ordre :
+      1. La voix n'appartient à aucun cluster → on l'identifie seule.
+      2. Son cluster est 'pending' (aucune décision humaine dessus) → on valide TOUT
+         le cluster via la porte unique. C'est le levier d'échelle du produit :
+         valider une voix identifie tout son groupe. Comportement historique
+         préservé, c'est le cas nominal.
+      3. Son cluster porte déjà une décision (validated/incertain/rejected) pour
+         une AUTRE personne — ou pour personne → on ne touche pas au cluster. On
+         détache la voix, on l'identifie seule, et on recalcule les métadonnées du
+         cluster d'origine. Décision produit actée avec Rémi : « cette voix-là n'est
+         pas Allan, c'est Marie » ne doit jamais défaire le groupe du Participant A.
+
+    Retourne un dict décrivant ce qui a été fait, pour que l'appelant puisse en
+    informer l'utilisateur.
+    """
+    row = conn.execute("""
+        SELECT scm.cluster_id, sc.status, sc.person_id
+        FROM speaker_cluster_members scm
+        JOIN speaker_clusters sc ON sc.id = scm.cluster_id
+        WHERE scm.speaker_id = ?
+    """, (speaker_id,)).fetchone()
+
+    def _identify_alone():
+        conn.execute("""
+            UPDATE speakers
+            SET person_id = ?, human_confirmed_at = NOW(), updated_at = NOW()
+            WHERE id = ?
+        """, (person_id, speaker_id))
+        _schedule_person_consolidation(person_id, source)
+
+    # Cas 1 — voix orpheline
+    if not row:
+        _identify_alone()
+        return {"mode": "speaker_only", "cluster_id": None, "speakers_updated": 1}
+
+    cluster_id = row["cluster_id"]
+
+    # Cas 2 — cluster jamais tranché : on valide tout le groupe (cas nominal)
+    if row["status"] == "pending":
+        n = _apply_person_to_cluster(conn, cluster_id, person_id, source=source)
+        return {"mode": "whole_cluster", "cluster_id": cluster_id, "speakers_updated": n}
+
+    # Cluster déjà tranché pour CETTE personne : rien à défaire, on aligne la voix.
+    if row["person_id"] == person_id:
+        _identify_alone()
+        return {"mode": "speaker_only", "cluster_id": cluster_id, "speakers_updated": 1}
+
+    # Cas 3 — cluster tranché pour quelqu'un d'autre : on détache au lieu d'écraser
+    conn.execute("DELETE FROM speaker_cluster_members WHERE speaker_id = ?", (speaker_id,))
+    _identify_alone()
+    _recompute_cluster_metadata(conn, cluster_id)
+    if row["person_id"] is not None:
+        _schedule_person_consolidation(row["person_id"], source)
+    return {
+        "mode": "detached_from_cluster",
+        "cluster_id": cluster_id,
+        "previous_cluster_person_id": row["person_id"],
+        "speakers_updated": 1,
+    }
+
+
 def _cosine_sim(a, b):
     dot = sum(x * y for x, y in zip(a, b))
     na = sum(x * x for x in a) ** 0.5
@@ -1281,25 +1422,10 @@ def voice_id_validate(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        cluster_row = conn.execute(
-            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id]
-        ).fetchone()
-
-        if cluster_row:
-            # Porte unique : valider ce speaker valide TOUT son cluster.
-            _apply_person_to_cluster(conn, cluster_row["cluster_id"], person_id, source="voice_id_validate")
-            conn.execute(
-                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
-            )
-        else:
-            # Speaker orphelin (n'appartient à aucun cluster) : fallback sûr sur
-            # l'ancien comportement, qui identifie uniquement le speaker isolé.
-            conn.execute("""
-                UPDATE speakers
-                SET person_id = ?, identification_method = 'voice_id_composite',
-                    human_confirmed_at = NOW(), updated_at = NOW()
-                WHERE id = ?
-            """, [person_id, speaker_id])
+        _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_validate")
+        conn.execute(
+            "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
+        )
 
         remaining = conn.execute("""
             SELECT COUNT(*) as c FROM speaker_candidates
@@ -1653,23 +1779,10 @@ def voice_id_validate_and_refresh(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        cluster_row = conn.execute(
-            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id]
-        ).fetchone()
-        if cluster_row:
-            # Porte unique : valider ce speaker valide TOUT son cluster.
-            _apply_person_to_cluster(conn, cluster_row["cluster_id"], person_id, source="voice_id_validate_and_refresh")
-            conn.execute(
-                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
-            )
-        else:
-            # Speaker orphelin (aucun cluster) : fallback sûr, identifie seulement ce speaker.
-            conn.execute("""
-                UPDATE speakers
-                SET person_id = ?, identification_method = 'voice_id_composite',
-                    human_confirmed_at = NOW(), updated_at = NOW()
-                WHERE id = ?
-            """, [person_id, speaker_id])
+        _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_validate_and_refresh")
+        conn.execute(
+            "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
+        )
 
         # Fetch refreshed candidates for this person (full format matching /person/{id}/candidates)
         candidates = conn.execute("""
@@ -2004,29 +2117,17 @@ def voice_id_assign_speaker(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        cluster_row = conn.execute(
-            "SELECT cluster_id FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id]
-        ).fetchone()
-        if cluster_row:
-            # Porte unique : assigner ce speaker valide TOUT son cluster.
-            _apply_person_to_cluster(conn, cluster_row["cluster_id"], person_id, source="voice_id_assign_speaker")
-            conn.execute(
-                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
-            )
-        else:
-            # Speaker orphelin (aucun cluster) : fallback sûr, identifie seulement ce speaker.
-            conn.execute("""
-                UPDATE speakers
-                SET person_id = ?, identification_method = 'voice_id_composite',
-                    human_confirmed_at = NOW(), updated_at = NOW()
-                WHERE id = ?
-            """, [person_id, speaker_id])
+        outcome = _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_assign_speaker")
+        conn.execute(
+            "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?", [speaker_id]
+        )
 
     return {
         "status": "success",
         "speaker_id": speaker_id,
         "person_id": person_id,
         "person_name": person["name"],
+        "assignment": outcome,
     }
 
 
@@ -2066,11 +2167,16 @@ def voice_id_create_person(payload: dict = Body(...)):
 
         person_id = new_person["id"]
 
+        # Passe par la porte commune : avant, cet endpoint posait `person_id`
+        # directement sans toucher au cluster ni à `human_confirmed_at` — la voix
+        # devenait identifiée alors que son cluster restait 'pending' sans personne,
+        # exactement la désynchronisation que le lot 2 a éliminée partout ailleurs.
+        outcome = _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_create_person")
         conn.execute("""
             UPDATE speakers
-            SET person_id = ?, identification_method = 'voice_id_new_person', updated_at = NOW()
+            SET identification_method = 'voice_id_new_person', updated_at = NOW()
             WHERE id = ?
-        """, [person_id, speaker_id])
+        """, [speaker_id])
 
         conn.execute("""
             UPDATE speaker_candidates
@@ -2083,6 +2189,7 @@ def voice_id_create_person(payload: dict = Body(...)):
         "person_id": person_id,
         "person_name": name,
         "speaker_id": speaker_id,
+        "assignment": outcome,
     }
 
 
@@ -3089,20 +3196,11 @@ def voice_id_errors_reassign(payload: dict = Body(...)):
             WHERE speaker_id = ? AND person_id != ? AND status = 'suggested'
         """, [speaker_id, person_id])
 
-        if cluster_id:
-            _apply_person_to_cluster(conn, cluster_id, person_id, source="voice_id_errors_reassign")
-            conn.execute(
-                "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?",
-                [speaker_id],
-            )
-        else:
-            # Speaker orphelin (aucun cluster) : identifie seulement ce speaker.
-            conn.execute("""
-                UPDATE speakers
-                SET person_id = ?, identification_method = 'voice_id_composite',
-                    human_confirmed_at = NOW(), updated_at = NOW()
-                WHERE id = ?
-            """, [person_id, speaker_id])
+        outcome = _assign_speaker_identity(conn, speaker_id, person_id, source="voice_id_errors_reassign")
+        conn.execute(
+            "UPDATE speakers SET identification_method = 'voice_id_composite' WHERE id = ?",
+            [speaker_id],
+        )
 
         _schedule_person_consolidation(person_id, "voice_id_errors_reassign")
         if prev_person_id is not None and prev_person_id != person_id:
@@ -3115,6 +3213,7 @@ def voice_id_errors_reassign(payload: dict = Body(...)):
         "previous_person_name": prev_person_name,
         "person_id": person_id,
         "person_name": person["name"],
+        "assignment": outcome,
     }
 
 
