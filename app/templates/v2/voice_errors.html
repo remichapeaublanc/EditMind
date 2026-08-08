@@ -72,6 +72,10 @@
             </span>
             <input type="text" id="ve-search-input" placeholder="Filtrer par nom ou dossard…" aria-label="Filtrer par nom ou dossard">
           </label>
+          <label class="ve-ambig-filter" title="N'afficher que les rattachements ambigus (1er ≈ 2e ancrage)">
+            <input type="checkbox" id="ve-only-ambig">
+            <span>Ambigus seulement</span>
+          </label>
         </div>
         <div class="ve-list-head" id="ve-list-count">– personne</div>
         <div class="ve-list-scroll" id="ve-list" role="list">
@@ -86,6 +90,19 @@
       </div>
     </div>
 
+  </div>
+
+  {# --- Santé des données (transplanté de voice_review.html, visible dans les deux onglets) --- #}
+  <div class="v2-card" style="padding:0;">
+    <div style="padding:14px 16px; border-bottom:1px solid var(--border); display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+      <svg width="16" height="16" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="color:var(--info);" aria-hidden="true"><path d="M10 2.5 17 5v5c0 3.5-2.5 6-7 7.5C5.5 16 3 13.5 3 10V5l7-2.5Z"/><path d="m7.5 10 1.8 1.8 3.2-3.6"/></svg>
+      <span style="font-weight:600; font-size:15px;">Santé des données</span>
+      <span class="v2-hint">Invariants de cohérence posés par la refonte — chaque compteur devrait être à 0.</span>
+      <div style="flex:1;"></div>
+      <button type="button" class="v2-btn v2-btn-sm ghost" id="ve-health-refresh">Re-scan</button>
+      <button type="button" class="v2-btn v2-btn-sm danger-soft" id="ve-repair" style="display:none;">Réparer les anomalies</button>
+    </div>
+    <div id="ve-health" style="padding:16px;"></div>
   </div>
 
 </div>
@@ -110,6 +127,8 @@
     selectedFileId: null,
     fileDetail: null,          // {file, speakers}
     hideConfirmed: true,       // masquer les speakers confirmés par défaut (parité v1)
+    onlyAmbiguous: false,      // filtre d'affichage « ambigus seulement » (côté client)
+    health: null,              // /api/voice-id/data-health
     // Liste des personnes pour l'autocomplétion de réattribution. Chargée par la
     // page elle-même : la variable partagée `allPersonsCache` de voice_id_common.js
     // est déclarée en `let`, donc jamais exposée sur `window` — la recherche
@@ -291,6 +310,7 @@
       const tone = distTone(p.max_dist);
       const badges = [];
       if (nSuspects > 0) badges.push(`<span class="v2-chip danger sm" title="Suspects avec pureté ≥ 70% : vraies anomalies probables">${nSuspects} suspect${nSuspects > 1 ? 's' : ''}</span>`);
+      if (p.n_ambiguous > 0) badges.push(`<span class="v2-chip warn sm" title="Rattachements ambigus du clustering (1er≈2e ancrage)">⚠ ${p.n_ambiguous}</span>`);
       if (p.n_confirmed > 0) badges.push(`<span class="v2-chip ok sm">✓ ${p.n_confirmed}</span>`);
       if (tone) badges.push(`<span class="v2-chip ${tone} sm">${Math.round((p.max_dist || 0) * 100)}%</span>`);
       return `
@@ -318,7 +338,7 @@
   async function loadPersonDetail(personId) {
     window.v2.loading(el('ve-right'), 'Chargement des speakers…');
     try {
-      const data = await apiGet(`/api/voice-id/errors/person/${personId}`);
+      const data = await apiGet(`/api/voice-id/errors/person/${personId}?ambiguity_gap=0.05`);
       state.personDetail = data;
       renderRightPanel();
     } catch (e) {
@@ -414,7 +434,19 @@
     const person = data.person;
     const speakers = data.speakers || [];
     const nConfirmed = speakers.filter((s) => !!s.human_confirmed_at).length;
-    const visible = state.hideConfirmed ? speakers.filter((s) => !s.human_confirmed_at) : speakers;
+    const nAmbig = speakers.filter((s) => s.ambiguous).length;
+    // Filtre et tri (purement côté client) : d'abord les ambigus, puis les
+    // non-confirmés par distance, enfin les confirmés.
+    let visible = speakers.slice();
+    if (state.onlyAmbiguous) visible = visible.filter((s) => s.ambiguous);
+    visible.sort((a, b) => {
+      const aAmb = a.ambiguous ? 1 : 0, bAmb = b.ambiguous ? 1 : 0;
+      if (aAmb !== bAmb) return bAmb - aAmb;
+      const aConf = a.human_confirmed_at ? 1 : 0, bConf = b.human_confirmed_at ? 1 : 0;
+      if (aConf !== bConf) return aConf - bConf;
+      return (b.cosine_dist || 0) - (a.cosine_dist || 0);
+    });
+    if (state.hideConfirmed) visible = visible.filter((s) => !s.human_confirmed_at);
 
     right.innerHTML = `
       <div class="v2-card ve-header-card">
@@ -423,6 +455,7 @@
           <div class="ve-header-stats">
             ${person.n_speakers} speaker${person.n_speakers > 1 ? 's' : ''} · distance moyenne
             ${person.avg_dist != null ? Math.round(person.avg_dist * 100) + '%' : '—'}
+            ${nAmbig > 0 ? ` · <span style="color:var(--warn);">⚠ ${nAmbig} ambigu${nAmbig > 1 ? 's' : ''}</span>` : ''}
             ${nConfirmed > 0 ? ` · <span class="ve-stat-ok">✓ ${nConfirmed} confirmé${nConfirmed > 1 ? 's' : ''}</span>` : ''}
           </div>
         </div>
@@ -439,7 +472,7 @@
       return;
     }
     if (visible.length === 0) {
-      window.v2.empty(cardsEl, 'Tous les speakers sont confirmés.');
+      window.v2.empty(cardsEl, state.onlyAmbiguous ? 'Aucun rattachement ambigu pour cette personne.' : 'Tous les speakers sont confirmés.');
       return;
     }
     cardsEl.innerHTML = visible.map((s) => renderSpeakerCard(s, { context: 'person' })).join('');
@@ -503,8 +536,11 @@
     let cardClasses = 'v2-card ve-card';
     if (isConfirmed) cardClasses += ' is-confirmed';
     else if ((isFile && s.cosine_dist != null && s.cosine_dist > 0.35) || level === 'high') cardClasses += ' is-suspect';
+    if (s.ambiguous) cardClasses += ' is-ambiguous';
 
     const confirmBadge = isConfirmed ? '<span class="v2-chip ok sm">✓ Confirmé</span>' : '';
+    const ambigBadge = s.ambiguous
+      ? '<span class="v2-chip warn sm" title="Rattachement ambigu du clustering : le 1er et le 2e meilleur ancrage étaient presque aussi proches">⚠ AMBIGU</span>' : '';
     let anomalyBadge = '';
     if (!isConfirmed && !isFile) {
       if (level === 'high') anomalyBadge = '<span class="v2-chip danger sm" title="Embedding propre (pureté ≥ 70%) mais distance élevée = probable erreur">ANOMALIE</span>';
@@ -535,7 +571,7 @@
       <div class="${cardClasses}" data-speaker-id="${s.speaker_id}">
         <div class="ve-card-head">
           <div>
-            <div class="ve-card-title">${title} ${confirmBadge} ${anomalyBadge} ${purityBadge}</div>
+            <div class="ve-card-title">${title} ${confirmBadge} ${anomalyBadge} ${ambigBadge} ${purityBadge}</div>
             ${!isFile ? `<div class="ve-card-method">${escapeHtml(s.identification_method || '—')}</div>` : ''}
           </div>
           ${distBarHtml(s.cosine_dist)}
@@ -623,6 +659,7 @@
     if (state.mode === 'person' && state.selectedPersonId) loadPersonDetail(state.selectedPersonId);
     if (state.mode === 'file' && state.selectedFileId) loadFileDetail(state.selectedFileId);
     loadOverview();
+    loadHealth();
   }
 
   async function confirmSpeaker(speakerId) {
@@ -745,6 +782,124 @@
   }
 
   // ===================================================================
+  // SANTÉ DES DONNÉES (transplanté de voice_review.html)
+  // ===================================================================
+  async function loadHealth() {
+    const wrap = el('ve-health');
+    const repairBtn = el('ve-repair');
+    if (repairBtn) repairBtn.style.display = 'none';
+    window.v2.loading(wrap, 'Scan de la cohérence des données…');
+    try {
+      const d = await apiGet('/api/voice-id/data-health');
+      state.health = d;
+      renderHealth();
+    } catch (e) {
+      console.error('loadHealth failed', e);
+      window.v2.error(wrap, 'Impossible de mesurer la santé des données.');
+    }
+  }
+
+  function renderHealth() {
+    const wrap = el('ve-health');
+    const repairBtn = el('ve-repair');
+    const d = state.health;
+    if (!d) return;
+
+    // Les trois invariants de cohérence : cible 0, chip OK/ANOMALIE, comptés dans anyAnomaly.
+    const cards = [
+      {
+        key: 'ghost_clusters', title: 'Clusters fantômes',
+        desc: 'validated sans aucun membre',
+        count: d.ghost_clusters.count, ids: d.ghost_clusters.ids,
+        target: 0, okMsg: 'Aucun cluster fantôme. ✓',
+        tone: 'var(--danger)',
+      },
+      {
+        key: 'pending_with_person', title: 'Pending avec personne',
+        desc: 'clusters pending qui portent pourtant une personne',
+        count: d.pending_with_person.count, ids: d.pending_with_person.ids,
+        target: 0, okMsg: 'Aucun cluster pending « décoré ». ✓',
+        tone: 'var(--warn)',
+      },
+      {
+        key: 'person_vs_best_match', title: 'Conflits personne / machine',
+        desc: 'person_id (humain) ≠ best_match_person_id (machine)',
+        count: d.person_vs_best_match.count,
+        items: d.person_vs_best_match.items,
+        target: 0, okMsg: 'Aucun conflit. ✓',
+        tone: 'var(--info)',
+      },
+    ];
+
+    const anyAnomaly = cards.some((c) => c.count > 0);
+    if (repairBtn) repairBtn.style.display = anyAnomaly ? '' : 'none';
+
+    // machine_suggestions : PAS une anomalie — propositions du regroupement
+    // automatique en attente de relecture humaine. Ton neutre/informatif,
+    // jamais rouge, jamais « ANOMALIE », jamais compté dans anyAnomaly.
+    const ms = d.machine_suggestions;
+    const msCount = ms && ms.count != null ? ms.count : 0;
+    const msSpeakers = ms && ms.n_speakers != null ? ms.n_speakers : 0;
+    const msCard = `
+      <div style="flex:1 1 220px; min-width:200px; border:1px solid var(--border); border-radius:14px; padding:16px;">
+        <div style="display:flex; align-items:baseline; gap:8px;">
+          <span style="font-weight:600; font-size:15px;">Propositions du regroupement</span>
+          <span class="v2-chip neutral sm">informatif</span>
+        </div>
+        <div class="v2-mono v2-tnum" style="font-size:30px; font-weight:700; margin:8px 0 2px; color:var(--text-2);">${msCount} cluster${msCount > 1 ? 's' : ''} · ${msSpeakers} voix</div>
+        <div class="v2-hint" style="font-size:12px;">Propositions du regroupement en attente de relecture. À examiner sur la page « Personnes à compléter », onglet « À confirmer ». Normal, ce n'est pas une anomalie.</div>
+      </div>`;
+
+    wrap.innerHTML = `
+      <div style="display:flex; gap:16px; flex-wrap:wrap; align-items:stretch;">
+        ${msCard}
+        ${cards.map((c) => {
+          const ok = c.count <= c.target;
+          const color = ok ? 'var(--ok)' : c.tone;
+          return `
+            <div style="flex:1 1 220px; min-width:200px; border:1px solid var(--border); border-radius:14px; padding:16px;">
+              <div style="display:flex; align-items:baseline; gap:8px;">
+                <span style="font-weight:600; font-size:15px;">${escapeHtml(c.title)}</span>
+                <span class="v2-chip ${ok ? 'ok' : 'danger'} sm">${ok ? 'OK' : 'ANOMALIE'}</span>
+              </div>
+              <div class="v2-mono v2-tnum" style="font-size:30px; font-weight:700; margin:8px 0 2px; color:${color};">${c.count}</div>
+              <div class="v2-hint" style="font-size:12px;">${escapeHtml(c.desc)} ${ok ? '— attendu : 0' : '— doit être 0'}</div>
+              ${ok ? `<div style="font-size:12px; color:var(--ok); margin-top:8px;">${escapeHtml(c.okMsg)}</div>` : ''}
+              ${!ok && Array.isArray(c.ids) && c.ids.length ? `<div style="font-size:11px; color:var(--text-3); margin-top:8px;">IDs : ${c.ids.join(', ')}</div>` : ''}
+              ${!ok && Array.isArray(c.items) && c.items.length ? `<div style="font-size:11px; color:var(--text-3); margin-top:8px; max-height:90px; overflow:auto;">` + c.items.map(i => `cluster #${i.id} : pers.#${i.person_id} ≠ best #${i.best_match_person_id}`).join(' · ') + `</div>` : ''}
+            </div>`;
+        }).join('')}
+      </div>
+      ${anyAnomaly ? `<div style="margin-top:14px; padding:10px 14px; border:1px solid var(--warn-soft); border-radius:10px; background:var(--warn-soft); color:var(--text);
+          display:flex; align-items:center; gap:10px; flex-wrap:wrap;">
+        <span style="flex:1; font-size:13px;">Des anomalies ont été détectées. « Réparer » rejoue la réparation ciblée de la migration 005 (idempotent) : suppression des groupes fantômes, remise en cohérence des groupes qu'un humain avait validés sans que le statut suive, et effacement des conflits (le choix humain fait foi). <strong>Les propositions du regroupement ne sont jamais promues automatiquement</strong> — elles attendent votre relecture.</span>
+      </div>` : ''}
+    `;
+  }
+
+  async function repairHealth() {
+    const ok = await window.v2.confirm({
+      title: 'Réparer la cohérence des données ?',
+      message: 'Rejoue la réparation de la migration 005 : suppression des clusters fantômes (sans membre), promotion des clusters pending porteurs d’une personne, effacement des conflits personne/machine (valeur humaine fait foi).',
+      confirmLabel: 'Réparer',
+      danger: true,
+    });
+    if (!ok) return;
+    const wrap = el('ve-health');
+    window.v2.loading(wrap, 'Réparation en cours…');
+    try {
+      const d = await apiPost('/api/voice-id/data-health/repair', {});
+      window.v2.toast(`Réparation : ${d.ghost_clusters_removed} fantôme(s), ${d.pending_promoted} pending promu(s), ${d.conflicts_cleared} conflit(s) résolu(s)`, 'ok');
+      await loadHealth();
+      loadOverview();
+      loadStatsBar();
+    } catch (e) {
+      window.v2.toast(e.message || 'Erreur lors de la réparation', 'danger');
+      window.v2.error(wrap, 'Erreur lors de la réparation.');
+    }
+  }
+
+  // ===================================================================
   // INIT
   // ===================================================================
   async function loadPersons() {
@@ -758,9 +913,13 @@
   }
 
   document.addEventListener('DOMContentLoaded', () => {
+    el('ve-only-ambig').addEventListener('change', (e) => { state.onlyAmbiguous = e.target.checked; renderRightPanel(); });
+    el('ve-health-refresh').addEventListener('click', loadHealth);
+    el('ve-repair').addEventListener('click', repairHealth);
     loadStatsBar();
     loadPersons();
     loadOverview();
+    loadHealth();
   });
 
 })();
