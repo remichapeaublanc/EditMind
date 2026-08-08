@@ -1256,7 +1256,16 @@ def voice_id_persons_summary(
                     JOIN speakers s ON sc.speaker_id = s.id
                     WHERE sc.person_id = p.id AND sc.status = 'suggested') as best_purity,
                    (SELECT COALESCE(SUM(s.total_speech_s), 0) FROM speakers s
-                    WHERE s.person_id = p.id) as total_speech_s
+                    WHERE s.person_id = p.id) as total_speech_s,
+                   -- Voix rattachées automatiquement par la Phase A du regroupement à
+                   -- un cluster déjà validé pour cette personne, mais qui n'ont PAS
+                   -- reçu son identité : la machine ne valide jamais toute seule
+                   -- (règle P0-2). Elles attendent une confirmation humaine.
+                   (SELECT COUNT(*) FROM speaker_cluster_members scm
+                    JOIN speaker_clusters c ON c.id = scm.cluster_id
+                    JOIN speakers s2 ON s2.id = scm.speaker_id
+                    WHERE c.status = 'validated' AND c.person_id = p.id
+                      AND s2.person_id IS NULL) as n_pending_attachments
             FROM persons p
             ORDER BY n_candidates DESC, best_composite DESC NULLS LAST, p.name ASC
             LIMIT ? OFFSET ?
@@ -1343,6 +1352,177 @@ def voice_id_person_candidates(
         "person_id": person_id,
         "candidates": result,
     }
+
+
+# ============================================================================
+# RATTACHEMENTS AUTOMATIQUES EN ATTENTE DE CONFIRMATION
+#
+# La Phase A du regroupement (`scripts/voice/ingest_diar.py`) rattache une voix
+# inconnue au cluster validé dont le centroïde est le plus proche, mais ne lui
+# pose JAMAIS d'identité : poser `person_id` sur la seule foi d'une ressemblance
+# serait une auto-validation par score, interdite par la règle P0-2. Ces voix
+# sont donc correctement regroupées mais restent invisibles des compteurs et de
+# la recherche par personne tant qu'un humain ne les a pas confirmées.
+#
+# Les trois endpoints ci-dessous sont ce chaînon manquant. Sans eux, le
+# regroupement produit du travail que personne ne peut valider.
+# ============================================================================
+
+@router.get("/voice-id/person/{person_id}/pending-attachments")
+def voice_id_person_pending_attachments(
+    person_id: int,
+    limit: int = Query(default=200, le=1000),
+):
+    """Voix rattachées automatiquement aux clusters validés de cette personne,
+    en attente de confirmation humaine.
+
+    Même forme de réponse que `/voice-id/person/{id}/candidates` (contexte fichier,
+    pureté, co-présents, mentions transcript) pour que l'interface puisse réutiliser
+    le même rendu de carte. S'y ajoutent `similarity_to_centroid` (à quel point la
+    voix ressemble au groupe) et `runner_up_dist` (à quel point le deuxième
+    meilleur groupe était proche — un écart faible signale un rattachement ambigu).
+    """
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT scm.speaker_id, sc.person_id, sc.id AS cluster_id,
+                   scm.similarity_to_centroid, scm.runner_up_dist,
+                   s.file_id, s.speaker_label, s.total_speech_s,
+                   s.purity_pct, s.total_solo_s, s.total_overlap_s,
+                   s.n_segments, s.max_concurrent_voices,
+                   f.filename, f.operator, f.shoot_date, f.duration_s,
+                   ftr.wall_clock_start
+            FROM speaker_cluster_members scm
+            JOIN speaker_clusters sc ON sc.id = scm.cluster_id
+            JOIN speakers s ON s.id = scm.speaker_id
+            JOIN files f ON f.id = s.file_id
+            LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            WHERE sc.status = 'validated' AND sc.person_id = ?
+              AND s.person_id IS NULL
+            ORDER BY scm.similarity_to_centroid DESC NULLS LAST
+            LIMIT ?
+        """, [person_id, limit]).fetchall()
+
+        result = []
+        for row in rows:
+            item = dict(row)
+            file_id = item["file_id"]
+
+            # Un écart faible entre le meilleur et le deuxième meilleur ancrage
+            # signale un rattachement ambigu (même convention que errors/person).
+            sim = item.get("similarity_to_centroid")
+            ru = item.get("runner_up_dist")
+            item["ambiguous"] = bool(
+                ru is not None and sim is not None and (float(ru) - (1.0 - float(sim))) < 0.05
+            )
+
+            item["cofile_persons"] = [dict(p) for p in conn.execute("""
+                SELECT DISTINCT p.id, p.name FROM speakers s
+                JOIN persons p ON s.person_id = p.id
+                WHERE s.file_id = ? AND s.person_id IS NOT NULL AND s.person_id != ?
+                ORDER BY p.name
+            """, [file_id, person_id]).fetchall()]
+
+            item["transcript_mentions"] = [dict(tm) for tm in conn.execute("""
+                SELECT tnm.mention_type, tnm.mention_count, tnm.context_snippet, tnm.confidence
+                FROM transcript_name_mentions tnm
+                WHERE tnm.file_id = ? AND tnm.person_id = ?
+                ORDER BY tnm.mention_count DESC
+            """, [file_id, person_id]).fetchall()]
+
+            result.append(item)
+
+        person = conn.execute("SELECT id, name FROM persons WHERE id = ?", [person_id]).fetchone()
+
+    return {
+        "person_id": person_id,
+        "person_name": person["name"] if person else None,
+        "n_pending_attachments": len(result),
+        "attachments": result,
+    }
+
+
+@router.post("/voice-id/attachments/confirm")
+def voice_id_attachment_confirm(payload: dict = Body(...)):
+    """Confirme un rattachement automatique : la voix reçoit l'identité de son cluster.
+
+    C'est la décision humaine qui manquait. On ne prend PAS le `person_id` depuis
+    la requête : il est lu sur le cluster, pour qu'un appel malformé ne puisse pas
+    attribuer la voix à quelqu'un d'autre par ce chemin (pour ça, il y a
+    `errors/reassign`).
+    """
+    speaker_id = payload.get("speaker_id")
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="speaker_id requis")
+
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT sc.id AS cluster_id, sc.person_id, sc.status, s.person_id AS speaker_person_id
+            FROM speaker_cluster_members scm
+            JOIN speaker_clusters sc ON sc.id = scm.cluster_id
+            JOIN speakers s ON s.id = scm.speaker_id
+            WHERE scm.speaker_id = ?
+        """, [speaker_id]).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Cette voix n'appartient à aucun groupe")
+        if row["speaker_person_id"] is not None:
+            raise HTTPException(status_code=400, detail="Cette voix est déjà identifiée")
+        if row["status"] != "validated" or row["person_id"] is None:
+            raise HTTPException(
+                status_code=400,
+                detail="Le groupe de cette voix n'est pas un groupe validé au nom d'une personne",
+            )
+
+        person_id = row["person_id"]
+        _assign_speaker_identity(conn, speaker_id, person_id, source="attachment_confirm")
+        conn.execute(
+            "UPDATE speakers SET identification_method = 'cluster_attachment_confirmed' WHERE id = ?",
+            [speaker_id],
+        )
+        person = conn.execute("SELECT name FROM persons WHERE id = ?", [person_id]).fetchone()
+
+    return {
+        "status": "success",
+        "speaker_id": speaker_id,
+        "person_id": person_id,
+        "person_name": person["name"] if person else None,
+    }
+
+
+@router.post("/voice-id/attachments/reject")
+def voice_id_attachment_reject(payload: dict = Body(...)):
+    """Rejette un rattachement automatique : la voix est détachée du groupe.
+
+    Elle redevient une voix inconnue sans groupe, réutilisable par les autres
+    écrans. Le groupe d'origine garde sa personne et ses autres membres ; ses
+    métadonnées sont recalculées.
+    """
+    speaker_id = payload.get("speaker_id")
+    if not speaker_id:
+        raise HTTPException(status_code=400, detail="speaker_id requis")
+
+    with db.get_db() as conn:
+        row = conn.execute("""
+            SELECT sc.id AS cluster_id, sc.status, s.person_id AS speaker_person_id
+            FROM speaker_cluster_members scm
+            JOIN speaker_clusters sc ON sc.id = scm.cluster_id
+            JOIN speakers s ON s.id = scm.speaker_id
+            WHERE scm.speaker_id = ?
+        """, [speaker_id]).fetchone()
+
+        if not row:
+            raise HTTPException(status_code=404, detail="Cette voix n'appartient à aucun groupe")
+        if row["speaker_person_id"] is not None:
+            raise HTTPException(
+                status_code=400,
+                detail="Cette voix est identifiée : passez par la page Erreurs pour la corriger",
+            )
+
+        cluster_id = row["cluster_id"]
+        conn.execute("DELETE FROM speaker_cluster_members WHERE speaker_id = ?", [speaker_id])
+        _recompute_cluster_metadata(conn, cluster_id)
+
+    return {"status": "success", "speaker_id": speaker_id, "detached_from_cluster": cluster_id}
 
 
 @router.get("/voice-id/unknown-groups")
