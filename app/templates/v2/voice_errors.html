@@ -26,6 +26,7 @@
 
 {% block page_css %}
 <link rel="stylesheet" href="/static/css/v2/pages/voice_errors.css">
+<link rel="stylesheet" href="/static/css/v2/pages/voice_segband.css">
 {% endblock %}
 
 {% block content %}
@@ -637,7 +638,7 @@
 
       if (action === 'video') {
         const fileId = parseInt(btn.getAttribute('data-file-id'), 10);
-        window.playVideo(fileId, btn.getAttribute('data-label'), `ve-player-${speakerId}`);
+        window.playVideo(fileId, btn.getAttribute('data-label'), speakerId, `ve-player-${speakerId}`);
       } else if (action === 'audio') {
         window.playAudio(speakerId, `ve-player-${speakerId}`);
       } else if (action === 'confirm') {

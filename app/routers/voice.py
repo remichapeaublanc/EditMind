@@ -2133,6 +2133,60 @@ def voice_id_speaker_audio(speaker_id: int):
     )
 
 
+@router.get("/voice-id/speaker/{speaker_id}/segments")
+def voice_id_speaker_segments(speaker_id: int):
+    """Minutage des prises de parole d'un speaker, pour la bande de temps du lecteur.
+
+    Retourne, lecture seule :
+      - leur fichier et sa durée totale (largeur de la bande) ;
+      - les segments du locuteur visé (start_s, end_s, is_solo, n_concurrent_voices,
+        overlap_seconds) ;
+      - en fond, les segments des autres locuteurs du même fichier (avec leur
+        speaker_label) pour que l'auditeur voie qui parle en même temps.
+
+    Liste de la table `speaker_segments` (méthode et données déjà vérifiées hors lot).
+    """
+    with db.get_db() as conn:
+        speaker = conn.execute("""
+            SELECT s.file_id, s.speaker_label
+            FROM speakers s
+            WHERE s.id = ?
+        """, [speaker_id]).fetchone()
+
+        if not speaker:
+            raise HTTPException(status_code=404, detail="Speaker non trouvé")
+
+        file_id = speaker["file_id"]
+        file_row = conn.execute(
+            "SELECT duration_s FROM files WHERE id = ?", [file_id]
+        ).fetchone()
+        file_duration_s = file_row["duration_s"] if file_row else None
+
+        target_segments = conn.execute("""
+            SELECT start_s, end_s, is_solo, n_concurrent_voices, overlap_seconds
+            FROM speaker_segments
+            WHERE speaker_id = ?
+            ORDER BY start_s
+        """, [speaker_id]).fetchall()
+
+        context_segments = conn.execute("""
+            SELECT speaker_label, start_s, end_s
+            FROM speaker_segments
+            WHERE file_id = ? AND speaker_id != ?
+            ORDER BY start_s
+        """, [file_id, speaker_id]).fetchall()
+
+    return {
+        "speaker_id": speaker_id,
+        "file_id": file_id,
+        "file_duration_s": file_duration_s,
+        "speaker_label": speaker["speaker_label"],
+        "has_segments": bool(target_segments),
+        "target_segments": [dict(s) for s in target_segments],
+        "context_segments": [dict(s) for s in context_segments],
+    }
+
+
 @router.post("/voice-id/validate-and-refresh")
 def voice_id_validate_and_refresh(payload: dict = Body(...)):
     """Validate a speaker-person match AND return the refreshed candidate list in one call."""

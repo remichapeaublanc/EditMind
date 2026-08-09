@@ -100,10 +100,11 @@ function cancelVideoLoad(playerZoneId) {
 }
 
 /**
- * Play video proxy segment for a speaker in a given file
- * Creates video element with proxy stream from server
+ * Play the full proxy video for a speaker in a given file.
+ * Serverside (`/api/proxy/segment`) returns the pre-generated full proxy
+ * (whole-file timeline) when available, transcoding only as a fallback.
  */
-function playVideo(fileId, speakerLabel, playerZoneId) {
+function playVideo(fileId, speakerLabel, speakerId, playerZoneId) {
   const zone = document.getElementById(playerZoneId);
   if (!zone) return;
   const existingVideo = zone.querySelector('video');
@@ -123,7 +124,7 @@ function playVideo(fileId, speakerLabel, playerZoneId) {
   video.controls = true;
   video.preload = 'auto';
   zone._pendingVideo = video;
-  video.src = `/api/proxy/segment?file_id=${fileId}&speaker_label=${encodeURIComponent(speakerLabel)}`;
+  video.src = `/api/proxy/segment?file_id=${fileId}&speaker_label=${encodeURIComponent(speakerLabel || '')}`;
   video.addEventListener('loadeddata', () => {
     if (!zone.querySelector('.video-loading')) return;
     zone._pendingVideo = null;
@@ -137,6 +138,8 @@ function playVideo(fileId, speakerLabel, playerZoneId) {
       zone.innerHTML = `<div class="video-error">Vidéo non disponible — essayez l'audio</div>`;
     }
   });
+  // Bande de temps : chargée dès qu'on monte le lecteur, sans attendre la vidéo.
+  buildSegmentBand(zone, speakerId, () => video);
 }
 
 
@@ -173,6 +176,242 @@ function playAudio(speakerId, playerZoneId) {
       zone.innerHTML = `<div class="video-error">Audio non disponible</div>`;
     });
   }
+  // Bande de temps : chargée dès qu'on monte le lecteur.
+  buildSegmentBand(zone, speakerId, () => audioElement);
+}
+
+
+/* ============================================================================
+ * SEGMENT TIME BAND (LOT B — qui parle quand dans le fichier)
+ * ============================================================================ */
+
+/**
+ * Charge les segments d'un speaker et monte la bande de temps sous le lecteur.
+ * @param {HTMLElement} zone zone du lecteur
+ * @param {number} speakerId identifiant du speaker écouté
+ * @param {function():HTMLMediaElement|null} getMedia renvoie l'élément audio/video
+ */
+async function buildSegmentBand(zone, speakerId, getMedia) {
+  let data;
+  try {
+    const resp = await fetch(`/api/voice-id/speaker/${speakerId}/segments`);
+    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+    data = await resp.json();
+  } catch (e) {
+    showError('Bande de temps indisponible pour cette voix');
+    return;
+  }
+
+  let wrap = zone.querySelector('.vp-segband');
+  if (!wrap) {
+    wrap = document.createElement('div');
+    wrap.className = 'vp-segband';
+    zone.appendChild(wrap);
+  }
+  wrap.innerHTML = '';
+
+  if (!data.has_segments || !data.file_duration_s) {
+    const none = document.createElement('div');
+    none.className = 'vp-segband-none';
+    none.textContent = 'Minutage indisponible pour cette voix';
+    wrap.appendChild(none);
+    return;
+  }
+
+  const target = (data.target_segments || []);
+  const ctx = (data.context_segments || []);
+  const duration = Number(data.file_duration_s) || 1;
+
+  // Résumé chiffré en français courant.
+  const nTotal = Math.round(target.reduce((a, s) => a + (Number(s.end_s) - Number(s.start_s)), 0));
+  const nOverlap = target.filter(s => Number(s.n_concurrent_voices) > 1).length;
+  const nTarget = target.length;
+  const summary = document.createElement('div');
+  summary.className = 'vp-segband-summary';
+  summary.textContent =
+    `${nTarget} prise${nTarget > 1 ? 's' : ''} de parole · ${fmtBandDur(nTotal)} au total` +
+    (nOverlap > 0 ? ` · ${nOverlap} avec une autre voix par-dessus` : '');
+  wrap.appendChild(summary);
+
+  const track = document.createElement('div');
+  track.className = 'vp-segband-track';
+  wrap.appendChild(track);
+
+  const pct = s => `${(Number(s) / duration) * 100}%`;
+
+  // Segments du locuteur visé — couleur pleine et lisible ; les passages avec une
+  // autre voix par-dessus portent en plus un classis hachuré (cas ambigu).
+  target.forEach(seg => {
+    const b = document.createElement('div');
+    const overlap = Number(seg.n_concurrent_voices) > 1;
+    b.className = 'vp-seg target' + (overlap ? ' overlap' : '');
+    b.style.left = pct(seg.start_s);
+    b.style.width = pct(seg.end_s - seg.start_s);
+    b.title = `${seg.end_s - seg.start_s} s${overlap ? ' · autre voix par-dessus' : ''}`;
+    b.addEventListener('click', (e) => { e.stopPropagation(); seekBand(getMedia(), seg.start_s); });
+    track.appendChild(b);
+  });
+
+  // Contexte : autres locuteurs du même fichier, en fond discret.
+  const ctxByLabel = new Map();
+  ctx.forEach(s => {
+    if (!ctxByLabel.has(s.speaker_label)) ctxByLabel.set(s.speaker_label, []);
+    ctxByLabel.get(s.speaker_label).push(s);
+  });
+  const ctxColors = ['vp-seg-ctx-1', 'vp-seg-ctx-2', 'vp-seg-ctx-3'];
+  let ci = 0;
+  ctxByLabel.forEach(segs => {
+    const cls = ctxColors[ci % ctxColors.length]; ci++;
+    segs.forEach(s => {
+      const b = document.createElement('div');
+      b.className = 'vp-seg ' + cls;
+      b.style.left = pct(s.start_s);
+      b.style.width = pct(s.end_s - s.start_s);
+      b.title = `Autre voix ${s.speaker_label} · ${s.end_s - s.start_s} s`;
+      b.addEventListener('click', (e) => { e.stopPropagation(); seekBand(getMedia(), s.start_s); });
+      track.appendChild(b);
+    });
+  });
+
+  // Curseur de lecture qui suit la position réelle du media en temps réel.
+  const playhead = document.createElement('div');
+  playhead.className = 'vp-segband-playhead';
+  track.appendChild(playhead);
+  const updatePlayhead = () => {
+    const media = getMedia();
+    const d = media && isFinite(media.duration) ? media.duration : duration;
+    const frac = media && isFinite(media.currentTime) ? media.currentTime / d : 0;
+    playhead.style.left = `${Math.max(0, Math.min(1, frac)) * 100}%`;
+    return false;
+  };
+
+  // Barre cliquable : clic n'importe où sur la piste = lecture à cette position.
+  track.addEventListener('click', (e) => {
+    const rect = track.getBoundingClientRect();
+    const frac = (e.clientX - rect.left) / rect.width;
+    seekBand(getMedia(), frac * duration);
+  });
+
+  // Navigation : boutons précédent / suivant + mode « n'écouter que cette voix ».
+  const nav = document.createElement('div');
+  nav.className = 'vp-segband-nav';
+  wrap.appendChild(nav);
+
+  const prevBtn = document.createElement('button');
+  prevBtn.className = 'v2-btn v2-btn-sm secondary';
+  prevBtn.textContent = '← Prise précédente';
+  prevBtn.addEventListener('click', () => stepBand(getMedia(), target, -1));
+  const nextBtn = document.createElement('button');
+  nextBtn.className = 'v2-btn v2-btn-sm secondary';
+  nextBtn.textContent = 'Prise suivante →';
+  nextBtn.addEventListener('click', () => stepBand(getMedia(), target, 1));
+  nav.appendChild(prevBtn);
+  nav.appendChild(nextBtn);
+
+  const soloBtn = document.createElement('button');
+  soloBtn.className = 'v2-btn v2-btn-sm primary';
+  soloBtn.textContent = 'N\'écouter que cette voix';
+  nav.appendChild(soloBtn);
+
+  let solo = false;
+  let activeIdx = -1;
+  soloBtn.addEventListener('click', () => {
+    const media = getMedia();
+    if (!media) return;
+    solo = !solo;
+    soloBtn.setAttribute('aria-pressed', String(solo));
+    soloBtn.classList.toggle('is-active', solo);
+    if (solo) {
+      // Sauter au premier segment de cette voix qui commence à/passe la position
+      // courante ; sinon au premier segment tout court.
+      const t = media.currentTime || 0;
+      let idx = target.findIndex(s => Number(s.end_s) > t);
+      if (idx < 0) idx = 0;
+      activeIdx = idx;
+      seekBand(media, target[idx].start_s);
+      media.play && media.play().catch(() => {});
+    }
+  });
+
+  // En mode solo : à la fin de chaque passage, on enchaîne le suivant. L'écouteur
+  // timeupdate est attaché une fois le media principal disponible, une seule fois.
+  let soloBound = false;
+  const bindSoloSeek = (media) => {
+    if (soloBound || !media) return;
+    soloBound = true;
+    media.addEventListener('timeupdate', () => {
+      if (!solo || activeIdx < 0) return;
+      const seg = target[activeIdx];
+      if (!seg) return;
+      if (media.currentTime >= Number(seg.end_s) - 0.02) {
+        const next = target[activeIdx + 1];
+        if (next) {
+          activeIdx += 1;
+          seekBand(media, next.start_s);
+        } else {
+          solo = false;
+          soloBtn.setAttribute('aria-pressed', 'false');
+          soloBtn.classList.remove('is-active');
+        }
+      }
+    });
+  };
+
+  // Curseur en temps réel : boucle rAF tant que la bande reste dans le DOM.
+  const tick = () => {
+    if (!document.body.contains(wrap)) return;
+    updatePlayhead();
+    const media = getMedia();
+    if (media && !soloBound && media.readyState >= 1) bindSoloSeek(media);
+    requestAnimationFrame(tick);
+  };
+  requestAnimationFrame(tick);
+}
+
+/**
+ * Déplace la lecture d'un media vers une seconde donnée.
+ */
+function seekBand(media, sec) {
+  if (!media) return;
+  try { media.currentTime = Number(sec); } catch (e) {}
+}
+
+/**
+ * Saute au segment précédent / suivant du locuteur visé selon la position courante.
+ * @param {HTMLMediaElement} media élément lecture
+ * @param {Array} target segments du locuteur visé (triés par start_s)
+ * @param {number} dir -1 = précédent, +1 = suivant
+ */
+function stepBand(media, target, dir) {
+  if (!media || !target || target.length === 0) return;
+  const t = media.currentTime || 0;
+  if (dir > 0) {
+    const next = target.find(s => Number(s.start_s) > t + 0.1);
+    const idx = next ? target.indexOf(next) : 0;
+    seekBand(media, target[idx].start_s);
+  } else {
+    let idx = -1;
+    for (let i = 0; i < target.length; i++) {
+      if (Number(target[i].start_s) < t - 0.1) idx = i;
+    }
+    if (idx < 0) idx = target.length - 1;
+    seekBand(media, target[idx].start_s);
+  }
+  if (media.play) media.play().catch(() => {});
+}
+
+/**
+ * Formate une durée (secondes) pour la bande, en style compact homogène.
+ */
+function fmtBandDur(sec) {
+  const s = Number(sec) || 0;
+  if (s >= 60) {
+    const m = Math.floor(s / 60);
+    const r = Math.round(s % 60);
+    return r === 60 ? (m + 1) + ' min' : `${m} min ${r} s`;
+  }
+  if (s >= 1) return `${Math.round(s)} s`;
+  return `${(Math.round(s * 10) / 10).toString().replace('.', ',')} s`;
 }
 
 

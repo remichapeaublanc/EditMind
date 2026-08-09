@@ -3,6 +3,7 @@
 
 {% block page_css %}
 <link rel="stylesheet" href="/static/css/v2/pages/voice_persons.css">
+<link rel="stylesheet" href="/static/css/v2/pages/voice_segband.css">
 {% endblock %}
 
 {% block content %}
@@ -722,7 +723,7 @@
       playAudio(c.speaker_id, 'vp-player-zone');
     });
     el('vp-btn-video').addEventListener('click', () => {
-      playVideo(c.file_id, c.speaker_label, 'vp-player-zone');
+      playVideo(c.file_id, c.speaker_label, c.speaker_id, 'vp-player-zone');
     });
 
     renderContextBlock(c);
@@ -1459,7 +1460,7 @@
       playAudio(s.speaker_id, 'vp-player-zone');
     });
     el('vp-file-btn-video').addEventListener('click', () => {
-      playVideo(s.file_id, s.speaker_label, 'vp-player-zone');
+      playVideo(s.file_id, s.speaker_label, s.speaker_id, 'vp-player-zone');
     });
     el('vp-file-btn-reassign').addEventListener('click', () => toggleReassignFile(s));
 
