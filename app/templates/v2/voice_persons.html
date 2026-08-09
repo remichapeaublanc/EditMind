@@ -61,8 +61,8 @@
 
           <div class="vp-threshold-row">
             <span class="vp-threshold-label">Seuil</span>
-            <input id="vp-threshold" class="vp-threshold-input" type="range" min="0" max="100" step="1" value="50" aria-label="Seuil de score">
-            <span class="vp-threshold-value v2-mono v2-tnum" id="vp-threshold-val">50%</span>
+            <input id="vp-threshold" class="vp-threshold-input" type="range" min="0" max="100" step="1" value="0" aria-label="Seuil de score">
+            <span class="vp-threshold-value v2-mono v2-tnum" id="vp-threshold-val">0%</span>
           </div>
 
           <div class="vp-threshold-row" title="Filtre par pureté temporelle : pourcentage de temps où le speaker parle SEUL (sans chevauchement avec d'autres voix). 100% = voix isolée, 0% = aucune contrainte.">
@@ -147,7 +147,9 @@
     _candTruncated: false, // un endpoint a-t-il renvoyé exactement sa limite ?
     _attTruncated: false,
     currentIdx: 0,        // index de la voix en focus
-    threshold: 50,        // 0..100 (%) — seuil de score, filtre d interface
+    threshold: 0,         // 0..100 (%) — seuil de score, filtre d interface.
+                          // Defaut 0 : aucun pre-filtrage au chargement. Un score bas ne doit
+                          // jamais cacher une proposition, il doit seulement la classer plus bas.
     // Filtre de pureté temporelle (part de parole SANS chevauchement avec une autre
     // voix). Défaut ramené de 100 à 0 : à 100 il ne restait que 18 candidats sur 214
     // (mesuré en production), dont 125 parfaitement exploitables entre 70 et 99 %
