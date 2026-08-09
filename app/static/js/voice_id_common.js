@@ -116,7 +116,7 @@ function playVideo(fileId, speakerLabel, speakerId, playerZoneId) {
   zone.innerHTML = `
     <div class="video-loading">
       <div class="spinner"></div>
-      <span>Génération du proxy vidéo en cours...</span>
+      <span>Chargement de la vidéo...</span>
       <button onclick="cancelVideoLoad('${playerZoneId}')" style="margin-left:0.5rem;background:#333;border:1px solid #666;color:#aaa;border-radius:4px;padding:0.2rem 0.6rem;cursor:pointer;font-size:0.8rem;">Annuler</button>
     </div>
   `;
@@ -125,17 +125,26 @@ function playVideo(fileId, speakerLabel, speakerId, playerZoneId) {
   video.preload = 'auto';
   zone._pendingVideo = video;
   video.src = `/api/proxy/segment?file_id=${fileId}&speaker_label=${encodeURIComponent(speakerLabel || '')}`;
+  // On ne vide JAMAIS la zone entiere ici : la bande de temps y est deja montee
+  // (buildSegmentBand plus bas) et un innerHTML = '' la detruisait silencieusement.
+  // On retire seulement le message de chargement, et on insere le lecteur AVANT
+  // la bande pour garder l ordre lecteur puis bande.
   video.addEventListener('loadeddata', () => {
-    if (!zone.querySelector('.video-loading')) return;
+    const loading = zone.querySelector('.video-loading');
+    if (!loading) return;
     zone._pendingVideo = null;
-    zone.innerHTML = '';
-    zone.appendChild(video);
+    loading.remove();
+    zone.insertBefore(video, zone.firstChild);
     video.play().catch(() => {});
   });
   video.addEventListener('error', () => {
     zone._pendingVideo = null;
-    if (zone.querySelector('.video-loading')) {
-      zone.innerHTML = `<div class="video-error">Vidéo non disponible — essayez l'audio</div>`;
+    const loading = zone.querySelector('.video-loading');
+    if (loading) {
+      const err = document.createElement('div');
+      err.className = 'video-error';
+      err.textContent = "Vidéo non disponible — essayez l'audio";
+      zone.replaceChild(err, loading);
     }
   });
   // Bande de temps : chargée dès qu'on monte le lecteur, sans attendre la vidéo.
