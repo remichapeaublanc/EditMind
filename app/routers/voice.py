@@ -1464,6 +1464,30 @@ def voice_id_persons_summary(
     }
 
 
+def _speaker_solo_stats(conn, speaker_id: int):
+    """Indicateurs de parole isolée d'un speaker, depuis `speaker_segments`.
+
+    Source de vérité de l'avertissement « cette voix ne parle jamais seule » :
+    c est `speaker_segments` qui sert aussi la bande de temps (pas
+    `speakers.total_solo_s`, dont le mode de calcul diffère — vérifié en base).
+    Retourne n_segments, n_solo_segments et solo_speech_s (secondes de parole
+    pendant lesquelles le speaker est seul). Sert aux endpoints candidates pour
+    afficher l'avertissement sur la carte, sans ouvrir le lecteur.
+    """
+    row = conn.execute("""
+        SELECT COUNT(*) AS n_segments,
+               COUNT(*) FILTER (WHERE is_solo) AS n_solo_segments,
+               COALESCE(SUM(duration_s) FILTER (WHERE is_solo), 0) AS solo_speech_s
+        FROM speaker_segments
+        WHERE speaker_id = ?
+    """, [speaker_id]).fetchone()
+    return {
+        "n_segments": row["n_segments"],
+        "n_solo_segments": row["n_solo_segments"],
+        "solo_speech_s": round(float(row["solo_speech_s"]), 2),
+    }
+
+
 @router.get("/voice-id/person/{person_id}/candidates")
 def voice_id_person_candidates(
     person_id: int,
@@ -1510,6 +1534,8 @@ def voice_id_person_candidates(
             """, [file_id, person_id]).fetchall()
 
             cand_dict["cofile_persons"] = [dict(p) for p in cofile_persons]
+
+            cand_dict.update(_speaker_solo_stats(conn, speaker_id))
 
             transcript_mentions = conn.execute("""
                 SELECT tnm.mention_type, tnm.mention_count, tnm.context_snippet, tnm.confidence
@@ -1606,6 +1632,8 @@ def voice_id_person_pending_attachments(
             item["ambiguous"] = bool(
                 ru is not None and sim is not None and (float(ru) - (1.0 - float(sim))) < 0.05
             )
+
+            item.update(_speaker_solo_stats(conn, item["speaker_id"]))
 
             item["cofile_persons"] = [dict(p) for p in conn.execute("""
                 SELECT DISTINCT p.id, p.name FROM speakers s
@@ -2140,9 +2168,14 @@ def voice_id_speaker_segments(speaker_id: int):
     Retourne, lecture seule :
       - leur fichier et sa durée totale (largeur de la bande) ;
       - les segments du locuteur visé (start_s, end_s, is_solo, n_concurrent_voices,
-        overlap_seconds) ;
+        overlap_seconds) et, pour un segment en chevauchement, la liste des voix
+        concurrentes avec leur nom de personne quand elle est déjà identifiée
+        (concurrent_speakers) — permet de savoir AVEC QUI la voix se superpose ;
       - en fond, les segments des autres locuteurs du même fichier (avec leur
-        speaker_label) pour que l'auditeur voie qui parle en même temps.
+        speaker_label) pour que l'auditeur voie qui parle en même temps ;
+      - des indicateurs de parole isolée (has_solo_segment, solo_speech_s,
+        total_speech_s) calculés depuis `speaker_segments`, pour l'avertissement
+        « cette voix ne parle jamais seule ».
 
     Liste de la table `speaker_segments` (méthode et données déjà vérifiées hors lot).
     """
@@ -2162,8 +2195,9 @@ def voice_id_speaker_segments(speaker_id: int):
         ).fetchone()
         file_duration_s = file_row["duration_s"] if file_row else None
 
-        target_segments = conn.execute("""
-            SELECT start_s, end_s, is_solo, n_concurrent_voices, overlap_seconds
+        target_rows = conn.execute("""
+            SELECT start_s, end_s, is_solo, n_concurrent_voices, overlap_seconds,
+                   concurrent_labels_json
             FROM speaker_segments
             WHERE speaker_id = ?
             ORDER BY start_s
@@ -2176,13 +2210,51 @@ def voice_id_speaker_segments(speaker_id: int):
             ORDER BY start_s
         """, [file_id, speaker_id]).fetchall()
 
+        # Mapping speaker_label -> nom de personne pour les voix du même fichier :
+        # chaque label concurrent est celui d'une voix de ce fichier, identifiée ou non.
+        label_to_name = {}
+        for row in conn.execute("""
+            SELECT s.speaker_label, p.name
+            FROM speakers s
+            JOIN files f ON f.id = s.file_id
+            LEFT JOIN persons p ON p.id = s.person_id
+            WHERE s.file_id = ? AND s.speaker_label IS NOT NULL
+        """, [file_id]).fetchall():
+            label_to_name.setdefault(row["speaker_label"], row["name"])
+
+        # Indicateurs de parole isolée depuis speaker_segments (source de vérité de la
+        # bande, pas speakers.total_solo_s dont le calcul diffère).
+        solo = conn.execute("""
+            SELECT COUNT(*) FILTER (WHERE is_solo) AS n_solo,
+                   COALESCE(SUM(duration_s) FILTER (WHERE is_solo), 0) AS solo_s,
+                   COALESCE(SUM(duration_s), 0) AS total_s
+            FROM speaker_segments
+            WHERE speaker_id = ?
+        """, [speaker_id]).fetchone()
+
+    target_segments = []
+    for row in target_rows:
+        seg = dict(row)
+        labels = seg.pop("concurrent_labels_json", None) or []
+        seg["concurrent_speakers"] = [
+            {
+                "speaker_label": lab,
+                "person_name": label_to_name.get(lab),
+            }
+            for lab in labels
+        ]
+        target_segments.append(seg)
+
     return {
         "speaker_id": speaker_id,
         "file_id": file_id,
         "file_duration_s": file_duration_s,
         "speaker_label": speaker["speaker_label"],
         "has_segments": bool(target_segments),
-        "target_segments": [dict(s) for s in target_segments],
+        "has_solo_segment": bool(solo and solo["n_solo"] > 0),
+        "solo_speech_s": round(float(solo["solo_s"]), 2) if solo else 0.0,
+        "total_speech_s": round(float(solo["total_s"]), 2) if solo else 0.0,
+        "target_segments": target_segments,
         "context_segments": [dict(s) for s in context_segments],
     }
 
@@ -2444,6 +2516,7 @@ def voice_id_speaker_candidates(speaker_id: int):
         """, [speaker_id] + exclude_params).fetchall()
 
     s = dict(speaker)
+    solo_stats = _speaker_solo_stats(conn, speaker_id)
     return {
         "speaker_id": s["id"],
         "speaker_label": s["speaker_label"],
@@ -2459,6 +2532,8 @@ def voice_id_speaker_candidates(speaker_id: int):
         "n_segments": s["n_segments"],
         "max_concurrent_voices": s["max_concurrent_voices"],
         "has_embedding": s["has_embedding"],
+        "seg_solo_n": solo_stats["n_solo_segments"],
+        "seg_solo_speech_s": solo_stats["solo_speech_s"],
         "candidates": [dict(c) for c in candidates],
         "nearest_persons": [dict(n) for n in nearest],
     }

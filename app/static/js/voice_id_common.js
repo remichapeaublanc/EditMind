@@ -233,7 +233,8 @@ async function buildSegmentBand(zone, speakerId, getMedia) {
 
   // Résumé chiffré en français courant.
   const nTotal = Math.round(target.reduce((a, s) => a + (Number(s.end_s) - Number(s.start_s)), 0));
-  const nOverlap = target.filter(s => Number(s.n_concurrent_voices) > 1).length;
+  // Meme regle que la hachure plus bas : 0 concurrent = seule, sinon superposee.
+  const nOverlap = target.filter(s => s.is_solo === false || Number(s.n_concurrent_voices) >= 1).length;
   const nTarget = target.length;
   const summary = document.createElement('div');
   summary.className = 'vp-segband-summary';
@@ -249,15 +250,22 @@ async function buildSegmentBand(zone, speakerId, getMedia) {
   const pct = s => `${(Number(s) / duration) * 100}%`;
 
   // Segments du locuteur visé — couleur pleine et lisible ; les passages avec une
-  // autre voix par-dessus portent en plus un classis hachuré (cas ambigu).
+  // autre voix par-dessus portent en plus un classis hachuré (cas ambigu) et
+  // indiquent AVEC QUI (nom de personne si identifiée, sinon label non-identifié).
   target.forEach(seg => {
     const b = document.createElement('div');
-    const overlap = Number(seg.n_concurrent_voices) > 1;
+    // n_concurrent_voices compte les AUTRES voix : 0 = la personne parle seule.
+    // Le test doit donc etre >= 1, sinon le cas le plus frequent — une seule voix
+    // par-dessus — n etait pas hachure alors que c est justement le cas ambigu.
+    const overlap = seg.is_solo === false || Number(seg.n_concurrent_voices) >= 1;
     b.className = 'vp-seg target' + (overlap ? ' overlap' : '');
     b.style.left = pct(seg.start_s);
     b.style.width = pct(seg.end_s - seg.start_s);
-    b.title = `${seg.end_s - seg.start_s} s${overlap ? ' · autre voix par-dessus' : ''}`;
-    b.addEventListener('click', (e) => { e.stopPropagation(); seekBand(getMedia(), seg.start_s); });
+    const info = concurrentLabel(seg);
+    b.title = `${fmtBandDur(seg.end_s - seg.start_s)}${info ? ' — ' + info : ''}`;
+    b.addEventListener('mouseenter', () => { if (info) showBandTip(b, info); });
+    b.addEventListener('mouseleave', hideBandTip);
+    b.addEventListener('click', (e) => { e.stopPropagation(); seekBand(getMedia(), seg.start_s); if (info) showBandTip(b, info); });
     track.appendChild(b);
   });
 
@@ -276,7 +284,7 @@ async function buildSegmentBand(zone, speakerId, getMedia) {
       b.className = 'vp-seg ' + cls;
       b.style.left = pct(s.start_s);
       b.style.width = pct(s.end_s - s.start_s);
-      b.title = `Autre voix ${s.speaker_label} · ${s.end_s - s.start_s} s`;
+      b.title = `Autre voix ${s.speaker_label} · ${fmtBandDur(s.end_s - s.start_s)}`;
       b.addEventListener('click', (e) => { e.stopPropagation(); seekBand(getMedia(), s.start_s); });
       track.appendChild(b);
     });
@@ -421,6 +429,54 @@ function fmtBandDur(sec) {
   }
   if (s >= 1) return `${Math.round(s)} s`;
   return `${(Math.round(s * 10) / 10).toString().replace('.', ',')} s`;
+}
+
+/**
+ * Libellé « en même temps que … » pour un segment en chevauchement.
+ * Utilise concurrent_speakers (endpoint /segments) : nom de personne quand la voix
+ * concurrente est identifiée, sinon speaker_label avec mention « non identifié ».
+ * Retourne une chaîne vide si aucun concurrent connu.
+ */
+function concurrentLabel(seg) {
+  const peers = seg && Array.isArray(seg.concurrent_speakers) ? seg.concurrent_speakers : [];
+  if (peers.length === 0) return '';
+  const names = peers.map(p => {
+    if (p.person_name) return p.person_name;
+    return `${p.speaker_label || '?'} (non identifié)`;
+  });
+  const unique = Array.from(new Set(names));
+  // Formulation au singulier si une seule voix concurrente, au pluriel sinon.
+  return unique.length === 1
+    ? 'en même temps que ' + unique[0]
+    : 'en même temps que ' + unique.join(' et ');
+}
+
+/**
+ * Affiche un petit intitulé sous le segment survolé (ou au clic). Un seul tip à la
+ * fois, positionné près de l'élément dans la bande. Voir hideBandTip.
+ */
+function showBandTip(anchorEl, text) {
+  hideBandTip();
+  const tip = document.createElement('div');
+  tip.className = 'vp-segband-tip';
+  tip.textContent = text;
+  // Élément position:fixed attaché au body pour un positionnement stable au-dessus
+  // de la bande, aligné sur le centre du segment survolé.
+  const aRect = anchorEl.getBoundingClientRect();
+  tip.style.visibility = 'hidden';
+  document.body.appendChild(tip);
+  const tRect = tip.getBoundingClientRect();
+  tip.style.left = `${Math.max(0, aRect.left + aRect.width / 2 - tRect.width / 2)}px`;
+  tip.style.top = `${Math.max(0, aRect.top - tRect.height - 8)}px`;
+  tip.style.visibility = 'visible';
+}
+
+/**
+ * Retire le tooltip de la bande s'il existe.
+ */
+function hideBandTip() {
+  const tips = document.querySelectorAll('.vp-segband-tip');
+  tips.forEach(t => t.remove());
 }
 
 

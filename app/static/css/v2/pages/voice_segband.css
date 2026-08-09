@@ -15,5 +15,11 @@
 .vp-seg-ctx-2 { background: var(--accent-soft); opacity: 0.35; }
 .vp-seg-ctx-3 { background: var(--ok-soft); opacity: 0.35; }
 .vp-segband-playhead { position: absolute; top: 0; bottom: 0; width: 2px; background: #fff; box-shadow: 0 0 4px rgba(0,0,0,.8); z-index: 2; left: 0; }
+.vp-segband-tip {
+  position: fixed; z-index: 999; max-width: 320px; padding: 6px 10px;
+  background: #1c1c1c; color: #f0f0f0; border: 1px solid #555; border-radius: 6px;
+  font-size: 12px; line-height: 1.35; pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0,0,0,.5);
+}
 .vp-segband-nav { display: flex; gap: 6px; margin-top: 8px; flex-wrap: wrap; }
 .vp-segband-nav button.is-active { box-shadow: 0 0 0 2px var(--accent); }

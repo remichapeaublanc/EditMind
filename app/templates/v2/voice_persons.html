@@ -392,6 +392,22 @@
     if (has('attachment')) tags.push('<span class="vp-origin-badge is-att" title="Proposé par regroupement automatique : voix rattachée à un groupe déjà validé pour cette personne">par regroupement</span>');
     return tags.join(' ');
   }
+  // Avertissement sur la carte : parole jamais seule, ou très peu de parole isolée.
+  // Basé sur speaker_segments (c.seg_solo_n / c.seg_solo_speech_s, ou l agrégat de
+  // l endpoint /segments). Formulation française courante, pas de jargon.
+  function soloHintHtml(seg) {
+    const nSolo = Number(seg && seg.seg_solo_n != null ? seg.seg_solo_n
+                    : (seg && seg.n_solo_segments != null ? seg.n_solo_segments : null));
+    const soloS = Number(seg && seg.seg_solo_speech_s != null ? seg.seg_solo_speech_s
+                   : (seg && seg.solo_speech_s != null ? seg.solo_speech_s : null));
+    if (nSolo === 0 && (seg.n_segments || seg.has_segments)) {
+      return '<div class="vp-solo-warn">Cette voix ne parle jamais seule — écoute attentive nécessaire</div>';
+    }
+    if (Number.isFinite(soloS) && soloS > 0 && soloS < 2) {
+      return '<div class="vp-solo-hint">Moins de 2 s de parole isolée</div>';
+    }
+    return '';
+  }
   function isPureAttachment(c) {
     return (c.origins || []).includes('attachment') && !(c.origins || []).includes('score');
   }
@@ -695,6 +711,8 @@
       </div>
 
       ${c.ambiguous ? '<div class="vp-att-warn" title="Le deuxième groupe candidat était presque aussi proche (écart de similarité inférieur à 5 %). Vérifiez l\'extrait avant de valider.">⚠ Rattachement ambigu</div>' : ''}
+
+      ${soloHintHtml(c)}
 
       <div class="vp-player-zone" id="vp-player-zone"></div>
 
@@ -1437,6 +1455,8 @@
             <button class="v2-btn v2-btn-md secondary" id="vp-file-btn-video" aria-label="Lire vidéo">Vidéo</button>
           </div>
         </div>
+
+        ${soloHintHtml(s)}
 
         <div class="vp-player-zone" id="vp-player-zone"></div>
 
