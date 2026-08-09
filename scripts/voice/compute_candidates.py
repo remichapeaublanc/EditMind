@@ -50,8 +50,13 @@ WEIGHTS = {
 # S_vocal values cluster in [0.5, 0.7] so we rescale to give vocal full variance.
 VOCAL_FLOOR = 0.40
 
-MIN_COMPOSITE = 0.25
-MIN_VOCAL_THRESHOLD = 0.50
+# Depuis 2026-08 (Modification 3 de l interface voix) : le score composite et le
+# seuil vocal ne servent JAMAIS de filtre pour afficher ou non des candidats
+# (regle produit partagee par Remi). Ils restent reglables en option de ligne de
+# commande pour des analyses ponctuelles, mais aucune ligne ne doit plus etre
+# ecartee par defaut sur la seule base d un score.
+MIN_COMPOSITE = 0.0
+MIN_VOCAL_THRESHOLD = 0.0
 GPS_PROXIMITY_WINDOW_MIN = 5  # ±5 minutes around file start
 GPS_MAX_DISTANCE_M = 2000  # distance at which S_gps_raw = 0
 OPWIN_WINDOW_MIN = 30  # ±30 minutes for operator window
@@ -653,6 +658,7 @@ def process_candidates(
     limit: int = None,
     person_id_filter: int = None,
     min_vocal_threshold: float = MIN_VOCAL_THRESHOLD,
+    min_composite: float = MIN_COMPOSITE,
 ):
     """
     Main candidate computation loop.
@@ -662,7 +668,8 @@ def process_candidates(
         reset: if True, truncate speaker_candidates before computing
         limit: if set, only process first N speakers
         person_id_filter: if set, only compute candidates for this person
-        min_vocal_threshold: minimum S_vocal to not skip
+        min_vocal_threshold: minimum S_vocal to not skip (0 = no filter)
+        min_composite: minimum S_composite to keep (0 = no filter)
     """
 
     # Initialize cache
@@ -741,8 +748,11 @@ def process_candidates(
                 WEIGHTS["opwin"] * s_opwin
             )
 
-            # Filter by composite threshold
-            if s_composite <= MIN_COMPOSITE:
+            # Filtre composite : avec la valeur par defaut 0.0, aucun candidat n est
+            # ecarte sur la base d un score (regle produit : le score n est jamais
+            # un filtre d affichage). Le filtre ne s active que si un seuil reel est
+            # fourni explicitement en ligne de commande.
+            if min_composite > 0 and s_composite <= min_composite:
                 continue
 
             total_candidates += 1
@@ -881,7 +891,13 @@ def main():
         "--min-vocal",
         type=float,
         default=MIN_VOCAL_THRESHOLD,
-        help=f"Minimum S_vocal threshold (default {MIN_VOCAL_THRESHOLD})"
+        help=f"Minimum S_vocal threshold (default {MIN_VOCAL_THRESHOLD}: no filter)"
+    )
+    parser.add_argument(
+        "--min-composite",
+        type=float,
+        default=MIN_COMPOSITE,
+        help=f"Minimum S_composite threshold (default {MIN_COMPOSITE}: no filter)"
     )
     parser.add_argument(
         "--host",
@@ -908,6 +924,7 @@ def main():
             limit=args.limit,
             person_id_filter=args.person_id,
             min_vocal_threshold=args.min_vocal,
+            min_composite=args.min_composite,
         )
 
         conn.close()
