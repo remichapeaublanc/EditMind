@@ -53,6 +53,7 @@ Couture (recollage post-portage par domaines) — ajoutés en fin de fichier :
 
 import asyncio
 import json
+import logging
 import subprocess
 from pathlib import Path
 
@@ -61,6 +62,8 @@ from fastapi import APIRouter, Body, HTTPException, Query
 from core import config
 from core import db
 from modules import analyzer, exporter, extractor, indexer, transcriber
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api", tags=["files"])
 
@@ -959,11 +962,12 @@ def proxy_segment(
     1. Valider les paramètres
     2. Récupérer les infos du fichier source
     3. Vérifier que le fichier source existe
-    4. Récupérer les segments du speaker depuis le .diar.json
-    5. Construire un chemin temporaire (cache court terme)
-    6. Si le fichier existe déjà, le servir
-    7. Sinon, construire la commande ffmpeg, l'exécuter
-    8. Servir le résultat
+    4. Servir le full proxy pré-généré s'il existe (timeline absolue, zéro ffmpeg)
+    5. Sinon, récupérer les segments du speaker depuis le .diar.json
+    6. Construire un chemin temporaire (cache court terme)
+    7. Si le fichier existe déjà, le servir
+    8. Sinon, construire la commande ffmpeg, l'exécuter
+    9. Servir le résultat
     """
     import hashlib
     from fastapi.responses import FileResponse
@@ -994,6 +998,33 @@ def proxy_segment(
             status_code=404,
             detail=f"Fichier source introuvable: {source_path}"
         )
+
+    # Sert le full proxy existant directement quand il existe (timeline absolue,
+    # lecture fluide, zéro ffmpeg). C'est le chemin normal : les proxies sont
+    # pré-générés dans /lrt/PROXIES (voy. proxy_utils.proxy_path_for). Le
+    # transcodage à la volée qui suit n'est qu'un repli quand le proxy manque.
+    full_proxy_path = Path("/lrt") / proxy_path_for(rel_path.lstrip("/"))
+    if full_proxy_path.exists():
+        logger.debug(
+            "proxy_segment: sert le full proxy existant %s (pas de transcodage)",
+            full_proxy_path,
+        )
+        return FileResponse(
+            str(full_proxy_path),
+            media_type="video/mp4",
+            headers={
+                "Accept-Ranges": "bytes",
+                "Content-Disposition": "inline",
+                "Cache-Control": "public, max-age=86400",
+            },
+        )
+
+    # Aucun proxy complet : repli sur la compilation des segments à la volée.
+    logger.warning(
+        "proxy_segment: proxy complet absent pour %s (%s) — transcodage à la volée",
+        rel_path,
+        full_proxy_path,
+    )
 
     # Récupérer les segments du speaker depuis le .diar.json (Pyannote)
     extract_path = file_profile.get("extract_path")
@@ -1045,19 +1076,8 @@ def proxy_segment(
             },
         )
 
-    # Préférer le proxy complet comme source si disponible — décoder du H.264 720p
-    # local est 10-50× plus rapide que re-décoder le source brut (ex: .insv 5.7K,
-    # HEVC 4K). Le batch /proxy/file/ pré-génère ces proxies dans /lrt/PROXIES/.
-    # Timestamps préservés (pas de -ss lors du full proxy) → segments .diar.json valides.
-    proxy_full_path = Path("/lrt") / proxy_path_for(rel_path)
-    if proxy_full_path.exists():
-        source_path = proxy_full_path
-        # Le proxy est toujours H.264 8-bit (VAAPI-decodable) et n'a plus de LTC
-        # à extraire (le pan a été appliqué lors de la génération du full proxy).
-        file_profile["vaapi_mode"] = "full"
-        file_profile["has_ltc"] = False
-
-    # Construire la commande ffmpeg
+    # Construire la commande ffmpeg — source brute uniquement (aucun full proxy,
+    # le cas a déjà été servi directement plus haut).
     ffmpeg_cmd = build_segment_ffmpeg_cmd(
         source_path=str(source_path),
         output_path=str(tmp_path),

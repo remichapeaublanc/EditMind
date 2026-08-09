@@ -17,9 +17,12 @@ services:
       - /mnt/system/appdata/EditMind/scripts:/scripts:ro
       - /mnt/system/appdata/EditMind/config:/config:rw
       - /mnt/system/appdata/EditMind/data:/data:rw
-      # Rushes et sons bruts : irremplaçables, JAMAIS en écriture depuis ce container.
+      # Rushes, sons et proxies bruts : irremplaçables (mais générés), JAMAIS en écriture.
+      # Les proxies (pré-générés) servent aux lecteurs vidéo des voix : montés en lecture
+      # seule pour servir un proxy existant au lieu de transcoder à la volée.
       - /mnt/cache/TEMP/DEMO-SHOOT/RUSHES:/lrt/RUSHES:ro
       - /mnt/cache/TEMP/DEMO-SHOOT/SOUNDS:/lrt/SOUNDS:ro
+      - /mnt/cache/TEMP/DEMO-SHOOT/PROXIES:/lrt/PROXIES:ro
       # Données dérivées produites par les pipelines : écriture nécessaire.
       - /mnt/cache/TEMP/DEMO-SHOOT/EXTRACT:/lrt/EXTRACT:rw
       - /mnt/cache/TEMP/DEMO-SHOOT/TRANSCRIPT:/lrt/TRANSCRIPT:rw
