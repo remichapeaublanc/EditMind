@@ -1434,7 +1434,25 @@ def voice_id_persons_summary(
                     JOIN speaker_clusters c ON c.id = scm.cluster_id
                     JOIN speakers s2 ON s2.id = scm.speaker_id
                     WHERE c.status = 'validated' AND c.person_id = p.id
-                      AND s2.person_id IS NULL) as n_pending_attachments
+                      AND s2.person_id IS NULL) as n_pending_attachments,
+                   -- Durée maximale de parole parmi les voix à traiter (candidats ET
+                   -- rattachements en attente de confirmation). Le curseur « durée
+                   -- minimale » de l interface filtre la liste des personnes sur cette
+                   -- valeur, pour n afficher que les personnes ayant au moins une voix
+                   -- dont la durée dépasse le seuil (Mod 1 de l interface voix).
+                   (SELECT MAX(t.total_speech_s) FROM (
+                        SELECT s2.total_speech_s
+                        FROM speaker_candidates sc
+                        JOIN speakers s2 ON sc.speaker_id = s2.id
+                        WHERE sc.person_id = p.id AND sc.status = 'suggested'
+                        UNION
+                        SELECT s3.total_speech_s
+                        FROM speaker_cluster_members scm
+                        JOIN speaker_clusters c  ON c.id = scm.cluster_id
+                        JOIN speakers s3 ON s3.id = scm.speaker_id
+                        WHERE c.person_id = p.id AND c.status = 'validated'
+                          AND s3.person_id IS NULL
+                   ) t) as max_speech_to_process_s
             FROM persons p
             ORDER BY n_candidates DESC, best_composite DESC NULLS LAST, p.name ASC
             LIMIT ? OFFSET ?
@@ -1449,10 +1467,16 @@ def voice_id_persons_summary(
 @router.get("/voice-id/person/{person_id}/candidates")
 def voice_id_person_candidates(
     person_id: int,
-    min_score: float = Query(default=0.0, ge=0.0, le=1.0),
     limit: int = Query(default=50, le=500),
 ):
-    """Returns candidates for a specific person with full context."""
+    """Returns candidates for a specific person with full context.
+
+    Mod 3 : aucun filtrage serveur par score dans le chemin d affichage. Toutes les
+    voix candidatees sont remontees, triees par score composite decroissant ; ce qui
+    est visible est decide UNIQUEMENT par les curseurs de l interface (seuil, purete,
+    duree). Un `limit` plafonne la reponse pour rester lisible mais l interface
+    signale quand la liste est tronquee, jamais en silence.
+    """
     with db.get_db() as conn:
         candidates = conn.execute("""
             SELECT sc.speaker_id, sc.person_id,
@@ -1468,10 +1492,9 @@ def voice_id_person_candidates(
             JOIN files f ON sc.file_id = f.id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
             WHERE sc.person_id = ? AND sc.status = 'suggested'
-              AND sc.s_composite >= ?
             ORDER BY sc.s_composite DESC
             LIMIT ?
-        """, [person_id, min_score, limit]).fetchall()
+        """, [person_id, limit]).fetchall()
 
         result = []
         for candidate in candidates:
@@ -2115,7 +2138,11 @@ def voice_id_validate_and_refresh(payload: dict = Body(...)):
     """Validate a speaker-person match AND return the refreshed candidate list in one call."""
     speaker_id = payload.get("speaker_id")
     person_id = payload.get("person_id")
-    min_score = payload.get("min_score", 0.45)
+    # Aucun filtrage serveur par score dans le chemin d affichage (Mod 3) : le seuil
+    # composite ne decide jamais de ce qui est visible, seuls les curseurs de
+    # l interface le font. L ancien defaut 0.45 ecartait les candidats sous ce seuil
+    # meme quand l interface demandait explicitement min_score=0.
+    min_score = payload.get("min_score", 0)
 
     if not speaker_id or not person_id:
         raise HTTPException(status_code=400, detail="speaker_id et person_id requis")
