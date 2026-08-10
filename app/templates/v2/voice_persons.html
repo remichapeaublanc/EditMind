@@ -278,6 +278,25 @@
   }
 
   // ===================================================================
+  // Live counts under the current threshold (Seuil cursor)
+  // ===================================================================
+  // Le compteur « N cand. » de chaque personne et la visibilité de la liste
+  // découlent de /persons-above-seuil : une agrégat léger (~45-65 ms) qui compte
+  // les candidats dont la ressemblance vocale (s_vocal) dépasse le seuil courant.
+  // On met à jour state.persons (compteur) puis on re-rend la liste, sans
+  // rappeler le lourd /persons-summary (~2 s) à chaque mouvement du curseur.
+  async function refreshPersonsCounts() {
+    try {
+      const data = await apiGet(`/api/voice-id/persons-above-seuil?seuil=${state.threshold}`);
+      const counts = new Map((data.persons || []).map(p => [p.id, p.n_candidates]));
+      for (const p of state.persons) p.n_candidates = counts.get(p.id) || 0;
+      renderPersonsList();
+    } catch (e) {
+      console.error('refreshPersonsCounts failed', e);
+    }
+  }
+
+  // ===================================================================
   // Load candidates for selected person
   // ===================================================================
   // ===================================================================
@@ -437,7 +456,6 @@
     }
 
     const searchRaw = el('vp-search').value.trim().toLowerCase();
-    const thr = state.threshold / 100;
     const purMin = state.purity;   // 0..100
     const minDur = state.minDuration;  // secondes (Mod 1)
     const all = state.persons;
@@ -450,16 +468,16 @@
         return name.includes(searchRaw) || dossard.includes(searchRaw);
       });
     } else {
-      // Visibilité (Mod 1 + Mod 2) : la personne doit avoir au moins UNE voix à traiter
-      // dont la plus longue prise dépasse le curseur (max_segment_s agrège candidats ET
-      // rattachements, déjà dédupliqué pour un max). Le score ne filtre pas plus que
-      // le seuil d interface ; une personne avec des rattachements reste visible même
-      // si son meilleur score de candidat est sous le seuil (on peut la travailler).
+      // Visibilité : le curseur Seuil agit sur la ressemblance vocale, et c est le
+      // serveur (persons-above-seuil) qui a déjà filtré le compteur n_candidates :
+      // une personne n apparaît que si elle a au moins un candidat dont la
+      // ressemblance dépasse le seuil (n_candidates > 0). Pureté et plus longue
+      // prise restent des filtres d interface appliqués ici. À 100 %, aucun
+      // candidat n atteint une ressemblance de 100 % → la liste est vide.
       filtered = all.filter(p =>
-        (Number(p.max_segment_s) || 0) >= minDur && (
-          (Number(p.n_pending_attachments) || 0) > 0 ||
-          (personMetric(p) >= thr && (Number(p.best_purity) || 0) >= purMin)
-        )
+        (Number(p.max_segment_s) || 0) >= minDur &&
+        (Number(p.n_candidates) || 0) > 0 &&
+        (Number(p.best_purity) || 0) >= purMin
       );
     }
 
@@ -478,13 +496,13 @@
       // Le message doit nommer TOUTES les causes de masquage : il ne parlait que du
       // seuil, alors que le filtre de pureté masquait à lui seul 92 % des candidats.
       const causes = [];
-      if (state.threshold > 0) causes.push(`un score sous ${state.threshold}%`);
+      if (state.threshold > 0) causes.push(`aucun candidat atteignant ${state.threshold}% de ressemblance`);
       if (state.purity > 0) causes.push(`une pureté sous ${state.purity}%`);
       if (state.minDuration > 0) causes.push(`une plus longue prise sous ${durLabel(state.minDuration)}`);
       const msg = searchRaw.length > 0
         ? `Aucune personne pour « ${escapeHtml(searchRaw)} »`
         : (causes.length
-            ? `Aucune personne ne passe les filtres — sont masquées celles n'ayant que des voix avec ${causes.join(' ou ')}.`
+            ? `Aucune personne ne passe les filtres — sont masquées celles avec ${causes.join(' ou ')}.`
             : `Aucune personne n'a de voix à examiner.`);
       const reset = (searchRaw.length === 0 && causes.length)
         ? `<button class="vp-empty-btn" id="vp-reset-threshold">Tout afficher (seuil, pureté et plus longue prise à 0)</button>`
@@ -501,7 +519,7 @@
         state.minDuration = 0;
         const md = el('vp-mindur');
         if (md) { md.value = 0; el('vp-mindur-val').textContent = '0 s'; }
-        renderPersonsList();
+        refreshPersonsCounts();
         if (state.selectedId) { applySortAndFilter(); state.currentIdx = 0; renderRightPanel(); }
       });
       return;
@@ -796,24 +814,29 @@
     const alts = Array.isArray(c.alternatives) ? c.alternatives : [];
     if (alts.length === 0) { wrap.innerHTML = ''; return; }
 
-    const currentDist = 1 - (Number(c.s_vocal) || 0);
+    // `alt.dist` est une distance cosinus (0 = identique) ; l interface ne parle
+    // plus en distance mais en pourcentage de ressemblance (100 % = empreintes
+    // identiques), d où la conversion 1 - dist.
+    const currentSim = Number(c.s_vocal) || 0;
 
     const pills = alts.map((alt, i) => {
       const dist = Number(alt.dist);
-      const isBetter = Number.isFinite(dist) && dist < currentDist;
-      const pct = Number.isFinite(dist) ? Math.round(dist * 100) : null;
+      // Une alternative est « meilleure » que le candidat courant si sa distance
+      // est plus petite, c est-à-dire sa ressemblance plus grande.
+      const isBetter = Number.isFinite(dist) && dist < (1 - currentSim);
+      const simPct = Number.isFinite(dist) ? Math.round((1 - dist) * 100) : null;
       const dossard = alt.dossard != null
         ? `<span class="vp-alt-pill-dossard">#${escapeHtml(String(alt.dossard))}</span>`
         : '';
       const warn = alt.centroid_target_reached === false
         ? `<span class="vp-alt-pill-warn" title="Centroïde peu fiable (peu de speakers validés)">⚠</span>`
         : '';
-      const distStr = pct != null ? `<span class="vp-alt-pill-dist">(${pct}%)</span>` : '';
+      const simStr = simPct != null ? `<span class="vp-alt-pill-dist" title="Ressemblance vocale">≈${simPct}%</span>` : '';
       return `
         <button type="button" class="vp-alt-pill ${isBetter ? 'is-better' : ''}" data-alt-idx="${i}" data-person-id="${alt.person_id}">
           <span>→ ${escapeHtml(alt.name || '—')}</span>
           ${dossard}
-          ${distStr}
+          ${simStr}
           ${warn}
         </button>
       `;
@@ -1413,12 +1436,25 @@
     if (row) row.classList.add('is-active');
     window.v2.loading(el('vp-right'), 'Chargement des candidats…');
     try {
-      const data = await apiGet(`/api/voice-id/speaker/${speakerId}/candidates`);
+      const data = await apiGet(`/api/voice-id/speaker/${speakerId}/candidates?seuil=${state.threshold}`);
       state.speakerData = data;
       renderFileRightPanel();
     } catch (e) {
       console.error('loadSpeakerCandidates failed', e);
       window.v2.error(el('vp-right'), 'Impossible de charger les candidats de ce speaker.');
+    }
+  }
+
+  // Recharge les candidats proposés du speaker sélectionné quand le curseur Seuil
+  // bouge en mode fichier (même filtre de ressemblance vocale que le mode personne).
+  async function refreshFileThreshold() {
+    if (state.selectedSpeakerId == null) return;
+    try {
+      const data = await apiGet(`/api/voice-id/speaker/${state.selectedSpeakerId}/candidates?seuil=${state.threshold}`);
+      state.speakerData = data;
+      renderFileRightPanel();
+    } catch (e) {
+      console.error('refreshFileThreshold failed', e);
     }
   }
 
@@ -1552,8 +1588,10 @@
     if (nearest.length === 0) { wrap.innerHTML = ''; return; }
 
     const html = nearest.map((n, idx) => {
+      // `n.dist` est une distance cosinus (0 = identique) : on affiche la
+      // ressemblance en % (100 % = empreintes identiques).
       const dist = Number(n.dist);
-      const pct = Number.isFinite(dist) ? Math.round(dist * 100) + '%' : '—';
+      const pct = Number.isFinite(dist) ? Math.round((1 - dist) * 100) + '%' : '—';
       const dossard = n.dossard != null ? `<span class="vp-alt-pill-dossard">#${escapeHtml(String(n.dossard))}</span>` : '';
       const warn = n.centroid_target_reached === false
         ? `<span class="vp-alt-pill-warn" title="Centroïde peu fiable">⚠</span>`
@@ -1562,7 +1600,7 @@
         <div class="vp-nearest-row" data-near-idx="${idx}" data-person-id="${n.person_id}">
           <span class="vp-nearest-name">${escapeHtml(n.name || '—')} ${dossard}</span>
           <span class="vp-nearest-meta">
-            <span>dist <span class="v2-mono v2-tnum">${pct}</span></span>
+            <span>ressemblance <span class="v2-mono v2-tnum">${pct}</span></span>
             ${warn}
           </span>
         </div>
@@ -1732,10 +1770,18 @@
     const inPersonMode = () => state.mode !== 'file';
 
     const thr = el('vp-threshold');
+    let thrDebounce = null;
     thr.addEventListener('input', () => {
       state.threshold = parseInt(thr.value, 10) || 0;
       el('vp-threshold-val').textContent = state.threshold + '%';
-      if (inPersonMode()) renderPersonsList();
+      // Temporalisation (250 ms d immobilité) : le compteur et la visibilité de la
+      // liste dépendent du serveur (persons-above-seuil), on ne déclenche pas une
+      // requête par pixel. En mode fichier, on recharge les candidats proposés.
+      if (thrDebounce) clearTimeout(thrDebounce);
+      const refresh = inPersonMode()
+        ? () => { refreshPersonsCounts(); }
+        : () => { refreshFileThreshold(); };
+      thrDebounce = setTimeout(refresh, 250);
     });
     thr.addEventListener('change', () => {
       if (inPersonMode() && state.selectedId) {

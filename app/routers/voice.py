@@ -1514,6 +1514,38 @@ def voice_id_persons_summary(
     }
 
 
+@router.get("/voice-id/persons-above-seuil")
+def voice_id_persons_above_seuil(
+    seuil: int = Query(default=0, ge=0, le=100, description="Pourcentage de ressemblance vocale (100 = empreintes identiques)"),
+):
+    """Comptage vivant des candidats par personne au seuil du curseur.
+
+    L endpoint est volontairement leger : une seule passe d agregat sur
+    `speaker_candidates` (mesure : ~45 a 65 ms), contrairement a
+    /persons-summary qui cumule une dizaine de sous-requetes par personne et
+    repond en ~2 s. Le curseur Seuil de l interface le rappelle (temporise a
+    250 ms) pour mettre a jour a la fois le compteur « N cand. » de chaque
+    personne et la visibilite de la liste (une personne n apparait que si elle
+    a au moins un candidat dont la ressemblance vocale depasse le seuil).
+
+    La ressemblance est `speaker_candidates.s_vocal`, la similarite cosinus
+    brute des empreintes vocales (1.0 = identiques). A seuil 0 la requete
+    renvoie toutes les personnes avec leur total, identique a /persons-summary.
+    """
+    seuil_float = seuil / 100.0
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT sc.person_id, COUNT(*) AS n_candidates
+            FROM speaker_candidates sc
+            WHERE sc.status = 'suggested' AND sc.s_vocal >= ?
+            GROUP BY sc.person_id
+        """, [seuil_float]).fetchall()
+    return {
+        "seuil": seuil,
+        "persons": [dict(r) for r in rows],
+    }
+
+
 def _speaker_solo_stats(conn, speaker_id: int):
     """Indicateurs de parole isolée d'un speaker, depuis `speaker_segments`.
 
@@ -2516,9 +2548,17 @@ def voice_id_stats_signals():
 
 
 @router.get("/voice-id/speaker/{speaker_id}/candidates")
-def voice_id_speaker_candidates(speaker_id: int):
+def voice_id_speaker_candidates(
+    speaker_id: int,
+    seuil: int = Query(default=0, ge=0, le=100, description="Pourcentage de ressemblance vocale : ne remonte que les candidats au-dessus du seuil (0 = tous)"),
+):
     """Get top person candidates for an unknown speaker, plus purity info and
-    nearest persons fallback (used by V2 file-mode when no formal candidate exists)."""
+    nearest persons fallback (used by V2 file-mode when no formal candidate exists).
+
+    Le param `seuil` (pourcentage de ressemblance vocale) filtre les candidats
+    formels proposes en mode fichier, de facon coherente avec le curseur Seuil
+    du mode personne.
+    """
     with db.get_db() as conn:
         speaker = conn.execute("""
             SELECT s.id, s.speaker_label, s.total_speech_s,
@@ -2543,9 +2583,10 @@ def voice_id_speaker_candidates(speaker_id: int):
             FROM speaker_candidates sc
             JOIN persons p ON sc.person_id = p.id
             WHERE sc.speaker_id = ? AND sc.status = 'suggested'
+              AND sc.s_vocal >= ?
             ORDER BY sc.s_composite DESC
             LIMIT 10
-        """, [speaker_id]).fetchall()
+        """, [speaker_id, seuil / 100.0]).fetchall()
 
         # Top 10 personnes les plus proches par centroïde (fallback pour mode fichier V2
         # quand un speaker orphelin n'a aucun candidat formel dans speaker_candidates).
