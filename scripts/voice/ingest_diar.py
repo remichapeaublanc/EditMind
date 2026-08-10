@@ -26,12 +26,20 @@ l'ancien projet :
    réelles — voir le rapport de mission) : l'ancien clustering hiérarchique
    global (scipy linkage + fcluster, seuil 25 % de distance cosinus) est bien
    trop strict (95 % des clusters ne couvraient qu'un rush). Il est remplacé
-   par une affectation en DEUX PHASES, seuil configurable (--threshold, défaut
-   0.42) :
+   par une affectation en DEUX PHASES.
+
+   Règle en vigueur depuis le 2026-08-11, exprimée en POURCENTAGE DE RESSEMBLANCE
+   (100 % = empreintes identiques) et non plus en distance : une voix est
+   rattachée automatiquement quand elle ressemble à **au moins 75 %** à un
+   ancrage. Ce niveau vient d'une calibration sur 251 896 comparaisons réelles
+   (data/analysis/calibration_vocale.json) : au-dessus de 75 %, moins de 2 % des
+   comparaisons tombent sur quelqu'un d'autre. En interne le code raisonne encore
+   en distance cosinus (75 % de ressemblance = 0.25 de distance, --threshold).
      - Phase A : rattachement de chaque empreinte non assignée à l'ANCRAGE le
        plus proche — centroid d'un cluster 'validated' OU voice_centroid d'une
-       personne — si la distance cosinus <= seuil. La distance au DEUXIÈME
-       meilleur ancrage est enregistrée (nouvelle colonne runner_up_dist).
+       personne — si la ressemblance >= 75 %. La distance au meilleur ancrage
+       d'une AUTRE personne est enregistrée (colonne runner_up_dist), ce qui
+       permet de repérer les cas ambigus sans les refuser.
      - Phase B : découverte de NOUVEAUX liens entre empreintes restées non
        assignées, limitée aux paires MUTUELLEMENT plus proches voisines
        (A a B pour plus proche voisin ET B a A), agrégées transitivement —
@@ -105,8 +113,18 @@ CONTROL_DIR = (
     else Path("/mnt/system/appdata/EditMind")
 )
 
-DEFAULT_THRESHOLD        = 0.42
-DEFAULT_MIN_GAP          = 0.15  # ecart minimum avec le meilleur ancrage d une autre personne
+# Regle de rattachement automatique, decidee le 2026-08-11 sur mesure.
+# On raisonne en POURCENTAGE DE RESSEMBLANCE (100 % = empreintes identiques), jamais en
+# distance : une ressemblance de 75 % correspond a une distance cosinus de 0.25.
+# Calibration mesuree sur 251 896 comparaisons reelles (data/analysis/calibration_vocale.json) :
+# au-dessus de 75 % de ressemblance, moins de 2 % des comparaisons tombent sur quelqu un
+# d autre. C est le niveau retenu pour rattacher SANS relecture humaine.
+DEFAULT_MIN_SIMILARITY   = 0.75  # ressemblance minimale pour un rattachement automatique
+DEFAULT_THRESHOLD        = 1.0 - DEFAULT_MIN_SIMILARITY   # meme regle exprimee en distance
+# Ecart minimum avec le meilleur ancrage d une AUTRE personne. Devenu inutile a 75 % de
+# ressemblance (la calibration y garantit deja moins de 2 % d erreur), donc desactive par
+# defaut ; le parametre reste disponible pour experimenter a des seuils plus permissifs.
+DEFAULT_MIN_GAP          = 0.0
 DEFAULT_POLL_INTERVAL    = 30    # secondes entre chaque scan
 DEFAULT_CLUSTER_INTERVAL = 500   # re-cluster tous les N fichiers ingérés
 DEFAULT_CLUSTER_MINUTES  = 30    # ou toutes les N minutes si moins de fichiers
@@ -488,6 +506,8 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
     gap = np.where(np.isnan(runner_up), np.inf, runner_up - best_dist)
     phase_a_mask = (best_dist <= threshold) & (gap >= min_gap)
     n_rejetes_ecart = int(((best_dist <= threshold) & (gap < min_gap)).sum())
+    print(f"  Regle : ressemblance minimale {100.0 * (1.0 - threshold):.0f} % "
+          f"(distance {threshold:.3f})" + (f", ecart minimum {min_gap}" if min_gap > 0 else ""))
     for i in range(n):
         if not phase_a_mask[i]:
             continue
