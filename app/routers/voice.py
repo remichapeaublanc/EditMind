@@ -1488,10 +1488,16 @@ def _speaker_solo_stats(conn, speaker_id: int):
     pendant lesquelles le speaker est seul). Sert aux endpoints candidates pour
     afficher l'avertissement sur la carte, sans ouvrir le lecteur.
     """
+    # max_segment_s (plus longue prise de parole) est lu ici car cette requête
+    # tourne DEJA une fois par voix dans les boucles candidates : l ajouter ici ne
+    # crée aucune requête de plus (une jointure agrégée dédiée ferait scanner tout
+    # speaker_segments en plus, ~25 ms inutiles par appel). Requête indexée par
+    # speaker_id (idx_segs_speaker), source de vérité = la bande de temps.
     row = conn.execute("""
         SELECT COUNT(*) AS n_segments,
                COUNT(*) FILTER (WHERE is_solo) AS n_solo_segments,
-               COALESCE(SUM(duration_s) FILTER (WHERE is_solo), 0) AS solo_speech_s
+               COALESCE(SUM(duration_s) FILTER (WHERE is_solo), 0) AS solo_speech_s,
+               MAX(duration_s) AS max_segment_s
         FROM speaker_segments
         WHERE speaker_id = ?
     """, [speaker_id]).fetchone()
@@ -1499,6 +1505,7 @@ def _speaker_solo_stats(conn, speaker_id: int):
         "n_segments": row["n_segments"],
         "n_solo_segments": row["n_solo_segments"],
         "solo_speech_s": round(float(row["solo_speech_s"]), 2),
+        "max_segment_s": round(float(row["max_segment_s"]), 1) if row["max_segment_s"] is not None else None,
     }
 
 
@@ -1524,17 +1531,11 @@ def voice_id_person_candidates(
                    ftr.wall_clock_start,
                    s.speaker_label, s.total_speech_s,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
-                   s.n_segments, s.max_concurrent_voices,
-                   seg.max_segment_s
+                   s.n_segments, s.max_concurrent_voices
             FROM speaker_candidates sc
             JOIN speakers s ON sc.speaker_id = s.id
             JOIN files f ON sc.file_id = f.id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
-            LEFT JOIN (
-                SELECT speaker_id, MAX(duration_s) AS max_segment_s
-                FROM speaker_segments
-                GROUP BY speaker_id
-            ) seg ON seg.speaker_id = s.id
             WHERE sc.person_id = ? AND sc.status = 'suggested'
             ORDER BY sc.s_composite DESC
             LIMIT ?
@@ -1543,8 +1544,6 @@ def voice_id_person_candidates(
         result = []
         for candidate in candidates:
             cand_dict = dict(candidate)
-            if cand_dict.get("max_segment_s") is not None:
-                cand_dict["max_segment_s"] = round(cand_dict["max_segment_s"], 1)
             speaker_id = cand_dict["speaker_id"]
             file_id = cand_dict["file_id"]
 
@@ -1629,7 +1628,6 @@ def voice_id_person_pending_attachments(
                    s.file_id, s.speaker_label, s.total_speech_s,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
                    s.n_segments, s.max_concurrent_voices,
-                   seg.max_segment_s,
                    f.filename, f.operator, f.shoot_date, f.duration_s,
                    ftr.wall_clock_start
             FROM speaker_cluster_members scm
@@ -1637,11 +1635,6 @@ def voice_id_person_pending_attachments(
             JOIN speakers s ON s.id = scm.speaker_id
             JOIN files f ON f.id = s.file_id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
-            LEFT JOIN (
-                SELECT speaker_id, MAX(duration_s) AS max_segment_s
-                FROM speaker_segments
-                GROUP BY speaker_id
-            ) seg ON seg.speaker_id = scm.speaker_id
             WHERE sc.status = 'validated' AND sc.person_id = ?
               AND s.person_id IS NULL
             ORDER BY scm.similarity_to_centroid DESC NULLS LAST
@@ -1651,8 +1644,6 @@ def voice_id_person_pending_attachments(
         result = []
         for row in rows:
             item = dict(row)
-            if item.get("max_segment_s") is not None:
-                item["max_segment_s"] = round(item["max_segment_s"], 1)
             file_id = item["file_id"]
 
             # Un écart faible entre le meilleur et le deuxième meilleur ancrage
@@ -2499,16 +2490,10 @@ def voice_id_speaker_candidates(speaker_id: int):
                    ftr.wall_clock_start,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
                    s.n_segments, s.max_concurrent_voices,
-                   seg.max_segment_s,
                    (s.acoustic_embedding IS NOT NULL) AS has_embedding
             FROM speakers s
             JOIN files f ON s.file_id = f.id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
-            LEFT JOIN (
-                SELECT speaker_id, MAX(duration_s) AS max_segment_s
-                FROM speaker_segments
-                GROUP BY speaker_id
-            ) seg ON seg.speaker_id = s.id
             WHERE s.id = ?
         """, [speaker_id]).fetchone()
 
@@ -2560,7 +2545,7 @@ def voice_id_speaker_candidates(speaker_id: int):
         "speaker_id": s["id"],
         "speaker_label": s["speaker_label"],
         "total_speech_s": s["total_speech_s"],
-        "max_segment_s": round(s["max_segment_s"], 1) if s["max_segment_s"] is not None else None,
+        "max_segment_s": solo_stats["max_segment_s"],
         "file_id": s["file_id"],
         "filename": s["filename"],
         "operator": s["operator"],
