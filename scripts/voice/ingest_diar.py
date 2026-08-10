@@ -106,6 +106,7 @@ CONTROL_DIR = (
 )
 
 DEFAULT_THRESHOLD        = 0.42
+DEFAULT_MIN_GAP          = 0.15  # ecart minimum avec le meilleur ancrage d une autre personne
 DEFAULT_POLL_INTERVAL    = 30    # secondes entre chaque scan
 DEFAULT_CLUSTER_INTERVAL = 500   # re-cluster tous les N fichiers ingérés
 DEFAULT_CLUSTER_MINUTES  = 30    # ou toutes les N minutes si moins de fichiers
@@ -312,7 +313,8 @@ def _normalize_rows(mat: np.ndarray) -> np.ndarray:
     return mat / norms
 
 
-def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = False) -> dict:
+def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = False,
+                   min_gap: float = DEFAULT_MIN_GAP) -> dict:
     """Affectation vocale en DEUX PHASES, ancrée sur les regroupements fiables existants.
 
     Remplace l'ancien clustering hiérarchique global (scipy linkage + fcluster,
@@ -368,7 +370,7 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
         # Ancrages de la Phase A :
         #   (a) centroid des clusters 'validated'
         cur.execute("""
-            SELECT id, centroid FROM speaker_clusters
+            SELECT id, person_id, centroid FROM speaker_clusters
             WHERE status = 'validated' AND centroid IS NOT NULL
         """)
         anchor_clusters = cur.fetchall()
@@ -399,7 +401,12 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
     #   anch_type: 0 = cluster 'validated', 1 = personne (voice_centroid)
     anch_type = []
     anch_ref  = []
+    anch_owner = []      # personne proprietaire de l ancrage — cle de la regle d ecart
     anch_vectors = []
+
+    # Un ancrage sans personne connue recoit un proprietaire fictif unique et negatif :
+    # il ne se confondra avec aucun autre, donc il compte bien comme un rival.
+    orphan_owner = -1
 
     seen_cluster_ids = set()
     for r in anchor_clusters:
@@ -410,6 +417,11 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
         v = np.asarray(_parse_vector(r["centroid"]), dtype=np.float32).reshape(1, -1)
         anch_type.append(0)
         anch_ref.append(cid)
+        if r["person_id"] is not None:
+            anch_owner.append(int(r["person_id"]))
+        else:
+            anch_owner.append(orphan_owner)
+            orphan_owner -= 1
         anch_vectors.append(v)
 
     seen_person_ids = set()
@@ -421,10 +433,12 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
         v = np.asarray(_parse_vector(r["voice_centroid"]), dtype=np.float32).reshape(1, -1)
         anch_type.append(1)
         anch_ref.append(pid)
+        anch_owner.append(int(pid))
         anch_vectors.append(v)
 
     anch_type  = np.array(anch_type, dtype=np.int8)
     anch_ref   = np.array(anch_ref, dtype=np.int64)
+    anch_owner = np.array(anch_owner, dtype=np.int64)
     anch_vecs  = _normalize_rows(np.vstack(anch_vectors)) if anch_vectors else np.empty((0, embeddings.shape[1]))
 
     n_a = anch_vecs.shape[0]
@@ -442,9 +456,15 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
         best_idx = np.argmin(d2_all, axis=1)          # index du meilleur ancrage
         best_dist = d2_all[np.arange(n), best_idx]
         # Distance au DEUXIÈME meilleur ancrage
-        d2_masked = d2_all.copy()
-        d2_masked[np.arange(n), best_idx] = np.inf
-        runner_up = d2_masked.min(axis=1)
+        # Distance au meilleur ancrage d une AUTRE PERSONNE. Ce n est volontairement
+        # pas le deuxieme meilleur ancrage tout court : une personne possede souvent
+        # des dizaines de clusters, et son propre deuxieme cluster serait toujours
+        # tout proche — l ecart serait minuscule meme quand la decision est evidente.
+        # Le seul rival qui compte est celui qui porterait un AUTRE nom.
+        owner_of_best = anch_owner[best_idx]
+        same_owner = anch_owner[None, :] == owner_of_best[:, None]
+        d2_other = np.where(same_owner, np.inf, d2_all)
+        runner_up = d2_other.min(axis=1)
         runner_up[~np.isfinite(runner_up)] = np.nan
     else:
         best_idx = np.full(n, -1, dtype=np.int64)
@@ -458,7 +478,16 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
     A_cluster = {}   # cluster_id validated -> liste de (global_idx, similarity, runner_up)
     A_person  = {}   # person_id -> liste de (global_idx, similarity, runner_up)
 
-    phase_a_mask = best_dist <= threshold
+    # Regle d ecart : on ne rattache que si le meilleur ancrage devance nettement
+    # le meilleur ancrage d une autre personne. Mesure du 2026-08-09 sur les 2670
+    # voix identifiees : la distance seule plafonne a 90 % de justesse quel que soit
+    # le seuil, et laisse passer 63 % des voix appartenant a quelqu un sans voix de
+    # reference. Avec un ecart minimum de 0.15 cette fuite tombe a 0.41 %.
+    # Un ecart indisponible (aucun rival, cas d un seul ancrage) vaut +inf : on
+    # accepte, il n y a aucune ambiguite possible.
+    gap = np.where(np.isnan(runner_up), np.inf, runner_up - best_dist)
+    phase_a_mask = (best_dist <= threshold) & (gap >= min_gap)
+    n_rejetes_ecart = int(((best_dist <= threshold) & (gap < min_gap)).sum())
     for i in range(n):
         if not phase_a_mask[i]:
             continue
@@ -506,6 +535,8 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
                 B_groups.append([int(remaining[m]) for m in members])
 
     n_b_groups = len(B_groups)
+    print(f"  Ecart minimum exige : {min_gap} → {n_rejetes_ecart} rattachements refusés "
+          f"(assez proches mais trop ambigus)")
     print(f"  Phase A : {n_a_attached} rattachés aux ancrages "
           f"({sum(len(v) for v in A_cluster.values())} → clusters validated, "
           f"{sum(len(v) for v in A_person.values())} → personnes) "
@@ -708,6 +739,7 @@ def run_watch(
     conn,
     extract_root: Path,
     threshold: float,
+    min_gap: float,
     poll_interval: int,
     cluster_interval: int,
     cluster_minutes: int,
@@ -801,7 +833,8 @@ def run_watch(
                     print(f"\n[{now_str}] Déclenchement clustering "
                           f"({ingested_since_cluster} fichiers / {time_since_cluster:.0f}min)")
 
-                cs = run_clustering(conn, threshold=threshold, dry_run=dry_run, allow_orphans=allow_orphans)
+                cs = run_clustering(conn, threshold=threshold, dry_run=dry_run,
+                                    allow_orphans=allow_orphans, min_gap=min_gap)
                 ingested_since_cluster = 0
                 last_cluster_time = time.time()
 
@@ -841,6 +874,7 @@ def run_watch(
 # ── Mode one-shot ─────────────────────────────────────────────────────────────
 
 def run_oneshot(conn, extract_root: Path, do_cluster: bool, threshold: float, dry_run: bool,
+                min_gap: float = DEFAULT_MIN_GAP,
                  allow_orphans: bool = False):
     stats  = {"total": 0, "ingested": 0, "skipped": 0, "errors": 0}
     errors = []
@@ -867,7 +901,8 @@ def run_oneshot(conn, extract_root: Path, do_cluster: bool, threshold: float, dr
     cs = {"n_speakers": 0, "n_clusters": 0}
     if do_cluster:
         print("\nClustering...")
-        cs = run_clustering(conn, threshold=threshold, dry_run=dry_run, allow_orphans=allow_orphans)
+        cs = run_clustering(conn, threshold=threshold, dry_run=dry_run,
+                                    allow_orphans=allow_orphans, min_gap=min_gap)
 
     summary_parts = [
         f"**Ingest** : {n_ing} ingérés, {stats['skipped']} skipped, {n_err} erreurs / {stats['total']} total",
@@ -896,6 +931,9 @@ def main():
     parser.add_argument("--cluster-only",     action="store_true",
                         help="Clustering seul (pas d'ingest)")
     parser.add_argument("--threshold",        type=float, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--min-gap",          type=float, default=DEFAULT_MIN_GAP,
+                        help="ecart minimum avec le meilleur ancrage d une autre personne "
+                             f"(defaut {DEFAULT_MIN_GAP} ; 0 = ancien comportement)")
     parser.add_argument("--poll-interval",    type=int, default=DEFAULT_POLL_INTERVAL,
                         help=f"Secondes entre chaque scan (watch, défaut: {DEFAULT_POLL_INTERVAL})")
     parser.add_argument("--cluster-interval", type=int, default=DEFAULT_CLUSTER_INTERVAL,
@@ -922,6 +960,7 @@ def main():
         run_watch(
             conn, EXTRACT_ROOT,
             threshold=args.threshold,
+            min_gap=args.min_gap,
             poll_interval=args.poll_interval,
             cluster_interval=args.cluster_interval,
             cluster_minutes=args.cluster_minutes,
@@ -932,6 +971,7 @@ def main():
     elif args.cluster_only:
         print("\nClustering seul...")
         cs = run_clustering(conn, threshold=args.threshold, dry_run=args.dry_run,
+                            min_gap=args.min_gap,
                              allow_orphans=args.allow_orphans)
         print(f"→ {cs['n_clusters']} clusters sur {cs['n_speakers']} speakers")
 
@@ -940,6 +980,7 @@ def main():
             conn, EXTRACT_ROOT,
             do_cluster=args.cluster,
             threshold=args.threshold,
+            min_gap=args.min_gap,
             dry_run=args.dry_run,
             allow_orphans=args.allow_orphans,
         )
