@@ -288,7 +288,10 @@
   async function refreshPersonsCounts() {
     try {
       const data = await apiGet(`/api/voice-id/persons-above-seuil?seuil=${state.threshold}`);
-      const counts = new Map((data.persons || []).map(p => [p.id, p.n_candidates]));
+      // L endpoint renvoie person_id, pas id : lire p.id donnait undefined pour
+      // chaque ligne, donc un compteur a 0 partout, donc une liste vide des le
+      // premier mouvement du curseur — y compris en le remettant a 0.
+      const counts = new Map((data.persons || []).map(p => [p.person_id, p.n_candidates]));
       for (const p of state.persons) p.n_candidates = counts.get(p.id) || 0;
       renderPersonsList();
     } catch (e) {
