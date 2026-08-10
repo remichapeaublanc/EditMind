@@ -71,9 +71,9 @@
             <span class="vp-threshold-value v2-mono v2-tnum" id="vp-purity-val">0%</span>
           </div>
 
-          <div class="vp-threshold-row" title="Durée minimale de parole : la durée est le critère de valeur n°1 — une erreur sur 3 s est bénigne, sur 3 min elle est grave. Échelle non linéaire (paliers).">
-            <span class="vp-threshold-label">Durée min</span>
-            <input id="vp-mindur" class="vp-threshold-input" type="range" min="0" max="6" step="1" value="0" aria-label="Durée minimale de parole">
+          <div class="vp-threshold-row" title="Plus longue prise de parole : filtre les voix ayant au moins un passage assez long pour reconnaître quelqu'un (le cumul des prises courtes n'est plus le critère). Échelle non linéaire (paliers).">
+            <span class="vp-threshold-label">Plus longue prise ≥</span>
+            <input id="vp-mindur" class="vp-threshold-input" type="range" min="0" max="6" step="1" value="0" aria-label="Plus longue prise de parole minimale">
             <span class="vp-threshold-value v2-mono v2-tnum" id="vp-mindur-val">0 s</span>
           </div>
 
@@ -128,9 +128,10 @@
   // ===================================================================
   // STATE — un objet, tout en mémoire (pas de localStorage)
   // ===================================================================
-  // Durée minimale — curseur non linéaire. Les durées de parole vont de 0,3 s (voix
-  // isolée) à ~68 s, jusqu à ~20 min pour les plus longues : une échelle linéaire
-  // serait inutilisable, on garde donc une poignée de paliers (0 = aucun filtre).
+  // Plus longue prise de parole — curseur non linéaire. Le critère utile pour
+  // reconnaître quelqu'un est la durée de SON PLUS LONG passage, pas le cumul des
+  // prises. Durées de 0,3 s à ~20 min : une échelle linéaire serait inutilisable,
+  // on garde donc une poignée de paliers (0 = aucun filtre).
   const DUR_STEPS = [0, 2, 5, 10, 30, 60, 180]; // secondes
 
   const state = {
@@ -156,7 +157,7 @@
     // étaient masqués d'office — la page paraissait vide sans expliquer pourquoi.
     // Principe retenu : rien n'est masqué par défaut, l'utilisateur resserre s'il veut.
     purity: 0,
-    minDuration: 0,       // secondes — curseur « durée minimale » (Mod 1), 0 = aucun filtre
+    minDuration: 0,       // secondes — curseur « plus longue prise ≥ » (Mod 1), 0 = aucun filtre
     sortBy: 'vocal',      // 'composite' | 'vocal' | 'duration'
     decisions: {},        // { speaker_id: 'yes' | 'no' | 'noise' | 'reassign' }
     reassignOpen: null,   // speaker_id en cours de reassign, ou null
@@ -267,7 +268,7 @@
         n_validated:    p.n_validated  || 0,
         n_pending_attachments: p.n_pending_attachments || 0,
         total_speech_s: p.total_speech_s || 0,
-        max_speech_to_process_s: p.max_speech_to_process_s || 0,  // filtre durée (Mod 1)
+        max_segment_s: p.max_segment_s || 0,  // plus longue prise (filtre durée, Mod 1)
       }));
       renderPersonsList();
     } catch (e) {
@@ -342,7 +343,7 @@
   // UNIQUEMENT des curseurs de l interface (seuil, pureté, durée minimale).
   // ===================================================================
   function metric(c) {
-    if (state.sortBy === 'duration') return Number(c.total_speech_s) || 0;
+    if (state.sortBy === 'duration') return Number(c.max_segment_s) || 0;
     if (state.sortBy === 'vocal') {
       return c.s_vocal != null ? (Number(c.s_vocal) || 0) : (Number(c.similarity_to_centroid) || 0);
     }
@@ -357,14 +358,15 @@
       .filter(c => metric(c) >= thr)
       // Filtre pureté : purity_pct NULL traité comme 0 (masqué dès que purMin > 0)
       .filter(c => (Number(c.purity_pct) || 0) >= purMin)
-      // Filtre durée minimale (Mod 1) : n affiche que les voix assez longues
-      .filter(c => (Number(c.total_speech_s) || 0) >= minDur)
+      // Filtre « plus longue prise ≥ » (Mod 1) : n affiche que les voix ayant au
+      // moins un passage assez long (le cumul de prises courtes n est plus le critère).
+      .filter(c => (Number(c.max_segment_s) || 0) >= minDur)
       .slice()
       .sort((a, b) => metric(b) - metric(a));
   }
 
   function personMetric(p) {
-    if (state.sortBy === 'duration') return Number(p.max_speech_to_process_s) || 0;
+    if (state.sortBy === 'duration') return Number(p.max_segment_s) || 0;
     return state.sortBy === 'vocal' ? (p.best_vocal || 0) : (p.best_composite || 0);
   }
 
@@ -449,12 +451,12 @@
       });
     } else {
       // Visibilité (Mod 1 + Mod 2) : la personne doit avoir au moins UNE voix à traiter
-      // dont la durée dépasse le curseur (max_speech_to_process_s agrège candidats ET
+      // dont la plus longue prise dépasse le curseur (max_segment_s agrège candidats ET
       // rattachements, déjà dédupliqué pour un max). Le score ne filtre pas plus que
       // le seuil d interface ; une personne avec des rattachements reste visible même
       // si son meilleur score de candidat est sous le seuil (on peut la travailler).
       filtered = all.filter(p =>
-        (Number(p.max_speech_to_process_s) || 0) >= minDur && (
+        (Number(p.max_segment_s) || 0) >= minDur && (
           (Number(p.n_pending_attachments) || 0) > 0 ||
           (personMetric(p) >= thr && (Number(p.best_purity) || 0) >= purMin)
         )
@@ -478,14 +480,14 @@
       const causes = [];
       if (state.threshold > 0) causes.push(`un score sous ${state.threshold}%`);
       if (state.purity > 0) causes.push(`une pureté sous ${state.purity}%`);
-      if (state.minDuration > 0) causes.push(`une durée sous ${durLabel(state.minDuration)}`);
+      if (state.minDuration > 0) causes.push(`une plus longue prise sous ${durLabel(state.minDuration)}`);
       const msg = searchRaw.length > 0
         ? `Aucune personne pour « ${escapeHtml(searchRaw)} »`
         : (causes.length
             ? `Aucune personne ne passe les filtres — sont masquées celles n'ayant que des voix avec ${causes.join(' ou ')}.`
             : `Aucune personne n'a de voix à examiner.`);
       const reset = (searchRaw.length === 0 && causes.length)
-        ? `<button class="vp-empty-btn" id="vp-reset-threshold">Tout afficher (seuil, pureté et durée à 0%)</button>`
+        ? `<button class="vp-empty-btn" id="vp-reset-threshold">Tout afficher (seuil, pureté et plus longue prise à 0)</button>`
         : '';
       listEl.innerHTML = `<div class="vp-empty">${msg}<br>${reset}</div>`;
       const btn = el('vp-reset-threshold');
@@ -648,7 +650,7 @@
       const causes = [];
       if (state.threshold > 0) causes.push(`score sous <span class="v2-mono v2-tnum">${state.threshold}%</span>`);
       if (state.purity > 0) causes.push(`pureté sous <span class="v2-mono v2-tnum">${state.purity}%</span>`);
-      if (state.minDuration > 0) causes.push(`durée sous ${durLabel(state.minDuration)}`);
+      if (state.minDuration > 0) causes.push(`plus longue prise sous ${durLabel(state.minDuration)}`);
       focus.innerHTML = `
         <div style="padding:40px; text-align:center;">
           <div style="font-size:15px; color:var(--text-2);">
@@ -938,7 +940,7 @@
       ? ` · pureté ≥ <span class="v2-mono v2-tnum">${state.purity}%</span>`
       : '';
     const durTag = state.minDuration > 0
-      ? ` · durée ≥ <span class="v2-mono v2-tnum">${durLabel(state.minDuration)}</span>`
+      ? ` · plus longue prise ≥ <span class="v2-mono v2-tnum">${durLabel(state.minDuration)}</span>`
       : '';
 
     // Prise en compte du volume (jamais de plafond silencieux) : on tronque la file
@@ -981,7 +983,10 @@
             ${c.ambiguous ? '<span class="vp-alt-pill-warn" title="Rattachement ambigu">⚠</span>' : ''}
           </span>
         </span>
-        <span class="vp-queue-row-dur" title="${(Number(c.total_speech_s) || 0).toFixed(1)} s">${formatDuration(c.total_speech_s)}</span>
+        <span class="vp-queue-row-dur" title="Plus longue prise ${fmtBandDur(c.max_segment_s)} · ${fmtBandDur(c.total_speech_s)} cumulés · ${c.n_segments != null ? c.n_segments : 0} prises">
+          <span class="vp-queue-dur-long">${fmtBandDur(c.max_segment_s)}</span>
+          <span class="vp-queue-dur-sub">— ${fmtBandDur(c.total_speech_s)} en ${c.n_segments != null ? c.n_segments : 0} prises</span>
+        </span>
       `;
       row.addEventListener('click', () => {
         state.currentIdx = i;

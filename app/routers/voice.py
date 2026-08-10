@@ -1434,33 +1434,47 @@ def voice_id_persons_summary(
                     JOIN speaker_clusters c ON c.id = scm.cluster_id
                     JOIN speakers s2 ON s2.id = scm.speaker_id
                     WHERE c.status = 'validated' AND c.person_id = p.id
-                      AND s2.person_id IS NULL) as n_pending_attachments,
-                   -- Durée maximale de parole parmi les voix à traiter (candidats ET
-                   -- rattachements en attente de confirmation). Le curseur « durée
-                   -- minimale » de l interface filtre la liste des personnes sur cette
-                   -- valeur, pour n afficher que les personnes ayant au moins une voix
-                   -- dont la durée dépasse le seuil (Mod 1 de l interface voix).
-                   (SELECT MAX(t.total_speech_s) FROM (
-                        SELECT s2.total_speech_s
-                        FROM speaker_candidates sc
-                        JOIN speakers s2 ON sc.speaker_id = s2.id
-                        WHERE sc.person_id = p.id AND sc.status = 'suggested'
-                        UNION
-                        SELECT s3.total_speech_s
-                        FROM speaker_cluster_members scm
-                        JOIN speaker_clusters c  ON c.id = scm.cluster_id
-                        JOIN speakers s3 ON s3.id = scm.speaker_id
-                        WHERE c.person_id = p.id AND c.status = 'validated'
-                          AND s3.person_id IS NULL
-                   ) t) as max_speech_to_process_s
+                      AND s2.person_id IS NULL) as n_pending_attachments
             FROM persons p
             ORDER BY n_candidates DESC, best_composite DESC NULLS LAST, p.name ASC
             LIMIT ? OFFSET ?
         """, [limit, offset]).fetchall()
 
+        # Durée de la plus longue prise de parole parmi les voix à traiter de chaque
+        # personne (candidats ET rattachements en attente de confirmation). Le curseur
+        # « plus longue prise » de l interface filtre la liste des personnes sur cette
+        # valeur : une seule jointure agrégée pour toutes les personnes, bien plus
+        # rapide qu une sous-requete par ligne (mesure : endpoints ~9 ms avant).
+        max_rows = conn.execute("""
+            SELECT voip.person_id, MAX(seg.max_s) AS max_segment_s
+            FROM (
+                SELECT speaker_id, MAX(duration_s) AS max_s
+                FROM speaker_segments
+                GROUP BY speaker_id
+            ) seg
+            JOIN (
+                SELECT sc.person_id, sc.speaker_id
+                FROM speaker_candidates sc
+                WHERE sc.status = 'suggested'
+                UNION ALL
+                SELECT c.person_id, scm.speaker_id
+                FROM speaker_cluster_members scm
+                JOIN speaker_clusters c ON c.id = scm.cluster_id
+                JOIN speakers sp ON sp.id = scm.speaker_id
+                WHERE c.status = 'validated' AND sp.person_id IS NULL
+            ) voip ON voip.speaker_id = seg.speaker_id
+            GROUP BY voip.person_id
+        """).fetchall()
+        max_by_person = {r["person_id"]: r["max_segment_s"] for r in max_rows}
+
+    result = [dict(row) for row in rows]
+    for p in result:
+        m = max_by_person.get(p["id"])
+        p["max_segment_s"] = round(m, 1) if m is not None else 0.0
+
     return {
         "total": total,
-        "persons": [dict(row) for row in rows],
+        "persons": result,
     }
 
 
@@ -1510,11 +1524,17 @@ def voice_id_person_candidates(
                    ftr.wall_clock_start,
                    s.speaker_label, s.total_speech_s,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
-                   s.n_segments, s.max_concurrent_voices
+                   s.n_segments, s.max_concurrent_voices,
+                   seg.max_segment_s
             FROM speaker_candidates sc
             JOIN speakers s ON sc.speaker_id = s.id
             JOIN files f ON sc.file_id = f.id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            LEFT JOIN (
+                SELECT speaker_id, MAX(duration_s) AS max_segment_s
+                FROM speaker_segments
+                GROUP BY speaker_id
+            ) seg ON seg.speaker_id = s.id
             WHERE sc.person_id = ? AND sc.status = 'suggested'
             ORDER BY sc.s_composite DESC
             LIMIT ?
@@ -1523,6 +1543,8 @@ def voice_id_person_candidates(
         result = []
         for candidate in candidates:
             cand_dict = dict(candidate)
+            if cand_dict.get("max_segment_s") is not None:
+                cand_dict["max_segment_s"] = round(cand_dict["max_segment_s"], 1)
             speaker_id = cand_dict["speaker_id"]
             file_id = cand_dict["file_id"]
 
@@ -1607,6 +1629,7 @@ def voice_id_person_pending_attachments(
                    s.file_id, s.speaker_label, s.total_speech_s,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
                    s.n_segments, s.max_concurrent_voices,
+                   seg.max_segment_s,
                    f.filename, f.operator, f.shoot_date, f.duration_s,
                    ftr.wall_clock_start
             FROM speaker_cluster_members scm
@@ -1614,6 +1637,11 @@ def voice_id_person_pending_attachments(
             JOIN speakers s ON s.id = scm.speaker_id
             JOIN files f ON f.id = s.file_id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            LEFT JOIN (
+                SELECT speaker_id, MAX(duration_s) AS max_segment_s
+                FROM speaker_segments
+                GROUP BY speaker_id
+            ) seg ON seg.speaker_id = scm.speaker_id
             WHERE sc.status = 'validated' AND sc.person_id = ?
               AND s.person_id IS NULL
             ORDER BY scm.similarity_to_centroid DESC NULLS LAST
@@ -1623,6 +1651,8 @@ def voice_id_person_pending_attachments(
         result = []
         for row in rows:
             item = dict(row)
+            if item.get("max_segment_s") is not None:
+                item["max_segment_s"] = round(item["max_segment_s"], 1)
             file_id = item["file_id"]
 
             # Un écart faible entre le meilleur et le deuxième meilleur ancrage
@@ -2469,10 +2499,16 @@ def voice_id_speaker_candidates(speaker_id: int):
                    ftr.wall_clock_start,
                    s.purity_pct, s.total_solo_s, s.total_overlap_s,
                    s.n_segments, s.max_concurrent_voices,
+                   seg.max_segment_s,
                    (s.acoustic_embedding IS NOT NULL) AS has_embedding
             FROM speakers s
             JOIN files f ON s.file_id = f.id
             LEFT JOIN file_timing_resolved ftr ON f.id = ftr.file_id
+            LEFT JOIN (
+                SELECT speaker_id, MAX(duration_s) AS max_segment_s
+                FROM speaker_segments
+                GROUP BY speaker_id
+            ) seg ON seg.speaker_id = s.id
             WHERE s.id = ?
         """, [speaker_id]).fetchone()
 
@@ -2524,6 +2560,7 @@ def voice_id_speaker_candidates(speaker_id: int):
         "speaker_id": s["id"],
         "speaker_label": s["speaker_label"],
         "total_speech_s": s["total_speech_s"],
+        "max_segment_s": round(s["max_segment_s"], 1) if s["max_segment_s"] is not None else None,
         "file_id": s["file_id"],
         "filename": s["filename"],
         "operator": s["operator"],
