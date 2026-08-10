@@ -693,9 +693,10 @@
             <span class="vp-sep">·</span>
             <span class="v2-mono">${escapeHtml(c.speaker_label || '—')}</span>
           </div>
-          <div class="vp-file-duration" title="${(Number(c.total_speech_s) || 0).toFixed(1)} s">
+          <div class="vp-file-duration" title="Plus longue prise de parole, puis cumul et nombre de prises">
             <svg width="13" height="13" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" aria-hidden="true"><circle cx="10" cy="10" r="7"/><path d="M10 6.5V10l2.5 2"/></svg>
-            <span class="v2-mono v2-tnum">${formatDuration(c.total_speech_s)}</span>
+            <span class="v2-mono v2-tnum">${fmtBandDur(c.max_segment_s)}</span>
+            <span class="vp-file-duration-sub">— ${fmtBandDur(c.total_speech_s)} en ${c.n_segments != null ? c.n_segments : 0} prises</span>
           </div>
           <div class="vp-file-origins">${originBadges(c)}</div>
         </div>

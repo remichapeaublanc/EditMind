@@ -178,6 +178,7 @@
 .vp-file-duration { display: inline-flex; align-items: center; gap: 6px; margin-top: 6px; font-size: 13px; font-weight: 600; color: var(--text); background: var(--accent-soft, var(--surface-2)); padding: 3px 9px; border-radius: 7px; width: fit-content; }
 .vp-file-duration svg { color: var(--accent); }
 .vp-file-duration .v2-mono { font-size: 13px; }
+.vp-file-duration-sub { font-size: 11px; font-weight: 400; color: var(--text-3); }
 
 /* Étiquette d origine — Mod 2 */
 .vp-file-origins { display: flex; gap: 6px; margin-top: 7px; flex-wrap: wrap; }
