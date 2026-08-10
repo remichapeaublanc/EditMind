@@ -2515,8 +2515,11 @@ def voice_id_speaker_candidates(speaker_id: int):
             LIMIT 10
         """, [speaker_id] + exclude_params).fetchall()
 
+        # Doit rester DANS le bloc get_db : hors du with, la connexion est fermee
+        # et l appel levait InterfaceError (mode fichier casse, HTTP 500).
+        solo_stats = _speaker_solo_stats(conn, speaker_id)
+
     s = dict(speaker)
-    solo_stats = _speaker_solo_stats(conn, speaker_id)
     return {
         "speaker_id": s["id"],
         "speaker_label": s["speaker_label"],
