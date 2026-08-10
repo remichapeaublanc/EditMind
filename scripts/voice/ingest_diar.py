@@ -332,7 +332,8 @@ def _normalize_rows(mat: np.ndarray) -> np.ndarray:
 
 
 def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = False,
-                   min_gap: float = DEFAULT_MIN_GAP) -> dict:
+                   min_gap: float = DEFAULT_MIN_GAP,
+                   use_cluster_anchors: bool = False) -> dict:
     """Affectation vocale en DEUX PHASES, ancrée sur les regroupements fiables existants.
 
     Remplace l'ancien clustering hiérarchique global (scipy linkage + fcluster,
@@ -426,8 +427,20 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
     # il ne se confondra avec aucun autre, donc il compte bien comme un rival.
     orphan_owner = -1
 
+    # Ancrages nommes : la voix de REFERENCE des personnes uniquement.
+    #
+    # Mesure du 2026-08-11 qui a impose ce choix : le centroide median d un cluster valide
+    # ne ressemble qu a 60,9 % a la voix de reference de sa propre personne, et 1 784 des
+    # 2 026 clusters valides n ont qu UN SEUL membre — leur centroide est donc une prise de
+    # son isolee, pas une voix. Se rattacher a 75 % d un tel centroide veut dire ressembler
+    # a cet enregistrement precis (meme micro, meme moment, meme fond sonore), pas a la
+    # personne : trois voix rattachees a des clusters de Participant E a plus de 75 %
+    # ressemblaient a 5, 6 et 7 % a sa vraie voix de reference.
+    # La calibration des 75 % a ete mesuree contre les voix de reference des personnes, pas
+    # contre des centroides de clusters : elle ne se transporte pas. On n ancre donc que sur
+    # ce qui est calibre. --anchor-clusters permet de retablir l ancien comportement.
     seen_cluster_ids = set()
-    for r in anchor_clusters:
+    for r in (anchor_clusters if use_cluster_anchors else []):
         cid = r["id"]
         if cid in seen_cluster_ids:
             continue
@@ -460,8 +473,9 @@ def run_clustering(conn, threshold: float, dry_run: bool, allow_orphans: bool = 
     anch_vecs  = _normalize_rows(np.vstack(anch_vectors)) if anch_vectors else np.empty((0, embeddings.shape[1]))
 
     n_a = anch_vecs.shape[0]
-    print(f"  Ancrages Phase A : {n_a} ({len(anchor_clusters)} clusters validated, "
-          f"{len(anchor_persons)} voice_centroid de personnes)")
+    print(f"  Ancrages Phase A : {n_a} "
+          f"({len(anchor_clusters) if use_cluster_anchors else 0} clusters validated, "
+          f"{len(anchor_persons)} voix de reference de personnes)")
     if n_a == 0:
         print("  Aucun ancrage fiable — Phase A vide, on passe directement en Phase B")
 
@@ -760,6 +774,7 @@ def run_watch(
     extract_root: Path,
     threshold: float,
     min_gap: float,
+    use_cluster_anchors: bool,
     poll_interval: int,
     cluster_interval: int,
     cluster_minutes: int,
@@ -854,7 +869,8 @@ def run_watch(
                           f"({ingested_since_cluster} fichiers / {time_since_cluster:.0f}min)")
 
                 cs = run_clustering(conn, threshold=threshold, dry_run=dry_run,
-                                    allow_orphans=allow_orphans, min_gap=min_gap)
+                                    allow_orphans=allow_orphans, min_gap=min_gap,
+                                    use_cluster_anchors=use_cluster_anchors)
                 ingested_since_cluster = 0
                 last_cluster_time = time.time()
 
@@ -895,6 +911,7 @@ def run_watch(
 
 def run_oneshot(conn, extract_root: Path, do_cluster: bool, threshold: float, dry_run: bool,
                 min_gap: float = DEFAULT_MIN_GAP,
+                use_cluster_anchors: bool = False,
                  allow_orphans: bool = False):
     stats  = {"total": 0, "ingested": 0, "skipped": 0, "errors": 0}
     errors = []
@@ -922,7 +939,8 @@ def run_oneshot(conn, extract_root: Path, do_cluster: bool, threshold: float, dr
     if do_cluster:
         print("\nClustering...")
         cs = run_clustering(conn, threshold=threshold, dry_run=dry_run,
-                                    allow_orphans=allow_orphans, min_gap=min_gap)
+                                    allow_orphans=allow_orphans, min_gap=min_gap,
+                                    use_cluster_anchors=use_cluster_anchors)
 
     summary_parts = [
         f"**Ingest** : {n_ing} ingérés, {stats['skipped']} skipped, {n_err} erreurs / {stats['total']} total",
@@ -951,6 +969,9 @@ def main():
     parser.add_argument("--cluster-only",     action="store_true",
                         help="Clustering seul (pas d'ingest)")
     parser.add_argument("--threshold",        type=float, default=DEFAULT_THRESHOLD)
+    parser.add_argument("--anchor-clusters", action="store_true",
+                        help="ancrer aussi sur les centroides des clusters valides "
+                             "(ancien comportement, non calibre — voir le commentaire du code)")
     parser.add_argument("--min-gap",          type=float, default=DEFAULT_MIN_GAP,
                         help="ecart minimum avec le meilleur ancrage d une autre personne "
                              f"(defaut {DEFAULT_MIN_GAP} ; 0 = ancien comportement)")
@@ -981,6 +1002,7 @@ def main():
             conn, EXTRACT_ROOT,
             threshold=args.threshold,
             min_gap=args.min_gap,
+            use_cluster_anchors=args.anchor_clusters,
             poll_interval=args.poll_interval,
             cluster_interval=args.cluster_interval,
             cluster_minutes=args.cluster_minutes,
@@ -992,6 +1014,7 @@ def main():
         print("\nClustering seul...")
         cs = run_clustering(conn, threshold=args.threshold, dry_run=args.dry_run,
                             min_gap=args.min_gap,
+                            use_cluster_anchors=args.anchor_clusters,
                              allow_orphans=args.allow_orphans)
         print(f"→ {cs['n_clusters']} clusters sur {cs['n_speakers']} speakers")
 
@@ -1001,6 +1024,7 @@ def main():
             do_cluster=args.cluster,
             threshold=args.threshold,
             min_gap=args.min_gap,
+            use_cluster_anchors=args.anchor_clusters,
             dry_run=args.dry_run,
             allow_orphans=args.allow_orphans,
         )
