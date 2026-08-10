@@ -50,7 +50,9 @@ Couture (recollage post-portage par domaines) — ajoutés en fin de fichier :
 
 import asyncio
 import json
+import logging
 import subprocess
+import threading
 import sys
 import unicodedata
 import re as _re
@@ -385,6 +387,48 @@ def get_cluster(cluster_id: int):
 # `_clear_speakers_from_person` est la rétrogradation symétrique (incertain/
 # rejected sur un cluster -> speakers remis à NULL).
 # ============================================================================
+
+# Verrou de rafraichissement des scores. Chaque validation declenche une
+# consolidation de la personne, qui declenchait a son tour un recalcul COMPLET de
+# speaker_candidates (--reset). Tant que la table faisait 214 lignes personne ne
+# l a vu ; depuis le retrait des filtres elle en fait plus de 300 000 et chaque
+# passe dure des dizaines de minutes. Resultat mesure le 2026-08-10 : 37 recalculs
+# complets en parallele, charge 38 sur le NAS.
+# Deux gardes : un verrou (un seul rafraichissement a la fois, les autres passent
+# leur tour) et un perimetre reduit (--person-id au lieu de --reset).
+_score_refresh_lock = threading.Lock()
+
+
+def _refresh_scores_async(person_id: int | None = None):
+    """Rafraichit les scores en tache de fond, au plus un a la fois.
+
+    person_id renseigne : ne recalcule que les candidats de cette personne
+    (upsert ON CONFLICT, aucune ligne en double). person_id None : passe
+    complete, reservee aux actions explicites de l utilisateur.
+    """
+    def _run():
+        log = logging.getLogger("editmind.voice")
+        if not _score_refresh_lock.acquire(blocking=False):
+            log.info("Rafraichissement des scores deja en cours — passe ignoree "
+                     "(personne %s)", person_id)
+            return
+        try:
+            if person_id is None:
+                subprocess.run(["python", "/scripts/voice/score_clusters.py"],
+                               capture_output=True)
+                cmd = ["python", "/scripts/voice/compute_candidates.py", "--reset"]
+            else:
+                cmd = ["python", "/scripts/voice/compute_candidates.py",
+                       "--person-id", str(person_id)]
+            r = subprocess.run(cmd, capture_output=True)
+            if r.returncode != 0:
+                log.warning("Rafraichissement des scores en echec (%s) : %s",
+                            cmd, r.stderr.decode("utf-8", "replace")[-400:])
+        finally:
+            _score_refresh_lock.release()
+
+    threading.Thread(target=_run, daemon=True).start()
+
 
 def _schedule_person_consolidation(person_id, source: str):
     """Relance la consolidation du centroïde de la personne en tâche de fond.
@@ -1236,11 +1280,7 @@ def consolidate_all_persons():
     # Rafraîchir les scores en arrière-plan (score_clusters puis compute_candidates) —
     # aucune assignation automatique : score_clusters.py écrit uniquement
     # best_match_person_id/best_match_score, à valider humainement via /clusters.
-    import threading
-    def _refresh_all():
-        subprocess.run(["python", "/scripts/voice/score_clusters.py"], capture_output=True)
-        subprocess.run(["python", "/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
-    threading.Thread(target=_refresh_all, daemon=True).start()
+    _refresh_scores_async(None)
 
     return {
         "persons_updated": persons_updated,
@@ -1264,11 +1304,7 @@ def consolidate_one_person(person_id: int):
     if res is None:
         return {"voice_centroid_updated": False, "n_speakers_used": 0, "method": "medoid"}
 
-    import threading
-    def _refresh_one():
-        subprocess.run(["python", "/scripts/voice/score_clusters.py"], capture_output=True)
-        subprocess.run(["python", "/scripts/voice/compute_candidates.py", "--reset"], capture_output=True)
-    threading.Thread(target=_refresh_one, daemon=True).start()
+    _refresh_scores_async(person_id)
 
     return {
         "voice_centroid_updated": True,
