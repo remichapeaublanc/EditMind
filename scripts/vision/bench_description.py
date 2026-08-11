@@ -135,7 +135,38 @@ franchement lorsque tu n'es pas certain de ta lecture.
 N'affirme rien que tu ne voies pas. En cas de doute, dis-le plutôt que de trancher."""
 
 
-def construire_invite(mode: str, rush: str, metadonnees: dict) -> str:
+def bloc_transcription(rush: str, transcriptions: dict) -> str:
+    """Paroles déjà consolidées par EditMind, injectées en texte.
+
+    Contourne le fait que Gemma, via l'API hébergée, ne reçoit que des images et ne peut
+    donc rien entendre. C'est aussi plus économe que l'audio brut chez Gemini (32 tokens
+    par seconde) et plus fiable, puisque ces transcriptions sont déjà consolidées et que
+    les locuteurs y sont identifiés.
+
+    Le garde-fou de la dernière ligne est essentiel : une voix entendue ne prouve pas que
+    la personne est à l'image — une caméra capte des voix hors champ et filme des visages
+    qui ne parlent pas. Sans lui, le modèle déduirait une présence visuelle de la parole.
+    """
+    lignes = (transcriptions.get(rush) or {}).get("lignes") or []
+    if not lignes:
+        return ""
+    dialogue = "\n".join(
+        f"[{int(float(l['t'])//60):02d}:{int(float(l['t'])%60):02d}] {l['qui']} : {l['txt'].strip()}"
+        for l in lignes if l.get("txt")
+    )
+    return f"""CE QUI EST DIT DANS CETTE VIDÉO
+
+Transcription de la bande son, déjà établie et vérifiée. Les timecodes correspondent à ceux \
+de la vidéo.
+
+{dialogue}
+
+Attention : entendre une voix ne signifie pas que la personne est à l'image. Ne déduis pas de \
+la parole ce que tu ne vois pas."""
+
+
+def construire_invite(mode: str, rush: str, metadonnees: dict,
+                      transcriptions: dict | None = None) -> str:
     if mode == "ouvert":
         return INVITE_OUVERTE
     m = metadonnees.get(rush)
@@ -154,7 +185,13 @@ def construire_invite(mode: str, rush: str, metadonnees: dict) -> str:
 
 Ces informations sont vérifiées. Ne les contredis pas et ne cherche pas à les redeviner à \
 partir de l'image."""
-    return f"{CONTEXTE_COMMUN}\n\n{bloc}\n\n{CONSIGNE}"
+    morceaux = [CONTEXTE_COMMUN, bloc]
+    if transcriptions:
+        t = bloc_transcription(rush, transcriptions)
+        if t:
+            morceaux.append(t)
+    morceaux.append(CONSIGNE)
+    return "\n\n".join(morceaux)
 
 
 MODES = ("ouvert", "guide")
@@ -454,8 +491,19 @@ def charger_metadonnees() -> dict:
     return {m["rush"]: m for m in json.load(open(chemin))}
 
 
-def lancer(rushes, jeux, modeles, modes, api_key, a_blanc):
+def charger_transcriptions() -> dict:
+    chemin = f"{RACINE}/transcriptions_rushes.json"
+    if not os.path.exists(chemin):
+        return {}
+    return {t["rush"]: t for t in json.load(open(chemin))}
+
+
+def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False, avec_transcription=False):
     metadonnees = charger_metadonnees()
+    transcriptions = charger_transcriptions() if avec_transcription else {}
+    # Le suffixe distingue les variantes dans les noms de fichiers : sans lui, une
+    # deuxième manche écraserait — ou pire, ferait ignorer — la première.
+    suffixe = ("+son" if avec_son else "") + ("+transcript" if avec_transcription else "")
     os.makedirs(RESULTATS, exist_ok=True)
     index = f"{RESULTATS}/_index.csv"
     nouveau = not os.path.exists(index)
@@ -478,14 +526,14 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc):
             for nom_modele in modeles:
                 m = MODELES[nom_modele]
                 for mode in modes:
-                    prefixe = f"{rush}__{jeu}__{nom_modele}__{mode}"
-                    if any(f.startswith(prefixe) for f in os.listdir(RESULTATS)):
+                    prefixe = f"{rush}__{jeu}__{nom_modele}__{mode}{suffixe}"
+                    if any(f.startswith(prefixe + "__") for f in os.listdir(RESULTATS)):
                         print(f"· déjà fait, ignoré : {prefixe}")
                         continue
 
                     print(f"\n▸ {rush} | {jeu} | {nom_modele} | {mode}")
                     print(f"    {duree:.0f} s → {n_images} images (fps={fps:.4f})")
-                    invite = construire_invite(mode, rush, metadonnees)
+                    invite = construire_invite(mode, rush, metadonnees, transcriptions)
                     if a_blanc:
                         faits += 1
                         continue
@@ -495,7 +543,8 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc):
                     dossier_images = None
                     try:
                         if m.famille == "gemini":
-                            fichier = televerser(preparer_video(chemin), api_key)
+                            source = chemin if avec_son else preparer_video(chemin)
+                            fichier = televerser(source, api_key)
                             partie = {"file_data": {"mime_type": fichier["mimeType"],
                                                     "file_uri": fichier["uri"]}}
                             if duree >= 64:  # sinon on laisse le défaut de 1 image/s
@@ -522,7 +571,8 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc):
 
                     base = f"{RESULTATS}/{prefixe}__{horodatage}"
                     json.dump(
-                        {"rush": rush, "jeu_proxy": jeu, "modele": nom_modele, "mode": mode,
+                        {"rush": rush, "jeu_proxy": jeu, "modele": nom_modele,
+                         "mode": mode + suffixe,
                          "invite": invite, "fichier_envoye": chemin,
                          "duree_video_s": round(duree, 2), "images_demandees": n_images,
                          "fps_demande": round(fps, 6), "statut": statut,
@@ -536,7 +586,7 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc):
                         print(f"    ✓ {len(texte)} caractères en {ecoule:.0f} s")
 
                     u = (reponse or {}).get("usageMetadata", {})
-                    ecrivain.writerow([horodatage, rush, jeu, nom_modele, mode, statut,
+                    ecrivain.writerow([horodatage, rush, jeu, nom_modele, mode + suffixe, statut,
                                        round(duree, 1), n_images,
                                        u.get("promptTokenCount"), u.get("candidatesTokenCount"),
                                        u.get("thoughtsTokenCount"), round(ecoule, 1),
@@ -558,6 +608,10 @@ def main():
     p.add_argument("--modes", nargs="+", default=["ouvert"], choices=list(MODES))
     p.add_argument("--rushes", nargs="*", default=None,
                    help="limiter à certains rushes (nom sans suffixe de proxy)")
+    p.add_argument("--son", action="store_true",
+                   help="envoie la bande son (Gemini uniquement ; Gemma ne recoit que des images)")
+    p.add_argument("--transcription", action="store_true",
+                   help="injecte la transcription EditMind dans le prompt (mode guide)")
     p.add_argument("--dry-run", action="store_true",
                    help="montre ce qui serait fait, sans rien envoyer")
     a = p.parse_args()
@@ -579,8 +633,11 @@ def main():
         print(f"  {nom:<24} {m.rpm} req/min, {m.rpd} req/jour, {m.tpm} tokens/min")
     print()
 
+    if a.son and any(MODELES[m].famille != "gemini" for m in a.modeles):
+        sys.exit("--son ne vaut que pour les modeles Gemini : Gemma ne recoit que des images.")
     faits = lancer(rushes, a.jeux, a.modeles, a.modes,
-                   None if a.dry_run else cle_api(), a.dry_run)
+                   None if a.dry_run else cle_api(), a.dry_run,
+                   avec_son=a.son, avec_transcription=a.transcription)
     print(f"\n{faits} appels traités. Résultats bruts : {RESULTATS}")
 
 

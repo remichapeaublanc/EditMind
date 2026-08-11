@@ -200,6 +200,48 @@ Projeté sur les 6 567 rushes → 15,9 M tokens d'entrée, 11,0 M de sortie.
 mille.** Elle reposait sur d'autres hypothèses (pas d'échantillonnage à 64 images, pas de
 résolution basse, tarifs d'une autre époque).
 
+### Le son n'apporte rien à la description — mesuré, pas supposé
+
+Deux manches supplémentaires : Gemini avec la bande son, et Gemma avec la transcription EditMind
+injectée dans le prompt (Gemma, via l'API, ne peut rien entendre).
+
+**Étalon de bruit d'abord** : un rush avait perdu sa piste audio au réencodage. Sa manche « avec
+son » a donc rejoué **exactement la même entrée muette** — et a produit une réponse **15 % plus
+courte**. Tout écart de longueur inférieur à ~15 % est donc du bruit, pas un effet.
+
+| Variante | Coût en tokens | Effet sur la longueur | Dossards lus |
+|---|---|---|---|
+| Gemini + bande son | **×2 à ×4** | −15 à −35 % (une hausse à +21 %) | **identiques** |
+| Gemma + transcription | +15 à +150 % | dans le bruit, sauf un cas à +87 % | **identiques** |
+
+**Aucun des deux ne change la lecture des dossards** — mêmes numéros, y compris le même faux 53.
+Et à la lecture, aucun des deux n'apporte d'information visuelle nouvelle : la substance est la
+même. **Aucun modèle n'a confondu « entendu » et « vu »** : le garde-fou explicite du prompt a
+tenu.
+
+**Conclusion d'architecture** : garder la description visuelle et la transcription **séparées**,
+et les croiser au moment de la recherche. EditMind possède déjà la parole, dûment consolidée et
+attribuée ; la réinjecter dans le prompt de vision est un coût pur. Répond aussi à la question
+« Gemma pourrait-il être le modèle à tout faire ? » — lui donner la transcription ne comble pas
+son écart avec Gemini, car cet écart est dans la **lecture de l'image**, que le texte ne corrige
+pas.
+
+### Précision de lecture des dossards, contre la vérité terrain de Rémi
+
+Vérité humaine sur `A003C0002` (lue sur l'original 4K) : **08, 16, 26, 62, 66, 75**.
+
+| Manche | Modèle | Lus | Justes | Faux | Précision |
+|---|---|---|---|---|---|
+| à l'aveugle | Gemini 3.6 Flash | 08, 62, 66, 26 | 4 | 0 | **100 %** |
+| guidée | Gemini 3.6 Flash | + **53** | 4 | 1 | 80 % |
+| à l'aveugle / guidée | Gemma 4 31B | 08, 62, 66 | 3 | 0 | 100 % |
+
+**Demander explicitement les dossards coûte de la précision** : le seul numéro inventé de tout le
+test n'apparaît qu'en mode guidé — sans qu'on ait donné la moindre liste. Le modèle l'avait
+toutefois signalé « lecture incertaine » : ne retenir que les lectures affirmées ramène la
+précision à 100 %. Personne n'a lu le 16 ni le 75, que Rémi lui-même qualifie d'incertain et de
+difficile — plafond probable du 720p réduit à 66 tokens par image.
+
 ---
 
 ## PHASE B — Industrialiser la description *(après la décision V1)*
