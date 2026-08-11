@@ -165,8 +165,14 @@ Attention : entendre une voix ne signifie pas que la personne est à l'image. Ne
 la parole ce que tu ne vois pas."""
 
 
+HORODATAGE = """Chaque image est précédée de son instant exact dans la vidéo, au format \
+[MM:SS]. Ces instants sont mesurés, pas approximatifs : appuie-toi dessus pour tes timecodes \
+plutôt que de supposer un intervalle régulier entre les images."""
+
+
 def construire_invite(mode: str, rush: str, metadonnees: dict,
-                      transcriptions: dict | None = None) -> str:
+                      transcriptions: dict | None = None,
+                      horodater: bool = False) -> str:
     if mode == "ouvert":
         return INVITE_OUVERTE
     m = metadonnees.get(rush)
@@ -190,7 +196,7 @@ partir de l'image."""
         t = bloc_transcription(rush, transcriptions)
         if t:
             morceaux.append(t)
-    morceaux.append(CONSIGNE)
+    morceaux.append(CONSIGNE + ("\n\n" + HORODATAGE if horodater else ""))
     return "\n\n".join(morceaux)
 
 
@@ -373,7 +379,8 @@ def televerser(chemin: str, api_key: str) -> dict:
     return fichier
 
 
-def extraire_images(chemin: str, n: int, dossier: str, hauteur: int = 720) -> list[str]:
+def extraire_images(chemin: str, n: int, dossier: str, hauteur: int = 720,
+                    nettes: bool = False) -> list[str]:
     """n images réparties à intervalles égaux, redimensionnées à `hauteur` pixels.
 
     L'extraction se fait par **recherche directe** (`-ss` avant `-i`, une image à la fois)
@@ -383,19 +390,31 @@ def extraire_images(chemin: str, n: int, dossier: str, hauteur: int = 720) -> li
     """
     os.makedirs(dossier, exist_ok=True)
     existantes = sorted(f"{dossier}/{f}" for f in os.listdir(dossier) if f.endswith(".jpg"))
+    duree = duree_s(chemin)
     if len(existantes) == n:
         return existantes
     for f in existantes:
         os.remove(f)
-    duree = duree_s(chemin)
     for i in range(n):
         # Milieu de chaque tranche : même répartition que le filtre fps, mais atteignable
         # par recherche directe.
         t = duree * (i + 0.5) / n
+        if nettes:
+            # Chaîne « propre » : l'image sort du 4K quasi non compressé de l'original,
+            # elle est réduite avec Lanczos (filtre le plus fidèle sur les détails fins,
+            # là où une réduction brutale les efface), en calculant en pleine précision
+            # de chrominance, puis enregistrée en JPEG de qualité maximale.
+            # Sert à tester si c'est la compression du proxy qui abîme les petits
+            # détails — les numéros de dossard, le texte sur les vêtements.
+            filtres = (f"scale=-2:{hauteur}:flags=lanczos+accurate_rnd+full_chroma_int"
+                       f":in_range=full:out_range=full")
+            args = ["-vf", filtres, "-q:v", "1", "-qmin", "1"]
+        else:
+            args = ["-vf", f"scale=-2:{hauteur}", "-q:v", "2"]
         subprocess.run(
             ["ffmpeg", "-y", "-v", "error", "-hwaccel", "videotoolbox",
              "-ss", f"{t:.3f}", "-i", chemin, "-frames:v", "1",
-             "-vf", f"scale=-2:{hauteur}", "-q:v", "2", f"{dossier}/img_{i:03d}.jpg"],
+             *args, f"{dossier}/img_{i:03d}_t{int(t//60):02d}m{t%60:06.3f}s.jpg"],
             check=True,
         )
     return sorted(f"{dossier}/{f}" for f in os.listdir(dossier) if f.endswith(".jpg"))
@@ -444,7 +463,7 @@ def appeler(m: Modele, parties: list, api_key: str,
             r = requests.post(
                 f"{BASE}/v1beta/models/{m.ident}:generateContent",
                 headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
-                json=corps, timeout=1800,
+                json=corps, timeout=240,
             )
         except requests.RequestException as e:
             print(f"    réseau ({e}) — nouvelle tentative dans {attente} s")
@@ -510,18 +529,21 @@ def charger_transcriptions() -> dict:
 
 
 def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False,
-           avec_transcription=False, source_4k=False, budget="low", images_max=64):
+           avec_transcription=False, source_4k=False, budget="low", images_max=64,
+           images_nettes=False, horodater=False, repetition=0):
     budget_visuel = f"MEDIA_RESOLUTION_{budget.upper()}"
-    tokens_par_image = {"low": 66, "medium": 66, "high": 280}.get(budget, 66)
+    tokens_par_image = {"low": 66, "medium": 258, "high": 258}.get(budget, 66)
     metadonnees = charger_metadonnees()
     transcriptions = charger_transcriptions() if avec_transcription else {}
-    originaux = inventorier(["RUSHES_ORIGINAUX"]).items() if source_4k else {}
-    originaux = {k: v["RUSHES_ORIGINAUX"] for k, v in originaux} if source_4k else {}
+    besoin_originaux = source_4k or images_nettes
+    originaux = (inventorier(["RUSHES_ORIGINAUX"]).items() if besoin_originaux else {})
+    originaux = ({k: v["RUSHES_ORIGINAUX"] for k, v in originaux} if besoin_originaux else {})
     # Le suffixe distingue les variantes dans les noms de fichiers : sans lui, une
     # deuxième manche écraserait — ou pire, ferait ignorer — la première.
     suffixe = ("+son" if avec_son else "") + ("+transcript" if avec_transcription else "") \
-        + ("+4k" if source_4k else "") + (f"+{budget}" if budget != "low" else "") \
-        + (f"+{images_max}img" if images_max != 64 else "")
+        + ("+nettes" if images_nettes else "") + ("+4k" if source_4k else "") + (f"+{budget}" if budget != "low" else "") \
+        + (f"+{images_max}img" if images_max != 64 else "") \
+        + ("+horodate" if horodater else "") + (f"+rep{repetition}" if repetition else "")
     os.makedirs(RESULTATS, exist_ok=True)
     index = f"{RESULTATS}/_index.csv"
     nouveau = not os.path.exists(index)
@@ -540,20 +562,25 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False,
                 continue
             duree = duree_s(chemin)
             fps, n_images = echantillonnage(duree)
-            if n_images > images_max:   # plafond abaissé pour tenir sous la limite de tokens
+            if n_images != images_max and images_max != 64:
+                # Grille de mesure : on impose le nombre d'images demandé, au-dessus comme
+                # en dessous de la règle par défaut.
                 n_images, fps = images_max, images_max / duree
 
             for nom_modele in modeles:
                 m = MODELES[nom_modele]
                 for mode in modes:
                     prefixe = f"{rush}__{jeu}__{nom_modele}__{mode}{suffixe}"
-                    if any(f.startswith(prefixe + "__") for f in os.listdir(RESULTATS)):
+                    deja = [f for f in os.listdir(RESULTATS)
+                            if f.startswith(prefixe + "__") and f.endswith(".json")]
+                    if any(json.load(open(f"{RESULTATS}/{f}")).get("statut") == "ok"
+                           for f in deja):
                         print(f"· déjà fait, ignoré : {prefixe}")
                         continue
 
                     print(f"\n▸ {rush} | {jeu} | {nom_modele} | {mode}")
                     print(f"    {duree:.0f} s → {n_images} images (fps={fps:.4f})")
-                    invite = construire_invite(mode, rush, metadonnees, transcriptions)
+                    invite = construire_invite(mode, rush, metadonnees, transcriptions, horodater)
                     if a_blanc:
                         faits += 1
                         continue
@@ -571,17 +598,28 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False,
                                 partie["video_metadata"] = {"fps": round(fps, 6)}
                             parties = [partie, {"text": invite}]
                         else:
-                            src = originaux.get(rush, chemin) if source_4k else chemin
-                            dossier_images = (f"{CACHE}/images/{rush}__"
-                                              f"{'ORIGINAL4K' if source_4k else jeu}"
+                            src = originaux.get(rush, chemin) if (source_4k or images_nettes) else chemin
+                            etiq = ("NETTES720" if images_nettes else
+                                    "ORIGINAL4K" if source_4k else jeu)
+                            dossier_images = (f"{CACHE}/images/{rush}__{etiq}"
                                               f"__{n_images}__{budget}")
-                            images = extraire_images(src, n_images, dossier_images,
-                                                     hauteur=2160 if source_4k else 720)
-                            parties = [
-                                {"inline_data": {"mime_type": "image/jpeg",
-                                                 "data": base64.b64encode(open(i, "rb").read()).decode()}}
-                                for i in images
-                            ] + [{"text": invite}]
+                            images = extraire_images(
+                                src, n_images, dossier_images,
+                                hauteur=720 if images_nettes else (2160 if source_4k else 720),
+                                nettes=images_nettes)
+                            parties = []
+                            for k, img in enumerate(images):
+                                if horodater:
+                                    # Le modèle ne reçoit aucun nom de fichier : sans cette
+                                    # étiquette, il ignore où chaque image se situe dans le
+                                    # temps et déduit un espacement — juste quand les images
+                                    # sont rapprochées, faux quand elles sont espacées.
+                                    t = duree * (k + 0.5) / n_images
+                                    parties.append({"text": f"[{int(t//60):02d}:{int(t%60):02d}]"})
+                                parties.append({"inline_data": {
+                                    "mime_type": "image/jpeg",
+                                    "data": base64.b64encode(open(img, "rb").read()).decode()}})
+                            parties.append({"text": invite})
 
                         # 66 tokens par image, mesuré — plus une marge pour le raisonnement.
                         attendre_creneau(m, n_images * tokens_par_image + 1500)
@@ -638,10 +676,17 @@ def main():
                    help="injecte la transcription EditMind dans le prompt (mode guide)")
     p.add_argument("--source-4k", action="store_true",
                    help="extrait les images des originaux 4K au lieu des proxies (Gemma)")
+    p.add_argument("--images-nettes", action="store_true",
+                   help="images tirees du 4K original, reduites en 720p au filtre Lanczos, "
+                        "JPEG qualite maximale (teste si la compression du proxy abime les details)")
     p.add_argument("--budget", default="low", choices=["low", "medium", "high"],
                    help="tokens par image : low/medium=66, high=280")
     p.add_argument("--images-max", type=int, default=64,
                    help="plafond d images par rush (baisser si budget eleve, cf. 16k tokens/min)")
+    p.add_argument("--horodater", action="store_true",
+                   help="precede chaque image de son instant reel [MM:SS] dans la requete")
+    p.add_argument("--repetition", type=int, default=0,
+                   help="numero de tirage : permet de rejouer une meme condition")
     p.add_argument("--dry-run", action="store_true",
                    help="montre ce qui serait fait, sans rien envoyer")
     a = p.parse_args()
@@ -668,7 +713,9 @@ def main():
     faits = lancer(rushes, a.jeux, a.modeles, a.modes,
                    None if a.dry_run else cle_api(), a.dry_run,
                    avec_son=a.son, avec_transcription=a.transcription,
-                   source_4k=a.source_4k, budget=a.budget, images_max=a.images_max)
+                   source_4k=a.source_4k, budget=a.budget, images_max=a.images_max,
+                   images_nettes=a.images_nettes, horodater=a.horodater,
+                   repetition=a.repetition)
     print(f"\n{faits} appels traités. Résultats bruts : {RESULTATS}")
 
 

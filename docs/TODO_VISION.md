@@ -279,6 +279,79 @@ Contraintes rencontrées, à retenir : 64 images 4K pèsent 20 Mo, soit pile la 
 ligne ; et à 280 tokens par image, 64 images dépassent le plafond de 16 000 tokens/minute. D'où
 les 32 images de ce test.
 
+### ⭐ Horodater chaque image corrige les timecodes des rushes longs
+
+**Le problème.** Gemma reçoit des images sans aucune information de temps (l'API n'envoie que
+des octets, jamais un nom de fichier). Il en déduit donc un espacement — juste quand les images
+sont rapprochées, très faux quand elles sont espacées. Sur un rush de 10 min 44, il a décrit
+l'intégralité du contenu en l'étiquetant **00:00, 00:01, 00:02**, en précisant même croire
+n'avoir reçu « qu'un court segment du rush ».
+
+**Le correctif.** Insérer un texte `[MM:SS]` **avant chaque image** dans la requête, et le
+déclarer dans la consigne (« ces instants sont mesurés, pas approximatifs »).
+
+**Mesure** — 3 rushes longs × 2 conditions × **3 tirages** (la répétition est indispensable : une
+même configuration donnait 4,8 s puis 2,2 s d'espacement déduit) :
+
+| Rush | Durée | Sans horodatage | **Avec horodatage** |
+|---|---|---|---|
+| `20260205_A7siii9323` | 644 s | −100 %, −88 %, −94 % | **+1 %, +1 %, +1 %** |
+| `A003C0002` | 307 s | −39 %, −71 %, −39 % | **−1 %, −1 %, −3 %** |
+| `DJI_20260206135722` | 374 s | −39 %, −39 %, −39 % | **−1 %, −1 %, −1 %** |
+
+**Aucun recouvrement entre les deux distributions**, sur 18 appels. Le nombre de repères
+temporels augmente aussi fortement : de 8-11 à **32-47** sur `A003C0002`, soit quatre fois plus
+de granularité.
+
+Vérifié en lisant les textes : le modèle **ancre** ses observations sur les instants fournis
+(« À [00:07], on distingue le numéro 66 »), avec des valeurs qui tombent sur les multiples réels
+de l'échantillonnage. Il ne recopie pas les étiquettes.
+
+**Portée** : ne concerne que les **1 213 rushes de plus de 64 s**. Les 5 354 rushes courts sont
+échantillonnés à 1 image/seconde et leurs timecodes étaient déjà justes — vérifié sur 4 rushes.
+
+### Ce que la grille de réglages a vraiment établi
+
+Grille à budget de tokens constant sur `A003C0002`, de 12 à 192 images, aux deux poids par image.
+
+- **Gemma n'expose que deux poids par image**, pas cinq : `LOW` = 66 tokens, tout le reste
+  (`MEDIUM`, `HIGH`, défaut) = **258**, `ULTRA_HIGH` refusé. Les cinq paliers documentés
+  (70/140/280/560/1120) ne sont pas accessibles par cette API.
+- **Aucun réglage ne se détache sur les dossards** : 7 configurations sur 8 lisent les mêmes
+  trois numéros. Multiplier les images par seize ne change rien. **Zéro dossard affirmé à tort**
+  sur les 8 configurations — la prudence du modèle est fiable.
+- **Toutes les configurations décrivent l'intégralité du rush**, y compris celle à 12 images.
+  Douze images suffisent à couvrir le contenu d'un rush de 5 minutes.
+- Le nombre d'images (pas le poids par image) influençait la justesse du temps — mais ce point
+  devient sans objet une fois les images horodatées.
+
+### Erreurs de méthode commises et corrigées (à ne pas refaire)
+
+Quatre conclusions ont été annoncées puis démenties, toutes par la même cause : **une mesure par
+expression régulière, sans lecture du texte**.
+
+1. « 10 % de couverture » — c'était l'échelle de temps, pas la couverture ; le contenu était complet.
+2. « Les deux manches à 64 images divergent » — l'extraction ignorait le mot « Fin » écrit en clair.
+3. « Le poids par image fausse le temps » — c'était le nombre d'images, les deux étant confondus
+   dans la grille.
+4. « 40 images à 258 tokens est le meilleur réglage » — c'était le plus myope, et le dossard
+   supplémentaire qu'il trouvait était du bruit non répliqué.
+
+**Règles retenues** : lire au moins un texte complet avant d'annoncer un résultat ; donner la
+mesure brute à côté de la conclusion ; répéter chaque condition avant de comparer ; ne jamais
+filtrer la sortie d'un test avec `grep` (un `grep` sans correspondance masque les erreurs **et**
+fait échouer le lot).
+
+### Piège d'exécution : délai d'expiration et blocage silencieux
+
+Un appel s'est figé **21 minutes** — processus vivant, 0 % de processeur, connexion TCP établie,
+aucune donnée. Cause : `timeout=1800` sur les requêtes, là où un appel prend 40 à 80 s. La
+logique de reprise existait mais restait inatteignable. **Ramené à 240 s.**
+
+À retenir pour la boucle autonome du serveur : un processus vivant n'est pas un processus qui
+travaille. Il faut un délai d'expiration court **et** un journal horodaté à chaque étape, pour
+qu'un regard sur la date du dernier écrit suffise à dire si ça avance.
+
 ### Le temps de traitement est dominé par l'envoi, pas par le modèle
 
 | Exécution | Appels | Total | Appels au modèle | Envoi / extraction |
