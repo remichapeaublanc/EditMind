@@ -459,3 +459,41 @@
    .v2-error fournis par le design system. Juste des marges de confort.
    -------------------------------------------------------------------------- */
 .vs-margin-top { margin-top: var(--sp-4); }
+
+/* ------------------------------------------------------------------ */
+/* Corrections d'affichage (2026-08-12)                               */
+/* ------------------------------------------------------------------ */
+
+/* `.vs-rush-detail` porte `display: flex`, qui l'emporte sur le
+   `display: none` implicite de l'attribut `hidden` : le panneau ne pouvait
+   donc jamais se refermer. Il faut le rendre explicite. */
+.vs-rush-detail[hidden] { display: none; }
+
+/* Nom du fichier, métadonnées et pastilles tiennent sur UNE ligne ; le résumé
+   occupe la seconde, sur toute la largeur disponible. */
+.vs-rush-head {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.vs-rush-head .vs-rush-filename { flex: 0 0 auto; word-break: normal; }
+.vs-rush-head .vs-rush-meta     { flex: 1 1 auto; min-width: 0; }
+.vs-rush-head .vs-rush-extra    { flex: 0 0 auto; display: flex; gap: 4px; }
+
+/* Le résumé prend toute la largeur et s'arrête à deux lignes. */
+.vs-rush-apercu {
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  line-height: 1.45;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* L'icône de repli reste sous l'image ; celle-ci se retire seule si elle
+   échoue, sans laisser de cadre vide. */
+.vs-thumb { position: relative; display: flex; align-items: center; justify-content: center; }
+.vs-thumb img { position: absolute; inset: 0; }

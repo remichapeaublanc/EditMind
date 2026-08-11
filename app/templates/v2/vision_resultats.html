@@ -96,10 +96,11 @@
   // Formes gérées : "**[00:00] - [00:03]** :", "**00:30 - 01:10 :**""
   function stripTimecodePrefix(text) {
     if (!text) return '';
+    // Un seul motif pour toutes les formes rencontrees : **[00:00] - [00:03]** :
+    // **00:30 - 01:10 :**, **[00:00]** :, 00:12 :  — le timecode est deja
+    // affiche dans la colonne de gauche, le repeter alourdit la lecture.
     return String(text)
-      .replace(/^\s*\*\*?\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[-–—]\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*\*\*?\s*:\s*/i, '')
-      .replace(/^\s*\*\*?\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?\s*\*\*?\s*:?\s*/i, '')
-      .replace(/^\s*\*\*?\s*\d{1,2}:\d{2}(?::\d{2})?\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?\s*\*\*?\s*:?\s*/i, '')
+      .replace(/^\s*\*{0,2}\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?(?:\s*[-–—]\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?)?\s*\*{0,2}\s*:?\s*/, '')
       .replace(/^\s*[-–—]\s*/, '')
       .trim();
   }
@@ -135,11 +136,13 @@
   }
 
   function thumbHtml(item) {
-    var fallback = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
-    if (item.thumbnail_path) {
-      return '<img src="/data/' + encodeURI(item.thumbnail_path) + '" alt="" loading="lazy" onerror="this.replaceWith(' + JSON.stringify(fallback) + ')">';
-    }
-    return fallback;
+    // L'icone reste TOUJOURS en fond ; l'image se pose par-dessus et se masque
+    // seule si elle echoue. Injecter du HTML dans un attribut onerror (via
+    // JSON.stringify) faisait fuir des guillemets dans la page.
+    var icone = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+    if (!item.thumbnail_path) return icone;
+    return icone + '<img src="/data/' + encodeURI(item.thumbnail_path) +
+           '" alt="" loading="lazy" onerror="this.style.display=&quot;none&quot;">';
   }
 
   function renderList() {
@@ -160,15 +163,19 @@
       (item.moteurs || []).forEach(function (m) {
         extra += '<span class="v2-chip sm neutral">' + escapeHtml(m) + '</span>';
       });
-      extra += '<span class="v2-chip sm ' + (item.n_observations > 0 ? 'accent' : 'neutral') + '">' + item.n_observations + ' obs.</span>';
+      if (item.n_observations > 0) {
+        extra += '<span class="v2-chip sm accent">' + item.n_observations + ' obs.</span>';
+      }
 
       return '<div class="vs-rush-wrap" data-fid="' + fid + '">' +
         '<div class="vs-rush-row" role="button" tabindex="0" aria-expanded="false" aria-controls="vs-detail-' + fid + '">' +
           '<div class="vs-thumb">' + thumbHtml(item) + '</div>' +
           '<div class="vs-rush-body">' +
-            '<div class="vs-rush-filename">' + escapeHtml(item.filename) + '</div>' +
-            '<div class="vs-rush-meta">' + meta.join('<span class="sep">·</span>') + '</div>' +
-            '<div class="vs-rush-extra">' + extra + '</div>' +
+            '<div class="vs-rush-head">' +
+              '<span class="vs-rush-filename">' + escapeHtml(item.filename) + '</span>' +
+              '<span class="vs-rush-meta">' + meta.join('<span class="sep">·</span>') + '</span>' +
+              '<span class="vs-rush-extra">' + extra + '</span>' +
+            '</div>' +
             (item.apercu ? '<div class="vs-rush-apercu">' + escapeHtml(item.apercu) + '</div>' : '') +
           '</div>' +
           '<span class="vs-chevron"><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l6 6-6 6"/></svg></span>' +
@@ -219,7 +226,31 @@
     var tc = '<span class="v2-mono">' + formatTC(obs.t_debut_s) + '</span>';
     var pers = obs.personne ? ' · <span class="v2-mono">' + escapeHtml(obs.personne) + '</span>'
             : (obs.person_nom ? ' · <span class="v2-mono">' + escapeHtml(obs.person_nom) + '</span>' : '');
-    return '<span class="v2-chip ' + cls + '" title="' + escapeHtml(obs.certitude) + '">' + label + ' <span class="sep">@</span> ' + tc + pers + '</span>';
+    var n = (obs.occurrences || []).length;
+    var repet = n > 1 ? ' <span class="sep">x</span>' + n : '';
+    var infobulle = obs.certitude + (n > 1 ? ' — vu a ' + obs.occurrences.map(formatTC).join(', ') : '');
+    return '<span class="v2-chip ' + cls + '" title="' + escapeHtml(infobulle) + '">' +
+           label + ' <span class="sep">@</span> ' + tc + pers + repet + '</span>';
+  }
+
+  function regrouperObservations(obs) {
+    // Un meme dossard lu a plusieurs instants produisait autant de pastilles.
+    // On regroupe par valeur : une pastille, le premier instant, le nombre de
+    // lectures. Le detail complet reste dans l'infobulle et dans le JSON archive.
+    var par = {};
+    obs.forEach(function (o) {
+      var cle = o.type + '|' + o.valeur + '|' + (o.person_nom || o.personne || '');
+      if (!par[cle]) { par[cle] = Object.assign({}, o, { occurrences: [] }); }
+      // Une lecture affirmee l'emporte sur une lecture douteuse du meme numero.
+      if (o.certitude === 'affirme') par[cle].certitude = 'affirme';
+      par[cle].occurrences.push(o.t_debut_s);
+    });
+    return Object.keys(par).map(function (k) {
+      var o = par[k];
+      o.occurrences.sort(function (a, b) { return (a || 0) - (b || 0); });
+      o.t_debut_s = o.occurrences[0];
+      return o;
+    }).sort(function (a, b) { return (a.t_debut_s || 0) - (b.t_debut_s || 0); });
   }
 
   function segmentHtml(seg) {
@@ -240,7 +271,7 @@
             '<a class="v2-btn v2-btn-sm secondary" href="/api/vision/json/' + a.analyse_id + '" download>Télécharger le JSON</a>' +
           '</span>' +
         '</div>' +
-        '<div class="vs-obs">' + (a.observations || []).map(observationChip).join('') + '</div>' +
+        '<div class="vs-obs">' + regrouperObservations(a.observations || []).map(observationChip).join('') + '</div>' +
         '<div class="vs-segments">' + (a.segments || []).map(segmentHtml).join('') + '</div>' +
       '</div>';
     }).join('');
