@@ -1155,7 +1155,11 @@ def _run_refresh_all():
     steps = [
         {
             "name": "ingest_diar",
-            "cmd": ["python", "/scripts/voice/ingest_diar.py", "--cluster-only", "--threshold", "0.42"],
+            # Pas de --threshold ici : on laisse le defaut du script, qui porte la regle
+            # decidee et calibree (75 % de ressemblance). Le seuil etait fige a 0.42 —
+            # 58 % de ressemblance — et le bouton contournait donc silencieusement la regle :
+            # 31 groupes ont ete crees a 61-68 % de ressemblance le 2026-08-11.
+            "cmd": ["python", "/scripts/voice/ingest_diar.py", "--cluster-only"],
             "timeout": 600,
         },
         {
@@ -1209,7 +1213,8 @@ def voice_id_refresh_all():
 
     Étape 3 de la chaîne (l'étape 2, l'extraction de l'empreinte, est faite par
     process_selfie_pyannote.py lancé depuis le Mac). Enchaîne en arrière-plan,
-    dans l'ordre : ingest_diar.py --cluster-only --threshold 0.42, puis
+    dans l'ordre : ingest_diar.py --cluster-only (seuil par defaut du script,
+    75 % de ressemblance), puis
     compute_candidates.py --reset. Non bloquant pour le client. Refuse une
     seconde exécution simultanée (409). Suivre l'état via GET .../status.
     """
