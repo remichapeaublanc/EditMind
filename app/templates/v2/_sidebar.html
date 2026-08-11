@@ -27,6 +27,7 @@
 {% macro icon_pipeline(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 3 2.5 7 10 11l7.5-4L10 3Z"/><path d="M2.5 11 10 15l7.5-4"/><path d="M2.5 15 10 19l7.5-4"/></svg>{% endmacro %}
 {% macro icon_stats(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 16V9M10 16V4M16 16v-7"/></svg>{% endmacro %}
 {% macro icon_styleguide(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 2.5v3M10 14.5v3M2.5 10h3M14.5 10h3M4.9 4.9l2.1 2.1M13 13l2.1 2.1M15.1 4.9 13 7M7 13l-2.1 2.1"/></svg>{% endmacro %}
+{% macro icon_vision(size=17) %}<svg class="v2-icon" width="{{ size }}" height="{{ size }}" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 10s3-6 8-6 8 6 8 6-3 6-8 6-8-6-8-6Z"/><circle cx="10" cy="10" r="2.5"/></svg>{% endmacro %}
 
 {# Structure NAV — registre des pages cibles du nouveau projet EditMind #}
 {% set nav_groups = [
@@ -58,6 +59,10 @@
   {'id': 'narration', 'module': 'narration', 'label': 'Narration', 'children': [
     {'id': 'narratif', 'label': 'Narratif'},
   ]},
+  {'id': 'vision', 'module': 'vision', 'label': 'Vision', 'children': [
+    {'id': 'vision-suivi',     'label': 'Suivi'},
+    {'id': 'vision-resultats', 'label': 'Résultats'},
+  ]},
 ] %}
 
 {# Macros pour mapper module -> icône macro #}
@@ -73,6 +78,7 @@
   {%- elif module == 'export' -%}{{ icon_export(size) }}
   {%- elif module == 'stats' -%}{{ icon_stats(size) }}
   {%- elif module == 'styleguide' -%}{{ icon_styleguide(size) }}
+  {%- elif module == 'vision' -%}{{ icon_vision(size) }}
   {%- endif -%}
 {% endmacro %}
 

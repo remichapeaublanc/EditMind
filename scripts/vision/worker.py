@@ -260,6 +260,14 @@ def barriere(cfg: Controle) -> bool:
         if cfg.arret.is_set():
             return False
         etat = lire_controle(cfg.host)
+        # Trace de tout changement d'état. Un passage inexpliqué à « arrete »
+        # a été observé le 2026-08-11 sans qu'on puisse en identifier l'auteur
+        # (ni le worker ni le routeur ne l'écrivent hors action explicite) ;
+        # sans supervision pendant une semaine, un tel arrêt coûterait des jours.
+        if etat != getattr(cfg, "dernier_etat", None):
+            journal("état du contrôle", etat,
+                    f"(précédent : {getattr(cfg, 'dernier_etat', 'aucun')})")
+            cfg.dernier_etat = etat
         if etat == "arrete":
             cfg.arret.set()
             return False
@@ -522,8 +530,20 @@ def ecrire_resultats(host, item: dict, reponse: dict, chemin_json: str,
                  o["certitude"], o.get("t_debut_s"), person_id,
                  bool(o.get("plausible"))))
 
-        # Contre-analyse globale demandée dès qu'une lecture plausible existe.
-        if plausible:
+        # Contre-analyse réservée aux lectures DOUTEUSES, pas à toutes.
+        #
+        # Gemini n'apporte quelque chose que là où Gemma hésite : sur les 105
+        # appels de mesure, aucune lecture affirmée ne s'est révélée fausse,
+        # alors que le seul numéro inventé du corpus était, lui, signalé
+        # incertain par le modèle. Mettre en file tout rush porteur d'un dossard
+        # produisait ~790 candidats (12 % du corpus mesurés), soit 39 jours à
+        # 20 requêtes/jour — une file qui ne se vide jamais. En ne gardant que
+        # les doutes, le quota gratuit sert là où il a le plus de valeur.
+        #
+        # La file prioritaire (priorite=1), remplie à la main depuis l'interface,
+        # reste le moyen de forcer n'importe quel rush.
+        doutes = [o for o in plausible if o.get("certitude") == "incertain"]
+        if doutes:
             conn.execute(
                 "INSERT INTO vision_jobs (file_id, moteur, priorite, statut) "
                 "VALUES (%s, %s, 0, 'en_attente') "
@@ -626,10 +646,32 @@ def consommer_un(cfg: Controle, item: dict) -> None:
     try:
         chemin_json = archiver(item, reponse)
         ecrire_resultats(cfg.host, item, reponse, chemin_json, ecoule)
+        purger_images(item)
     except Exception as e:
         echouer_job(cfg.host, {"id": item["job_id"], "file_id": item["file_id"],
                                "tentatives": item.get("tentatives", 0)},
                     moteur, str(e))
+
+
+def purger_images(item: dict) -> None:
+    """Efface les images du rush une fois l'analyse écrite en base.
+
+    Elles sont intégralement reproductibles depuis l'original — les garder ne
+    servirait qu'à remplir le disque : 10 Mo par rush mesurés, soit ~69 Go sur
+    les 6 567 rushes, accumulés silencieusement. Ce qu'il faut conserver, c'est
+    la réponse brute du modèle (archivée en JSON juste avant), pas la matière
+    première qui l'a produite.
+
+    En cas d'échec on ne purge pas : les images resservent à la tentative
+    suivante sans réextraction.
+    """
+    dossier = DOSSIER_VISION / str(item["file_id"]) / "images"
+    try:
+        for f in dossier.glob("*.jpg"):
+            f.unlink()
+        dossier.rmdir()
+    except OSError:
+        pass   # un reliquat ne doit jamais faire échouer une analyse réussie
 
 
 def consommateur(cfg: Controle) -> None:

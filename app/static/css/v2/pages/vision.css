@@ -1,0 +1,461 @@
+/* ============================================================================
+   v2/pages/vision.css — Module Vision (suivi + résultats)
+   Usage : vision_suivi.html, vision_resultats.html
+   Construit exclusivement sur les jetons du design system v2. Aucune couleur
+   en dur, aucune balise <style> côté gabarit.
+   ========================================================================== */
+
+/* ---------------------------------------------------------------------------
+   Conteneur de page (même gabarit que les autres pages v2)
+   -------------------------------------------------------------------------- */
+.vs-page {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-5);
+}
+
+.vs-section-title {
+  font-size: var(--fs-base);
+  font-weight: 600;
+  margin: 0 0 var(--sp-3);
+}
+
+/* ---- --- Barre d'état du contrôle (Reprendre / Pause / Arrêter) -------- */
+.vs-control {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.vs-control-state {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+}
+
+.vs-control-actions {
+  display: inline-flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+.vs-control-note {
+  width: 100%;
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  margin-top: var(--sp-1);
+}
+
+/* ---------------------------------------------------------------------------
+   Blocs "moteur" : barre de progression + ligne de quota
+   -------------------------------------------------------------------------- */
+.vs-motor {
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.vs-motor-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.vs-motor-name {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+
+.vs-motor-count {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.vs-progress {
+  height: 10px;
+  border-radius: 999px;
+  background: var(--surface-3);
+  overflow: hidden;
+}
+
+.vs-progress-fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--m-vision);
+  transition: width .4s ease;
+}
+
+.vs-meter-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+.vs-meter-left {
+  display: inline-flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+}
+
+.vs-meter-percent {
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--text);
+}
+
+/* Ligne de quota proprement indentée sous la barre */
+.vs-quota {
+  margin-top: var(--sp-1);
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.vs-quota .sep {
+  margin: 0 var(--sp-2);
+  color: var(--text-4);
+}
+
+/* ---------------------------------------------------------------------------
+   KPI : grille réutilisée .v2-stats, valeur colorée en --m-vision
+   -------------------------------------------------------------------------- */
+.vs-kpis .v2-stat-card.vision .v2-stat-value {
+  color: var(--m-vision);
+}
+
+.vs-kpis .v2-stat-card.danger .v2-stat-value {
+  color: var(--danger);
+}
+
+/* ---------------------------------------------------------------------------
+   Erreurs (vision_suivi)
+   -------------------------------------------------------------------------- */
+.vs-errors-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+
+.vs-error-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  gap: var(--sp-3);
+  align-items: center;
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  margin-bottom: var(--sp-2);
+}
+
+.vs-error-file {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.vs-error-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  margin-top: var(--sp-1);
+}
+
+.vs-error-msg {
+  font-size: var(--fs-xs);
+  color: var(--danger-soft);
+  margin-top: var(--sp-1);
+  word-break: break-word;
+}
+
+.vs-error-badge {
+  justify-self: end;
+}
+
+/* ---------------------------------------------------------------------------
+   Filtres (vision_resultats)
+   -------------------------------------------------------------------------- */
+.vs-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+  align-items: center;
+}
+
+.vs-filter-search {
+  position: relative;
+  flex: 1 1 240px;
+  min-width: 200px;
+}
+
+.vs-filter-search input {
+  width: 100%;
+  padding: var(--sp-2) var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+  color: var(--text);
+  font-size: var(--fs-sm);
+}
+
+.vs-filter-search input:focus {
+  outline: none;
+  border-color: var(--border-strong);
+}
+
+.vs-filter-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--text-2);
+  cursor: pointer;
+  user-select: none;
+}
+
+/* ---------------------------------------------------------------------------
+   Ligne de rush (liste des résultats)
+   -------------------------------------------------------------------------- */
+.vs-rush-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-4);
+  padding: var(--sp-3);
+  border: 1px solid var(--border);
+  border-radius: var(--r-md);
+  background: var(--surface);
+  cursor: pointer;
+  transition: border-color .15s ease, background .15s ease;
+}
+
+.vs-rush-row:hover {
+  border-color: var(--border-strong);
+  background: var(--surface-2);
+}
+
+.vs-rush-row[aria-expanded="true"] {
+  border-color: var(--m-vision);
+}
+
+.vs-thumb {
+  flex: 0 0 80px;
+  width: 80px;
+  height: 45px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface-3);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-4);
+}
+
+.vs-thumb img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.vs-thumb svg {
+  width: 20px;
+  height: 20px;
+}
+
+.vs-rush-body {
+  flex: 1 1 auto;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.vs-rush-filename {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  word-break: break-all;
+}
+
+.vs-rush-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  line-height: 1.5;
+}
+
+.vs-rush-meta .sep {
+  margin: 0 var(--sp-1);
+  color: var(--text-4);
+}
+
+.vs-rush-extra {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--sp-2);
+}
+
+.vs-rush-apercu {
+  font-size: var(--fs-xs);
+  color: var(--text-2);
+  margin-top: var(--sp-1);
+  overflow: hidden;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+}
+
+.vs-chevron {
+  flex: 0 0 auto;
+  color: var(--text-3);
+  transition: transform .2s ease;
+}
+
+.vs-rush-row[aria-expanded="true"] .vs-chevron {
+  transform: rotate(90deg);
+}
+
+/* ---------------------------------------------------------------------------
+   Zone dépliée d'un rush (segments + observations)
+   -------------------------------------------------------------------------- */
+.vs-rush-detail {
+  margin-top: var(--sp-2);
+  padding: var(--sp-4);
+  border: 1px solid var(--border);
+  border-radius: var(--r-lg);
+  background: var(--surface-2);
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+}
+
+.vs-analyse {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+}
+
+.vs-analyse + .vs-analyse {
+  padding-top: var(--sp-4);
+  border-top: 1px solid var(--border);
+}
+
+.vs-analyse-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+}
+
+.vs-analyse-moteur {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  color: var(--m-vision);
+}
+
+.vs-analyse-actions {
+  display: inline-flex;
+  gap: var(--sp-2);
+  flex-wrap: wrap;
+}
+
+/* Segments en 2 colonnes : timecode à gauche, texte à droite */
+.vs-segments {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-1);
+}
+
+.vs-segment {
+  display: grid;
+  grid-template-columns: 64px minmax(0, 1fr);
+  gap: var(--sp-3);
+  align-items: baseline;
+  padding: var(--sp-1) 0;
+}
+
+.vs-seg-time {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-xs);
+  color: var(--m-vision);
+  white-space: nowrap;
+}
+
+.vs-seg-text {
+  font-size: var(--fs-sm);
+  color: var(--text);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+/* Observations en pastilles */
+.vs-obs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--sp-2);
+  align-items: center;
+}
+
+/* ---------------------------------------------------------------------------
+   Section "En attente de contre-analyse" (vision_resultats)
+   -------------------------------------------------------------------------- */
+.vs-attente-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+}
+
+.vs-attente-row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+}
+
+.vs-attente-name {
+  font-family: var(--font-mono);
+  font-size: var(--fs-sm);
+  word-break: break-all;
+}
+
+/* ---------------------------------------------------------------------------
+   Pagination
+   -------------------------------------------------------------------------- */
+.vs-pagination {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--sp-3);
+}
+
+.vs-pagination-info {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---------------------------------------------------------------------------
+   Écrans vides : les conteneurs héritent de .v2-empty / .v2-loading /
+   .v2-error fournis par le design system. Juste des marges de confort.
+   -------------------------------------------------------------------------- */
+.vs-margin-top { margin-top: var(--sp-4); }

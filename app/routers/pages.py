@@ -45,6 +45,8 @@ PAGES: dict[str, tuple[str, str, str]] = {
     "gps-proximity":     ("v2/gps_proximity.html", "Proximité", "position"),
     "gps-trackers":      ("v2/gps_trackers.html", "Trackers", "position"),
     "persons":           ("v2/persons.html", "Personnes", "people"),
+    "vision-suivi":      ("v2/vision_suivi.html", "Suivi", "vision"),
+    "vision-resultats":  ("v2/vision_resultats.html", "Résultats", "vision"),
 }
 
 

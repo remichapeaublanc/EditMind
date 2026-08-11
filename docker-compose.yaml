@@ -47,6 +47,41 @@ services:
     networks:
       - editmind_net
 
+  # Boucle du module vision — MÊME IMAGE que le service web, second processus.
+  # Séparée volontairement : avec `restart: on-failure:5`, une boucle logée dans
+  # l'application web s'arrêterait définitivement au cinquième plantage de
+  # celle-ci — y compris l'écran qui sert justement à la surveiller. Séparés,
+  # l'un peut redémarrer sans interrompre le traitement de l'autre.
+  editmind_vision:
+    container_name: editmind_vision
+    image: editmind:latest
+    env_file:
+      - .env
+    environment:
+      # Sans cette variable, ffmpeg retombe silencieusement en décodage logiciel
+      # (piège documenté sur le projet O-GMIT). Gain mesuré avec : 1,5x.
+      - LIBVA_DRIVER_NAME=iHD
+    working_dir: /scripts/vision
+    command: ["python3", "-u", "worker.py"]
+    volumes:
+      - /mnt/system/appdata/EditMind/app:/app:ro
+      - /mnt/system/appdata/EditMind/scripts:/scripts:ro
+      - /mnt/system/appdata/EditMind/config:/config:rw
+      - /mnt/system/appdata/EditMind/data:/data:rw
+      - /mnt/cache/TEMP/DEMO-SHOOT/RUSHES:/lrt/RUSHES:ro
+      - /mnt/cache/TEMP/DEMO-SHOOT/PROXIES:/lrt/PROXIES:ro
+    devices:
+      - /dev/dri:/dev/dri
+    mem_limit: 16g
+    restart: on-failure:5
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+    networks:
+      - editmind_net
+
 # La base de données EditMind_DB est gérée séparément par le template Unraid
 # Community Applications (pgvector/pgvector:pg16) — base renommée depuis editmind_legacy
 # (décision D5 exécutée) ; les données ont été conservées pendant le renommage.

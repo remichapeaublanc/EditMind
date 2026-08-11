@@ -1,0 +1,307 @@
+{% extends "v2/base.html" %}
+{% block title %}Vision — Suivi{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/vision.css">
+{% endblock %}
+
+{% block content %}
+<div class="vs-page">
+
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-vision">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        Vision
+      </div>
+      <h1 class="v2-page-heading">Suivi du traitement</h1>
+      <p class="v2-page-subtitle">État de la file de description et des quotas.</p>
+    </div>
+  </div>
+
+  {# --- Contrôle général --- #}
+  <div class="v2-card">
+    <h2 class="vs-section-title">Traitement</h2>
+    <div class="vs-control" id="vs-control">
+      <div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>
+    </div>
+  </div>
+
+  {# --- Barres par moteur --- #}
+  <div class="v2-card">
+    <h2 class="vs-section-title">Progression</h2>
+    <div id="vs-motors">
+      <div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>
+    </div>
+  </div>
+
+  {# --- KPI : débit · file Gemini · erreurs --- #}
+  <div class="v2-card">
+    <h2 class="vs-section-title">Indicateurs</h2>
+    <div class="v2-stats vs-kpis" id="vs-kpis" role="list">
+      <div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>
+    </div>
+  </div>
+
+  {# --- Erreurs --- #}
+  <div class="v2-card">
+    <div class="vs-errors-head">
+      <h2 class="vs-section-title" style="margin:0;">Erreurs</h2>
+      <button type="button" class="v2-btn v2-btn-sm ghost" id="vs-retry-all" hidden>Relancer tout</button>
+    </div>
+    <div id="vs-errors"></div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, function (s) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s];
+    });
+  }
+
+  // heures décimales (ex 3.13) -> "3 h 08"
+  function formatHeures(h) {
+    if (h == null || isNaN(h)) return '—';
+    var total = Math.max(0, Math.round(h * 60));
+    var hrs = Math.floor(total / 60);
+    var min = total % 60;
+    if (hrs === 0) return min + ' min';
+    return hrs + ' h ' + String(min).padStart(2, '0');
+  }
+
+  // secondes restantes -> "remise à zéro dans 8 h 14"
+  function formatReset(s) {
+    if (s == null || isNaN(s)) return '';
+    var total = Math.max(0, Math.floor(s));
+    var hrs = Math.floor(total / 3600);
+    var min = Math.floor((total % 3600) / 60);
+    return 'remise à zéro dans ' + hrs + ' h ' + String(min).padStart(2, '0');
+  }
+
+  function formatDebit(d) {
+    if (d == null || isNaN(d)) return '—';
+    return d.toFixed(1) + ' / h';
+  }
+
+  var ETAT_LABEL = { en_marche: 'En marche', pause: 'En pause', arrete: 'Arrêté', inconnu: 'Inconnu' };
+  var ETAT_CLASS = { en_marche: 'ok', pause: 'warn', arrete: 'danger', inconnu: 'neutral' };
+
+  function throttle(fn, wait) {
+    var last = 0, timer = null;
+    return function () {
+      var now = Date.now();
+      var later = function () { last = now; fn.apply(null, arguments); };
+      if (now - last < wait) { clearTimeout(timer); timer = setTimeout(later, wait - (now - last)); return; }
+      last = now; fn.apply(null, arguments);
+    };
+  }
+
+  // ---------------- Contrôle ----------------
+  function buildControl(c) {
+    var el = document.getElementById('vs-control');
+    if (!c) { window.v2.error(el, 'État du traitement indisponible.'); return; }
+
+    var actif = c.etat || 'inconnu';
+    var actions = [
+      { etat: 'en_marche', label: 'Reprendre', cls: actif === 'en_marche' ? 'v2-btn-sm primary' : 'v2-btn-sm secondary' },
+      { etat: 'pause', label: 'Pause', cls: actif === 'pause' ? 'v2-btn-sm warn' : 'v2-btn-sm secondary' },
+      { etat: 'arrete', label: 'Arrêter', cls: actif === 'arrete' ? 'v2-btn-sm danger' : 'v2-btn-sm secondary' },
+    ];
+
+    el.innerHTML =
+      '<div class="vs-control-state">' +
+        '<span class="v2-chip sm ' + (ETAT_CLASS[actif] || 'neutral') + '" id="vs-state-chip">' + escapeHtml(ETAT_LABEL[actif] || actif) + '</span>' +
+        '<span class="vs-control-actions">' + actions.map(function (a) {
+          return '<button type="button" class="v2-btn ' + a.cls + '" data-etat="' + a.etat + '">' + escapeHtml(a.label) + '</button>';
+        }).join('') + '</span>' +
+      '</div>' +
+      (c.note ? '<div class="vs-control-note">' + escapeHtml(c.note) + '</div>' : '');
+
+    el.querySelectorAll('button[data-etat]').forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var etat = btn.getAttribute('data-etat');
+        if (etat === 'arrete') {
+          window.v2.confirm({
+            title: 'Arrêter le traitement',
+            message: 'Confirmer l\'arrêt de la file de description vision ?',
+            confirmLabel: 'Arrêter',
+            danger: true,
+          }).then(function (ok) {
+            if (ok) setEtat('arrete');
+          }).catch(function () {});
+        } else {
+          setEtat(etat);
+        }
+      });
+    });
+  }
+
+  async function setEtat(etat) {
+    try {
+      var resp = await fetch('/api/vision/control', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ etat: etat }),
+      });
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      window.v2.toast('Traitement ' + (ETAT_LABEL[etat] || etat), 'ok');
+      refreshProgress();
+    } catch (e) {
+      console.error('setEtat failed', e);
+      window.v2.toast('Impossible de changer l\'état', 'danger');
+    }
+  }
+
+  // ---------------- Barres par moteur ----------------
+  function buildMotors(moteurs) {
+    var el = document.getElementById('vs-motors');
+    if (!moteurs || moteurs.length === 0) {
+      window.v2.empty(el, 'Aucun moteur de vision configuré.');
+      return;
+    }
+    el.innerHTML = moteurs.map(function (m) {
+      var j = m.jobs || {};
+      var total = m.total || 0;
+      var pct = (total > 0) ? (j.fait / total * 100) : 0;
+      var q = m.quota || {};
+      var quse = q.usage || {};
+      var plaf = (q.plafonds || {}).req_jour;
+      var quotaTxt = plaf ? (quse.requetes + ' / ' + plaf + ' requêtes') : '';
+      var resetTxt = formatReset(q.temps_bascule_s);
+      return '<div class="vs-motor">' +
+        '<div class="vs-motor-head">' +
+          '<span class="vs-motor-name">' + escapeHtml(m.moteur) + '</span>' +
+          '<span class="vs-motor-count">' + (j.fait || 0) + ' / ' + total + '</span>' +
+        '</div>' +
+        '<div class="vs-progress"><div class="vs-progress-fill" style="width:' + pct.toFixed(1) + '%"></div></div>' +
+        '<div class="vs-meter-row">' +
+          '<span class="vs-meter-left"><span class="vs-meter-percent">' + pct.toFixed(1) + '%</span></span>' +
+          '<span class="vs-meter-left"><span class="v2-mono">' + j.fait + '</span> fait · <span class="v2-mono">' + (j.en_attente || 0) + '</span> attente · <span class="v2-mono">' + (j.en_cours || 0) + '</span> cours · <span class="v2-mono">' + (j.echec || 0) + '</span> échec<span class="sep">·</span>restant&nbsp;<span class="v2-mono">' + escapeHtml(formatHeures(m.temps_restant_h)) + '</span></span>' +
+        '</div>' +
+        (quotaTxt || resetTxt ? '<div class="vs-quota">' + quotaTxt + (quotaTxt && resetTxt ? '<span class="sep">·</span>' : '') + resetTxt + '</div>' : '') +
+      '</div>';
+    }).join('');
+  }
+
+  // ---------------- KPI ----------------
+  function buildKpis(debit, fileGemini, nbErreurs) {
+    var cards = [
+      { label: 'Débit', value: formatDebit(debit), sub: 'analyses par heure', cls: 'vision', role: 'Débit de traitement' },
+      { label: 'Candidats en file', value: String(fileGemini), sub: 'attente contre-analyse Gemini', cls: 'vision', role: 'File Gemini' },
+      { label: 'Erreurs', value: String(nbErreurs), sub: 'jobs en échec', cls: nbErreurs > 0 ? 'danger' : 'neutral', role: 'Nombre d\'erreurs' },
+    ];
+    document.getElementById('vs-kpis').innerHTML = cards.map(function (c) {
+      return '<div class="v2-stat-card ' + c.cls + '" role="listitem">' +
+        '<div class="v2-stat-label">' + escapeHtml(c.label) + '</div>' +
+        '<div class="v2-stat-value">' + escapeHtml(c.value) + '</div>' +
+        '<div class="v2-stat-sub">' + escapeHtml(c.sub) + '</div>' +
+      '</div>';
+    }).join('');
+  }
+
+  // ---------------- Erreurs ----------------
+  function buildErrors(items) {
+    var el = document.getElementById('vs-errors');
+    document.getElementById('vs-retry-all').hidden = !(items && items.length > 0);
+    if (!items || items.length === 0) {
+      window.v2.empty(el, 'Aucune erreur.');
+      return;
+    }
+    el.innerHTML = items.map(function (r) {
+      return '<div class="vs-error-row" data-id="' + r.id + '">' +
+        '<div class="vs-error-info">' +
+          '<div class="vs-error-file">' + escapeHtml(r.filename) + '</div>' +
+          '<div class="vs-error-meta"><span class="v2-mono">' + escapeHtml(r.moteur) + '</span> · tentatives ' + r.tentatives + '</div>' +
+          (r.erreur ? '<div class="vs-error-msg">' + escapeHtml(r.erreur) + '</div>' : '') +
+        '</div>' +
+        '<span class="vs-error-badge"><button type="button" class="v2-btn v2-btn-sm secondary" data-retry="' + r.id + '">Relancer</button></span>' +
+      '</div>';
+    }).join('');
+
+    el.querySelectorAll('button[data-retry]').forEach(function (btn) {
+      btn.addEventListener('click', function () { retry({ job_id: Number(btn.getAttribute('data-retry')) }); });
+    });
+  }
+
+  function retry(payload) {
+    fetch('/api/vision/retry', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      return resp.json();
+    }).then(function (data) {
+      window.v2.toast('Relance : ' + data.updated + ' job(s)', 'ok');
+      refreshErrors(); refreshProgress();
+    }).catch(function (e) {
+      console.error('retry failed', e);
+      window.v2.toast('Échec de la relance', 'danger');
+    });
+  }
+
+  // ---------------- Chargement + boucle 5 s ----------------
+  async function refreshProgress() {
+    try {
+      var resp = await fetch('/api/vision/progress');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var d = await resp.json();
+
+      buildControl(d.controle);
+      buildMotors(d.moteurs);
+
+      var gemini = (d.moteurs || []).find(function (m) { return m.moteur === 'gemini-3.6-flash'; });
+      var fileGemini = gemini ? (gemini.jobs ? gemini.jobs.en_attente || 0 : 0) : null;
+
+      // nombre d'erreurs issu de /vision/errors déjà chargé
+      var errors = (window.__vs_errorItems || []).length;
+      buildKpis(d.debit_rushes_h, fileGemini, errors);
+    } catch (e) {
+      console.error('refreshProgress failed', e);
+      if (!document.getElementById('vs-control').firstElementChild.classList.contains('v2-error')) {
+        window.v2.error(document.getElementById('vs-control'), 'Impossible de charger l\'état.');
+        window.v2.error(document.getElementById('vs-motors'), 'Impossible de charger la progression.');
+        window.v2.error(document.getElementById('vs-kpis'), 'Impossible de charger les indicateurs.');
+      }
+    }
+  }
+
+  async function refreshErrors() {
+    try {
+      var resp = await fetch('/api/vision/errors');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var d = await resp.json();
+      var items = d.items || [];
+      window.__vs_errorItems = items;
+      buildErrors(items);
+    } catch (e) {
+      console.error('refreshErrors failed', e);
+      window.v2.error(document.getElementById('vs-errors'), 'Impossible de charger les erreurs.');
+    }
+  }
+
+  document.getElementById('vs-retry-all').addEventListener('click', function () {
+    window.v2.confirm({
+      title: 'Tout relancer',
+      message: 'Remettre en file tous les jobs en échec ?',
+      confirmLabel: 'Tout relancer',
+      danger: true,
+    }).then(function (ok) {
+      if (ok) retry({ tous: true });
+    }).catch(function () {});
+  });
+
+  // premier chargement puis rafraîchissement toutes les 5 s
+  refreshProgress(); refreshErrors();
+  setInterval(throttle(refreshProgress, 1000), 5000);
+  setInterval(throttle(refreshErrors, 1000), 5000);
+})();
+</script>
+{% endblock %}

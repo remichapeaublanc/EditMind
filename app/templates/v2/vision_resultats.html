@@ -1,0 +1,352 @@
+{% extends "v2/base.html" %}
+{% block title %}Vision — Résultats{% endblock %}
+
+{% block page_css %}
+<link rel="stylesheet" href="/static/css/v2/pages/vision.css">
+{% endblock %}
+
+{% block content %}
+<div class="vs-page">
+
+  <div class="v2-page-title">
+    <div class="v2-page-main">
+      <div class="v2-page-eyebrow module-vision">
+        <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>
+        Vision
+      </div>
+      <h1 class="v2-page-heading">Descriptions des rushes</h1>
+      <p class="v2-page-subtitle">Parcourir les analyses par moteur, phases et observations.</p>
+    </div>
+  </div>
+
+  {# --- Filtres --- #}
+  <div class="v2-card">
+    <div class="vs-filters">
+      <div class="vs-filter-search">
+        <input type="search" id="vs-q" placeholder="Rechercher dans les descriptions…" aria-label="Rechercher">
+      </div>
+      <label class="vs-filter-toggle">
+        <input type="checkbox" id="vs-candidats">
+        Candidats Gemini uniquement
+      </label>
+    </div>
+  </div>
+
+  {# --- Liste des rushes --- #}
+  <div class="v2-card">
+    <h2 class="vs-section-title">Rushes analysés</h2>
+    <div id="vs-list">
+      <div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>
+    </div>
+    <div class="vs-pagination vs-margin-top" id="vs-pagination" hidden></div>
+  </div>
+
+  {# --- En attente de contre-analyse Gemini --- #}
+  <div class="v2-card">
+    <div class="vs-errors-head">
+      <h2 class="vs-section-title" style="margin:0;">En attente de contre-analyse Gemini</h2>
+      <button type="button" class="v2-btn v2-btn-sm primary" id="vs-promote" hidden>Mettre en prioritaire</button>
+    </div>
+    <div id="vs-attente"></div>
+  </div>
+
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+(function () {
+  'use strict';
+
+  function escapeHtml(str) {
+    return String(str == null ? '' : str).replace(/[&<>"']/g, function (s) {
+      return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s];
+    });
+  }
+
+  function formatDuration(seconds) {
+    if (!seconds) return '0s';
+    var s = Math.round(seconds);
+    var h = Math.floor(s / 3600); s -= h * 3600;
+    var m = Math.floor(s / 60); s -= m * 60;
+    if (h > 0) return h + ' h ' + String(m).padStart(2, '0') + ' min';
+    if (m > 0) return m + ' min ' + String(s).padStart(2, '0') + ' s';
+    return s + ' s';
+  }
+
+  function formatDurShort(seconds) {
+    if (!seconds) return '—';
+    var s = Math.round(seconds);
+    var h = Math.floor(s / 3600); s -= h * 3600;
+    var m = Math.floor(s / 60); s -= m * 60;
+    if (h > 0) return h + 'h' + String(m).padStart(2, '0') + 'm';
+    if (m > 0) return m + ':' + String(s).padStart(2, '0');
+    return '0:' + String(s).padStart(2, '0');
+  }
+
+  // t_debut_s (secondes) -> "mm:ss"
+  function formatTC(sec) {
+    if (sec == null || isNaN(sec)) return '--:--';
+    var s = Math.max(0, Math.round(sec));
+    var m = Math.floor(s / 60); s -= m * 60;
+    return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
+  }
+
+  // Retire le préfixe de timecode laissé par le modèle dans le texte d'un segment.
+  // Formes gérées : "**[00:00] - [00:03]** :", "**00:30 - 01:10 :**""
+  function stripTimecodePrefix(text) {
+    if (!text) return '';
+    return String(text)
+      .replace(/^\s*\*\*?\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[-–—]\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*\*\*?\s*:\s*/i, '')
+      .replace(/^\s*\*\*?\s*\[\d{1,2}:\d{2}(?::\d{2})?\]\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?\s*\*\*?\s*:?\s*/i, '')
+      .replace(/^\s*\*\*?\s*\d{1,2}:\d{2}(?::\d{2})?\s*[-–—]\s*\d{1,2}:\d{2}(?::\d{2})?\s*\*\*?\s*:?\s*/i, '')
+      .replace(/^\s*[-–—]\s*/, '')
+      .trim();
+  }
+
+  // ---------------- État ----------------
+  var state = {
+    q: '',
+    candidats: false,
+    limit: 50,
+    offset: 0,
+    total: 0,
+    items: [],
+  };
+  var selected = new Map(); // file_id -> {filename, priorite}
+
+  // ---------------- Liste des rushes ----------------
+  async function loadList() {
+    try {
+      var params = new URLSearchParams({ limit: state.limit, offset: state.offset });
+      if (state.q) params.set('q', state.q);
+      if (state.candidats) params.set('candidats', '1');
+      var resp = await fetch('/api/vision/analyses?' + params.toString());
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var d = await resp.json();
+      state.total = d.total || 0;
+      state.items = d.items || [];
+      renderList();
+      renderPagination();
+    } catch (e) {
+      console.error('loadList failed', e);
+      window.v2.error(document.getElementById('vs-list'), 'Impossible de charger les analyses.');
+    }
+  }
+
+  function thumbHtml(item) {
+    var fallback = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
+    if (item.thumbnail_path) {
+      return '<img src="/data/' + encodeURI(item.thumbnail_path) + '" alt="" loading="lazy" onerror="this.replaceWith(' + JSON.stringify(fallback) + ')">';
+    }
+    return fallback;
+  }
+
+  function renderList() {
+    var el = document.getElementById('vs-list');
+    if (state.items.length === 0) {
+      window.v2.empty(el, 'Aucun rush ne correspond.');
+      return;
+    }
+    el.innerHTML = state.items.map(function (item) {
+      var fid = item.file_id;
+      var meta = [];
+      if (item.horodatage) meta.push('<span class="v2-tnum">' + escapeHtml(item.horodatage) + '</span>');
+      if (item.camera) meta.push('caméra&nbsp;' + escapeHtml(item.camera));
+      if (item.operator) meta.push('op.&nbsp;' + escapeHtml(item.operator));
+      meta.push('durée&nbsp;<span class="v2-tnum">' + escapeHtml(formatDurShort(item.duration_s)) + '</span>');
+
+      var extra = '';
+      (item.moteurs || []).forEach(function (m) {
+        extra += '<span class="v2-chip sm neutral">' + escapeHtml(m) + '</span>';
+      });
+      extra += '<span class="v2-chip sm ' + (item.n_observations > 0 ? 'accent' : 'neutral') + '">' + item.n_observations + ' obs.</span>';
+
+      return '<div class="vs-rush-wrap" data-fid="' + fid + '">' +
+        '<div class="vs-rush-row" role="button" tabindex="0" aria-expanded="false" aria-controls="vs-detail-' + fid + '">' +
+          '<div class="vs-thumb">' + thumbHtml(item) + '</div>' +
+          '<div class="vs-rush-body">' +
+            '<div class="vs-rush-filename">' + escapeHtml(item.filename) + '</div>' +
+            '<div class="vs-rush-meta">' + meta.join('<span class="sep">·</span>') + '</div>' +
+            '<div class="vs-rush-extra">' + extra + '</div>' +
+            (item.apercu ? '<div class="vs-rush-apercu">' + escapeHtml(item.apercu) + '</div>' : '') +
+          '</div>' +
+          '<span class="vs-chevron"><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l6 6-6 6"/></svg></span>' +
+        '</div>' +
+        '<div class="vs-rush-detail" id="vs-detail-' + fid + '" role="region" hidden></div>' +
+      '</div>';
+    }).join('');
+
+    el.querySelectorAll('.vs-rush-row').forEach(function (row) {
+      var wrap = row.parentElement;
+      var fid = Number(wrap.getAttribute('data-fid'));
+      var toggle = function () {
+        var expanded = row.getAttribute('aria-expanded') === 'true';
+        var detail = wrap.querySelector('.vs-rush-detail');
+        var next = !expanded;
+        row.setAttribute('aria-expanded', String(next));
+        detail.hidden = !next;
+        if (next && !detail.dataset.loaded) {
+          detail.dataset.loaded = '1';
+          loadDetail(fid, detail);
+        }
+      };
+      row.addEventListener('click', toggle);
+      row.addEventListener('keydown', function (e) {
+        if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    });
+  }
+
+  // ---------------- Détail d'un rush ----------------
+  async function loadDetail(fid, container) {
+    container.innerHTML = '<div class="v2-loading"><span class="v2-loading-spinner" aria-hidden="true"></span><span>Chargement…</span></div>';
+    try {
+      var resp = await fetch('/api/vision/analyse/' + fid);
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var d = await resp.json();
+      renderDetail(d, container);
+    } catch (e) {
+      console.error('loadDetail failed', e);
+      container.innerHTML = '';
+      window.v2.error(container, 'Impossible de charger l\'analyse.');
+    }
+  }
+
+  function observationChip(obs) {
+    var cls = obs.certitude === 'affirme' ? 'ok' : 'warn';
+    var label = escapeHtml(obs.valeur);
+    var tc = '<span class="v2-mono">' + formatTC(obs.t_debut_s) + '</span>';
+    var pers = obs.personne ? ' · <span class="v2-mono">' + escapeHtml(obs.personne) + '</span>'
+            : (obs.person_nom ? ' · <span class="v2-mono">' + escapeHtml(obs.person_nom) + '</span>' : '');
+    return '<span class="v2-chip ' + cls + '" title="' + escapeHtml(obs.certitude) + '">' + label + ' <span class="sep">@</span> ' + tc + pers + '</span>';
+  }
+
+  function segmentHtml(seg) {
+    var texte = stripTimecodePrefix(seg.texte);
+    return '<div class="vs-segment">' +
+      '<span class="vs-seg-time">' + formatTC(seg.t_debut_s) + '</span>' +
+      '<span class="vs-seg-text">' + escapeHtml(texte) + '</span>' +
+    '</div>';
+  }
+
+  function renderDetail(d, container) {
+    var analyses = d.analyses || [];
+    var html = analyses.map(function (a) {
+      return '<div class="vs-analyse">' +
+        '<div class="vs-analyse-head">' +
+          '<span class="vs-analyse-moteur">' + escapeHtml(a.moteur) + '</span>' +
+          '<span class="vs-analyse-actions">' +
+            '<a class="v2-btn v2-btn-sm secondary" href="/api/vision/json/' + a.analyse_id + '" download>Télécharger le JSON</a>' +
+          '</span>' +
+        '</div>' +
+        '<div class="vs-obs">' + (a.observations || []).map(observationChip).join('') + '</div>' +
+        '<div class="vs-segments">' + (a.segments || []).map(segmentHtml).join('') + '</div>' +
+      '</div>';
+    }).join('');
+    container.innerHTML = html || '<div class="v2-empty">Aucune analyse disponible pour ce rush.</div>';
+  }
+
+  // ---------------- Pagination ----------------
+  function renderPagination() {
+    var p = document.getElementById('vs-pagination');
+    var pages = Math.max(1, Math.ceil(state.total / state.limit));
+    var cur = Math.floor(state.offset / state.limit) + 1;
+    p.hidden = state.total === 0;
+    p.innerHTML =
+      '<button type="button" class="v2-btn v2-btn-sm secondary" id="vs-prev" ' + (cur <= 1 ? 'disabled' : '') + '>Précédent</button>' +
+      '<span class="vs-pagination-info">Page ' + cur + ' / ' + pages + ' — ' + state.total + ' rush(s)</span>' +
+      '<button type="button" class="v2-btn v2-btn-sm secondary" id="vs-next" ' + (cur >= pages ? 'disabled' : '') + '>Suivant</button>';
+    document.getElementById('vs-prev').addEventListener('click', function () {
+      state.offset = Math.max(0, state.offset - state.limit); loadList();
+    });
+    document.getElementById('vs-next').addEventListener('click', function () {
+      if (state.offset + state.limit < state.total) { state.offset += state.limit; loadList(); }
+    });
+  }
+
+  // ---------------- Filtres ----------------
+  var debounceTimer;
+  document.getElementById('vs-q').addEventListener('input', function (e) {
+    clearTimeout(debounceTimer);
+    debounceTimer = setTimeout(function () {
+      state.q = e.target.value.trim();
+      state.offset = 0;
+      loadList();
+    }, 350);
+  });
+
+  document.getElementById('vs-candidats').addEventListener('change', function (e) {
+    state.candidats = e.target.checked;
+    state.offset = 0;
+    loadList();
+  });
+
+  // ---------------- Attente contre-analyse ----------------
+  async function loadAttente() {
+    try {
+      var resp = await fetch('/api/vision/attente-gemini');
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      var d = await resp.json();
+      renderAttente(d.items || []);
+    } catch (e) {
+      console.error('loadAttente failed', e);
+      window.v2.error(document.getElementById('vs-attente'), 'Impossible de charger la file Gemini.');
+    }
+  }
+
+  function renderAttente(items) {
+    var el = document.getElementById('vs-attente');
+    document.getElementById('vs-promote').hidden = !(items && items.length > 0);
+    if (!items || items.length === 0) {
+      window.v2.empty(el, 'Aucun rush en attente de contre-analyse.');
+      return;
+    }
+    el.innerHTML = items.map(function (it) {
+      var dejaP1 = it.priorite >= 1;
+      return '<div class="vs-attente-row">' +
+        '<input type="checkbox" class="vs-attente-check" value="' + it.file_id + '" data-name="' + escapeHtml(it.filename) + '"' + (dejaP1 ? ' disabled' : '') + '>' +
+        '<span class="vs-attente-name">' + escapeHtml(it.filename) + '</span>' +
+        (dejaP1 ? '<span class="v2-chip sm accent">prioritaire</span>' : '') +
+        (it.statut ? '<span class="v2-chip sm neutral">' + escapeHtml(it.statut) + '</span>' : '') +
+      '</div>';
+    }).join('');
+    updatePromoteState();
+  }
+
+  function updatePromoteState() {
+    var checks = Array.prototype.slice.call(document.querySelectorAll('.vs-attente-check:checked'));
+    var btn = document.getElementById('vs-promote');
+    btn.hidden = checks.length === 0;
+    btn.textContent = checks.length === 0 ? 'Mettre en prioritaire'
+      : 'Mettre en prioritaire (' + checks.length + ')';
+  }
+
+  document.getElementById('vs-attente').addEventListener('change', updatePromoteState);
+
+  document.getElementById('vs-promote').addEventListener('click', function () {
+    var fileIds = Array.prototype.slice.call(document.querySelectorAll('.vs-attente-check:checked'))
+      .map(function (c) { return Number(c.value); });
+    if (fileIds.length === 0) return;
+    fetch('/api/vision/priority', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ file_ids: fileIds }),
+    }).then(function (resp) {
+      if (!resp.ok) throw new Error('HTTP ' + resp.status);
+      return resp.json();
+    }).then(function (data) {
+      window.v2.toast(data.prioritaires + ' rush(s) mis en prioritaire', 'ok');
+      loadAttente();
+    }).catch(function (e) {
+      console.error('promote failed', e);
+      window.v2.toast('Impossible de mettre en priorité', 'danger');
+    });
+  });
+
+  // ---------------- Init ----------------
+  loadList();
+  loadAttente();
+})();
+</script>
+{% endblock %}

@@ -1,0 +1,499 @@
+"""Module Vision — description visuelle des rushes (dossards, plaques).
+
+Routeurs serveur du module vision : file d'attente (vision_jobs), quota
+(vision_quota), interrupteur (vision_controle), résultats (vision_analyses /
+vision_segments / vision_observations) et analyse détaillée par rush.
+
+Accès base exclusivement via `editmind_client.get_db()` (hoisted ici sous
+`core.db.get_db()` — la façade de l'app). Jamais de psycopg2 direct.
+Ne touche pas au worker (`scripts/vision/`), qui tourne en production.
+
+Référence schéma : migrations/007_vision_module.sql.
+"""
+
+import re
+from datetime import datetime, time, timedelta
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from fastapi import APIRouter, Body, HTTPException, Query
+from fastapi.responses import FileResponse
+
+from core import db
+
+router = APIRouter(prefix="/api", tags=["vision"])
+
+MOTEURS = ["gemma-4-31b-it", "gemini-3.6-flash"]
+
+# Plafonds Google des deux moteurs (rpm/rpd/tpm, cf. scripts/vision/worker.py).
+QUOTAS = {
+    "gemma-4-31b-it": {"req_min": 30, "tokens_min": 16000, "req_jour": 14400},
+    "gemini-3.6-flash": {"req_min": 5, "tokens_min": 250000, "req_jour": 20},
+}
+
+
+def _iso(value) -> str | None:
+    """Datetime -> ISO 8601 (JSON-safe), None si absent."""
+    return value.isoformat() if value else None
+
+
+def _paris(wall_clock_start) -> str | None:
+    """Heure réelle du rush en fuseau Europe/Paris (source timing fiabilisée,
+    jamais files.creation_time qui peut être fausse de plusieurs heures)."""
+    if wall_clock_start is None:
+        return None
+    return wall_clock_start.astimezone(ZoneInfo("Europe/Paris")).strftime(
+        "%Y-%m-%d %H:%M:%S"
+    )
+
+
+def _apercu(description: str, max_len: int = 80) -> str:
+    """Première phrase utile de la description, en aperçu pour la liste.
+
+    Les modèles ouvrent souvent par une formule de politesse (« Voici la
+    description… ») suivie du balisage de timecode (`**[00:00] - [00:04]** :`).
+    Repris tels quels, tous les aperçus se ressemblent et n'apprennent rien.
+    On écarte donc le préambule et le balisage pour ne garder que la première
+    phrase qui décrit vraiment quelque chose.
+    """
+    if not description:
+        return ""
+    texte = description.strip().replace("\n", " ")
+    # Préambule du type « Voici la description chronologique des rushes : »
+    texte = re.sub(r"^[^.:]{0,90}:\s*", "", texte)
+    # Balisage de timecode laissé par le modèle, sous ses différentes formes
+    texte = re.sub(r"\*{0,2}\[?\d{1,2}:\d{2}\]?\s*(?:[-–—]\s*\*{0,2}\[?\d{1,2}:\d{2}\]?)?"
+                   r"\*{0,2}\s*:?\s*", "", texte)
+    texte = re.sub(r"\*+", "", texte).strip()
+    idx = texte.find(". ")
+    if idx > 0:
+        texte = texte[: idx + 1]
+    if len(texte) > max_len:
+        texte = texte[: max_len].rstrip() + "…"
+    return texte
+
+
+# --- Filtres partagés de /vision/analyses ---
+
+def _va_where(q: str | None, moteur: str | None):
+    """Conditions portant sur vision_analyses (alias `va`). (frag, params)."""
+    parts, params = [], []
+    if q:
+        parts.append("va.description ILIKE ?")
+        params.append(f"%{q}%")
+    if moteur:
+        parts.append("va.moteur = ?")
+        params.append(moteur)
+    return " AND ".join(parts), params
+
+
+# ============================================================================
+# Suivi (page vision-suivi)
+# ============================================================================
+
+@router.get("/vision/progress")
+def vision_progress():
+    """Synthèse pour la page de suivi : état, jobs par moteur, débit réel,
+    estimation du temps restant, quotas du jour (cycle Pacifique) et contrôle."""
+    with db.get_db() as conn:
+        # --- Interrupteur général ---
+        controle = conn.execute(
+            "SELECT id, etat, maj_le, note FROM vision_controle WHERE id = 1"
+        ).fetchone()
+        controle_out = (
+            {
+                "etat": controle["etat"],
+                "maj_le": _iso(controle["maj_le"]),
+                "note": controle["note"],
+            }
+            if controle
+            else {"etat": "inconnu", "maj_le": None, "note": None}
+        )
+
+        # --- Débit réel : 30 dernières analyses terminées ---
+        dones = conn.execute("""
+            SELECT fin_le FROM vision_jobs
+            WHERE statut = 'fait' AND fin_le IS NOT NULL
+            ORDER BY fin_le DESC
+            LIMIT 30
+        """).fetchall()
+        debit = None
+        if len(dones) >= 2:
+            t0, t1 = dones[0]["fin_le"], dones[-1]["fin_le"]
+            if t0 and t1 and t0 > t1:
+                span_s = (t0 - t1).total_seconds()
+                if span_s > 0:
+                    debit = round(len(dones) / (span_s / 3600.0), 2)
+
+        # --- Jour Pacifique (cycle de réinitialisation Google) ---
+        maintenant = datetime.now(ZoneInfo("America/Los_Angeles"))
+        jour = maintenant.date()
+        prochaine = datetime.combine(
+            jour + timedelta(days=1), time.min
+        ).replace(tzinfo=ZoneInfo("America/Los_Angeles"))
+        temps_bascule_s = int((prochaine - maintenant).total_seconds())
+
+        moteurs_out = []
+        for m in MOTEURS:
+            rows = conn.execute(
+                "SELECT statut, COUNT(*) AS n FROM vision_jobs WHERE moteur = ? GROUP BY statut",
+                (m,),
+            ).fetchall()
+            comptes = {r["statut"]: r["n"] for r in rows}
+            fait = comptes.get("fait", 0)
+            en_attente = comptes.get("en_attente", 0)
+            en_cours = comptes.get("en_cours", 0)
+            echec = comptes.get("echec", 0)
+            total = fait + en_attente + en_cours + echec
+            pourcentage = round(fait / total * 100, 1) if total else 0.0
+            restants = en_attente + en_cours + echec
+
+            quota = conn.execute("""
+                SELECT requetes, tokens_entree, tokens_sortie
+                FROM vision_quota WHERE jour_pacifique = ? AND moteur = ?
+            """, (jour, m)).fetchone()
+            usage = (
+                dict(quota) if quota else {"requetes": 0, "tokens_entree": 0, "tokens_sortie": 0}
+            )
+
+            moteurs_out.append({
+                "moteur": m,
+                "jobs": {
+                    "fait": fait,
+                    "en_attente": en_attente,
+                    "en_cours": en_cours,
+                    "echec": echec,
+                },
+                "total": total,
+                "pourcentage": pourcentage,
+                "temps_restant_h": (round(restants / debit, 2) if debit else None),
+                "quota": {
+                    "jour_pacifique": jour.isoformat(),
+                    "plafonds": QUOTAS[m],
+                    "usage": usage,
+                    "prochaine_bascule_at": prochaine.isoformat(),
+                    "temps_bascule_s": temps_bascule_s,
+                },
+            })
+
+    return {
+        "controle": controle_out,
+        "debit_rushes_h": debit,
+        "moteurs": moteurs_out,
+    }
+
+
+@router.post("/vision/control")
+def vision_control(body: dict = Body(...)):
+    """Interrupteur général du module : en_marche | pause | arrete (ligne id=1)."""
+    etat = body.get("etat")
+    if etat not in ("en_marche", "pause", "arrete"):
+        raise HTTPException(
+            status_code=400, detail="etat invalide — en_marche | pause | arrete"
+        )
+    with db.get_db() as conn:
+        conn.execute(
+            "UPDATE vision_controle SET etat = ?, maj_le = NOW() WHERE id = 1",
+            (etat,),
+        )
+    return {"status": "ok", "etat": etat}
+
+
+@router.get("/vision/errors")
+def vision_errors():
+    """Jobs en échec : fichier, moteur, tentatives, message d'erreur."""
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT vj.id, vj.file_id, vj.moteur, vj.tentatives, vj.erreur,
+                   vj.prochaine_le, vj.fin_le, f.filename
+            FROM vision_jobs vj
+            JOIN files f ON f.id = vj.file_id
+            WHERE vj.statut = 'echec'
+            ORDER BY vj.fin_le DESC NULLS LAST, vj.id DESC
+        """).fetchall()
+    items = []
+    for r in rows:
+        items.append({
+            "id": r["id"],
+            "file_id": r["file_id"],
+            "filename": r["filename"],
+            "moteur": r["moteur"],
+            "tentatives": r["tentatives"],
+            "erreur": r["erreur"],
+            "prochaine_le": _iso(r["prochaine_le"]),
+            "fin_le": _iso(r["fin_le"]),
+        })
+    return {"items": items}
+
+
+@router.post("/vision/retry")
+def vision_retry(body: dict = Body(...)):
+    """Remet en file des jobs en échec : {\"job_id\": N} ou {\"tous\": true}.
+    Réinitialise tentatives, cooldown et erreur."""
+    job_id = body.get("job_id")
+    tous = body.get("tous", False)
+    with db.get_db() as conn:
+        if tous:
+            cur = conn.execute(
+                """UPDATE vision_jobs
+                   SET statut='en_attente', tentatives=0, prochaine_le=NULL,
+                       erreur=NULL, debut_le=NULL, fin_le=NULL
+                   WHERE statut='echec'"""
+            )
+            count = cur.rowcount
+        elif job_id:
+            cur = conn.execute(
+                """UPDATE vision_jobs
+                   SET statut='en_attente', tentatives=0, prochaine_le=NULL,
+                       erreur=NULL, debut_le=NULL, fin_le=NULL
+                   WHERE id = ? AND statut='echec'""",
+                (job_id,),
+            )
+            count = cur.rowcount
+        else:
+            raise HTTPException(
+                status_code=400, detail="préciser job_id ou tous=true"
+            )
+    return {"status": "ok", "updated": count}
+
+
+@router.post("/vision/priority")
+def vision_priority(body: dict = Body(...)):
+    """Met des rushes en file Gemini prioritaire (priorite=1) —
+    body {\"file_ids\": [1,2,3]}. Un job existant voit seulement sa priorité
+    relevée (pas de remise à zéro de son état)."""
+    file_ids = body.get("file_ids") or []
+    if not isinstance(file_ids, list) or not file_ids:
+        raise HTTPException(status_code=400, detail="file_ids requis (liste non vide)")
+    file_ids = [int(x) for x in file_ids]
+
+    with db.get_db() as conn:
+        in_sql = ",".join("?" for _ in file_ids)
+        existants = conn.execute(
+            f"SELECT id FROM files WHERE id IN ({in_sql})", file_ids
+        ).fetchall()
+        ids = [r["id"] for r in existants]
+        for fid in ids:
+            conn.execute(
+                """INSERT INTO vision_jobs (file_id, moteur, priorite, statut)
+                   VALUES (?, 'gemini-3.6-flash', 1, 'en_attente')
+                   ON CONFLICT (file_id, moteur)
+                   DO UPDATE SET priorite = GREATEST(vision_jobs.priorite, EXCLUDED.priorite)""",
+                (fid,),
+            )
+        count = len(ids)
+    return {"status": "ok", "prioritaires": count}
+
+
+@router.get("/vision/attente-gemini")
+def vision_attente_gemini():
+    """Rushes en file Gemini (auto + prioritaire), avec priorité : la liste
+    depuis laquelle l'utilisateur peut promouvoir un rush."""
+    with db.get_db() as conn:
+        rows = conn.execute("""
+            SELECT vj.id, vj.file_id, vj.priorite, vj.statut, vj.cree_le,
+                   f.filename, f.thumbnail_path
+            FROM vision_jobs vj
+            JOIN files f ON f.id = vj.file_id
+            WHERE vj.moteur = 'gemini-3.6-flash'
+            ORDER BY vj.priorite DESC, vj.id
+        """).fetchall()
+    items = []
+    for r in rows:
+        items.append({
+            "id": r["id"],
+            "file_id": r["file_id"],
+            "filename": r["filename"],
+            "thumbnail_path": r["thumbnail_path"],
+            "priorite": r["priorite"],
+            "statut": r["statut"],
+            "cree_le": _iso(r["cree_le"]),
+        })
+    return {"items": items}
+
+
+# ============================================================================
+# Résultats (page vision-resultats)
+# ============================================================================
+
+@router.get("/vision/analyses")
+def vision_analyses(
+    limit: int = Query(default=50, ge=1, le=500),
+    offset: int = Query(default=0, ge=0),
+    q: str | None = None,
+    moteur: str | None = None,
+    candidats: bool = False,
+):
+    """Liste paginée des rushes analysés pour la page Résultats."""
+    va_where, va_params = _va_where(q, moteur)
+    conds = []
+    if va_where:
+        conds.append(va_where)
+    if candidats:
+        conds.append(
+            "EXISTS (SELECT 1 FROM vision_jobs vj"
+            " WHERE vj.file_id = f.id AND vj.moteur = 'gemini-3.6-flash'"
+            " AND vj.statut = 'en_attente')"
+        )
+    file_conditions = " AND ".join(conds)
+    where_sql = f"WHERE {file_conditions}" if file_conditions else ""
+
+    with db.get_db() as conn:
+        total = conn.execute(f"""
+            SELECT COUNT(DISTINCT f.id) AS n
+            FROM files f
+            JOIN vision_analyses va ON va.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON ftr.file_id = f.id
+            {where_sql}
+        """, va_params).fetchone()["n"]
+
+        rows = conn.execute(f"""
+            SELECT f.id AS file_id, f.filename, f.thumbnail_path, f.camera,
+                   f.operator, f.duration_s, ftr.wall_clock_start,
+                   (SELECT COUNT(*) FROM vision_observations vc
+                    WHERE vc.file_id = f.id) AS n_observations
+            FROM files f
+            JOIN vision_analyses va ON va.file_id = f.id
+            LEFT JOIN file_timing_resolved ftr ON ftr.file_id = f.id
+            {where_sql}
+            GROUP BY f.id, f.filename, f.thumbnail_path, f.camera,
+                     f.operator, f.duration_s, ftr.wall_clock_start
+            ORDER BY ftr.wall_clock_start DESC NULLS LAST, f.id DESC
+            LIMIT ? OFFSET ?
+        """, va_params + [limit, offset]).fetchall()
+
+        file_ids = [r["file_id"] for r in rows]
+        descr_par_fichier: dict[int, list] = {}
+        if file_ids:
+            in_sql = ",".join("?" for _ in file_ids)
+            extra = f" AND {va_where}" if va_where else ""
+            desc_rows = conn.execute(f"""
+                SELECT va.id, va.file_id, va.moteur, va.description
+                FROM vision_analyses va
+                WHERE va.file_id IN ({in_sql}){extra}
+                ORDER BY va.file_id, va.id
+            """, file_ids + va_params).fetchall()
+            for d in desc_rows:
+                descr_par_fichier.setdefault(d["file_id"], []).append(d)
+
+    items = []
+    for r in rows:
+        fid = r["file_id"]
+        ds = descr_par_fichier.get(fid, [])
+        premier = min(ds, key=lambda x: x["id"]) if ds else None
+        items.append({
+            "file_id": fid,
+            "filename": r["filename"],
+            "thumbnail_path": r["thumbnail_path"],  # null si pas de vignette
+            "camera": r["camera"],
+            "operator": r["operator"],
+            "horodatage": _paris(r["wall_clock_start"]),
+            "duration_s": r["duration_s"],
+            "moteurs": sorted({d["moteur"] for d in ds}),
+            "apercu": _apercu(premier["description"]) if premier else "",
+            "n_observations": r["n_observations"] or 0,
+        })
+
+    return {"total": total, "limit": limit, "offset": offset, "items": items}
+
+
+@router.get("/vision/analyse/{file_id}")
+def vision_analyse(file_id: int):
+    """Détail déplié d'un rush : une analyse par moteur, avec ses segments
+    temporels (triés par t_debut_s) et ses observations (personne résolue)."""
+    with db.get_db() as conn:
+        fichier = conn.execute(
+            "SELECT id, filename FROM files WHERE id = ?", (file_id,)
+        ).fetchone()
+        if not fichier:
+            raise HTTPException(status_code=404, detail="Rush inconnu")
+
+        analyses = conn.execute("""
+            SELECT id, moteur, description, n_images, source_images,
+                   tokens_entree, tokens_sortie, duree_appel_s,
+                   prompt_version, cree_le
+            FROM vision_analyses WHERE file_id = ? ORDER BY id
+        """, (file_id,)).fetchall()
+
+        analyse_ids = [a["id"] for a in analyses]
+        segments_par: dict[int, list] = {}
+        obs_par: dict[int, list] = {}
+        person_ids: set[int] = set()
+        if analyse_ids:
+            in_sql = ",".join("?" for _ in analyse_ids)
+            segs = conn.execute(f"""
+                SELECT analyse_id, id, t_debut_s, t_fin_s, texte
+                FROM vision_segments WHERE analyse_id IN ({in_sql})
+                ORDER BY analyse_id, t_debut_s
+            """, analyse_ids).fetchall()
+            for s in segs:
+                segments_par.setdefault(s["analyse_id"], []).append(dict(s))
+
+            obs = conn.execute(f"""
+                SELECT id, analyse_id, type, valeur, certitude, t_debut_s,
+                       person_id, plausible
+                FROM vision_observations WHERE analyse_id IN ({in_sql})
+                ORDER BY analyse_id, t_debut_s
+            """, analyse_ids).fetchall()
+            for o in obs:
+                obs_par.setdefault(o["analyse_id"], []).append(dict(o))
+                if o["person_id"] is not None:
+                    person_ids.add(o["person_id"])
+
+        personnes = {}
+        if person_ids:
+            in_sql = ",".join("?" for _ in person_ids)
+            p_rows = conn.execute(
+                f"SELECT id, name FROM persons WHERE id IN ({in_sql})",
+                list(person_ids),
+            ).fetchall()
+            personnes = {p["id"]: p["name"] for p in p_rows}
+
+    analyses_out = []
+    for a in analyses:
+        observations = []
+        for o in obs_par.get(a["id"], []):
+            observations.append(
+                {**o, "personne": personnes.get(o["person_id"])}
+            )
+        analyses_out.append({
+            "analyse_id": a["id"],
+            "moteur": a["moteur"],
+            "description": a["description"],
+            "n_images": a["n_images"],
+            "source_images": a["source_images"],
+            "tokens_entree": a["tokens_entree"],
+            "tokens_sortie": a["tokens_sortie"],
+            "duree_appel_s": a["duree_appel_s"],
+            "prompt_version": a["prompt_version"],
+            "cree_le": _iso(a["cree_le"]),
+            "segments": segments_par.get(a["id"], []),
+            "observations": observations,
+        })
+
+    return {
+        "file_id": fichier["id"],
+        "filename": fichier["filename"],
+        "analyses": analyses_out,
+    }
+
+
+@router.get("/vision/json/{analyse_id}")
+def vision_json(analyse_id: int):
+    """Télécharge le JSON brut archivé de l'analyse (audit). 404 si disparu."""
+    with db.get_db() as conn:
+        row = conn.execute(
+            "SELECT chemin_json FROM vision_analyses WHERE id = ?",
+            (analyse_id,),
+        ).fetchone()
+    if not row:
+        raise HTTPException(status_code=404, detail="Analyse inconnue")
+    chemin = row["chemin_json"]
+    if not chemin:
+        raise HTTPException(status_code=404, detail="Aucun JSON archivé pour cette analyse")
+    path = Path(chemin)
+    if not path.is_file():
+        raise HTTPException(
+            status_code=404, detail=f"Fichier JSON introuvable ({path.name})"
+        )
+    return FileResponse(str(path), media_type="application/json", filename=path.name)

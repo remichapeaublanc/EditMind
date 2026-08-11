@@ -28,6 +28,7 @@ ROUTERS = [
     "transcription",
     "narrative",
     "search",
+    "vision",
 ]
 
 
