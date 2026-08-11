@@ -226,6 +226,50 @@ attribuée ; la réinjecter dans le prompt de vision est un coût pur. Répond a
 son écart avec Gemini, car cet écart est dans la **lecture de l'image**, que le texte ne corrige
 pas.
 
+### La qualité du proxy ne change pas la description, mais change la lecture du texte
+
+Même modèle (Gemma), même prompt, mêmes 7 rushes, deux jeux de proxies : HEVC 720p à
+**17,5 Mbit/s** contre H.264 720p à **3,6 Mbit/s**.
+
+- **Longueur** : −6 % en moyenne, écarts individuels de −38 % à +20 % **sans direction
+  cohérente** → dans le bruit (±15 %), donc aucun effet.
+- **Timecodes** : présents dans les deux, en nombre comparable.
+- **Lecture des petits détails** : **là, l'écart est net.** Sur `A003C0002` (le seul rush avec
+  vérité terrain), le proxy compressé fait lire **68 « lecture incertaine, pourrait être 88 »** à
+  la place du **66**, ajoute un faux **00**, et perd le mot « Demo Event » sur le maillot ainsi
+  que l'identification « Suzuki ». Le proxy de qualité lit **08, 62, 66** sans hésitation.
+
+**Conséquence pour l'architecture** : deux besoins distincts, deux traitements.
+1. **Description générale** → un proxy léger suffit (2-3 Mbit/s), ce qui allège massivement
+   l'envoi.
+2. **Lecture des dossards** → demande de la définition, pas seulement du débit : même à
+   17,5 Mbit/s en 720p, personne n'a lu le 16 ni le 75. Ce sera une passe ciblée en haute
+   définition, sur une sélection de rushes.
+
+*Réserve : un seul rush dispose d'une vérité terrain. Le signal est cohérent mais repose sur une
+observation.*
+
+### Le temps de traitement est dominé par l'envoi, pas par le modèle
+
+| Exécution | Appels | Total | Appels au modèle | Envoi / extraction |
+|---|---|---|---|---|
+| à l'aveugle (1re, tout à envoyer) | 21 | 23,4 min | 14,3 min | **9,1 min** |
+| guidée (fichiers déjà chez Google) | 14 | **12,5 min** | 12,4 min | **0 min** |
+| avec le son (tout à réexpédier) | 10 | 17,4 min | 10,8 min | **6,6 min** |
+
+L'appel lui-même ne passe que de 49 à 56 s avec le son (+15 %) : **c'est le téléversement qui
+double le temps**. Projeté sur 113,9 h de rushes :
+
+| Chemin | Données à envoyer |
+|---|---|
+| Proxies à 17,5 Mbit/s (ceux de Rémi) | ~900 Go |
+| Proxies à 3,6 Mbit/s | ~185 Go |
+| **Gemma — images extraites en local** | **~21 Go** |
+
+Gemma n'envoie que 64 images compressées par rush : **10 à 40 fois moins de données** que
+l'envoi de la vidéo entière à Gemini. Un avantage logistique réel, à mettre en face de sa qualité
+légèrement inférieure.
+
 ### Précision de lecture des dossards, contre la vérité terrain de Rémi
 
 Vérité humaine sur `A003C0002` (lue sur l'original 4K) : **08, 16, 26, 62, 66, 75**.
