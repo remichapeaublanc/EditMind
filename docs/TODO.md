@@ -444,7 +444,7 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 | **Chantier 3 — Interface** | ✅ 20 pages réelles | Design system v2 unique, 21 slugs dans `PAGES` (le slug `gps` rend le placeholder), styleguide, zéro `<style>` embarqué, Leaflet auto-hébergé (3 pages voix factices retirées au lot 6) |
 | **Chantier 4 — Recherche** | ❌ **non commencé** | Seul chantier produit qui reste — voir Jalon 5 ci-dessous, priorité n°1 |
 | **Chantier 5 — Docs & extinction** | ✅ | ARCHITECTURE/GUIDE_SIMPLE/HISTORIQUE/DECISIONS/TODO à jour, `editmind_legacy` éteint (pas supprimé) |
-| **Hors enveloppe — Vision** | ❌ non commencé | Normal, explicitement hors budget de cette mission |
+| **Module Vision** | 🚧 **ouvert le 2026-08-11** | Suivi dédié dans [`TODO_VISION.md`](TODO_VISION.md). Priorité : décrire visuellement les rushes — 4 814 des 6 567 rushes (73 %) n'ont aucune voix identifiée et sont donc introuvables aujourd'hui |
 | **Déploiement unRAID** | ✅ | Container `editmind` en production, port 9010, healthy, recette vérifiée (20 pages en 200 — 21 slugs dans `PAGES`, le slug `gps` rend le placeholder — round-trip XMEML réel, API avec vraies données) |
 
 ---

@@ -1,0 +1,198 @@
+# TODO — Module Vision
+
+**Dernière mise à jour** : 2026-08-11 (ouverture du chantier)
+
+Ce fichier suit le module vision uniquement. Le suivi général du projet reste dans
+[`TODO.md`](TODO.md).
+
+---
+
+## Pourquoi ce chantier
+
+**EditMind est aveugle.** Il sait qui parle, quand, et parfois où — mais rien de ce qui se passe
+à l'image. Conséquence mesurée en base le 2026-08-11 :
+
+| Mesure | Valeur |
+|---|---|
+| Rushes vidéo indexés | **6 567** (113,9 h, 7,36 To) |
+| Rushes **sans aucune voix identifiée** | **4 814 (73 %)** |
+| Rushes sans même de parole détectée | 1 377 (21 %) |
+| Durée médiane d'un rush | 22 s (moyenne 62 s) |
+| Lignes dans `video_frames` | **0** |
+
+Ces 4 814 rushes ne peuvent aujourd'hui être ni retrouvés, ni proposés au montage. C'est la
+justification chiffrée du module.
+
+## Les trois fonctions, par ordre de priorité de Rémi
+
+1. **Description visuelle des rushes** — « que se passe-t-il à l'image ». **La priorité.**
+   Sans elle, un rush sans parole exploitable est inutilisable.
+2. **Lecture des numéros de course et des plaques** — savoir quelles motos et quels véhicules
+   sont à l'écran.
+3. **Reconnaissance des visages** — indicateur *supplémentaire* pour l'identification des
+   personnes. Jamais un appariement automatique : une caméra filme un visage qui ne parle pas, et
+   capte des voix hors champ.
+
+---
+
+## Chiffres de référence — à ne pas re-deviner
+
+Établis le 2026-08-11, à réutiliser tels quels dans tout calcul de coût ou de durée.
+
+- **Règle d'échantillonnage retenue** (décision de Rémi) : 1 image par seconde pour les rushes de
+  moins de 64 s ; au-delà, **64 images réparties à intervalles égaux** sur toute la durée.
+- **Budget total : 196 400 images pour 6 567 appels** — 118 768 images pour les 5 354 rushes
+  courts, 77 632 pour les 1 213 rushes longs.
+- **Le volume en téraoctets est un leurre** : le coût dépend du nombre d'images envoyées et du
+  nombre d'appels, pas des 7,36 To de rushes.
+- Les proxies existants (H.264, 720p, 8 bits) suffisent pour la description. Les numéros de
+  dossard, eux, avaient besoin de la 4K (voir Phase C).
+- **22 familles de caméra** dans le corpus, qui se regroupent en quatre comportements très
+  différents à l'image : caméras d'épaule (FX6/FX3/A7S3, ~30 s), embarquées moto (GoPro, DJI
+  Action, Insta360, ~3 min), drones, et Ronin stabilisé.
+
+## Ce que la base offre déjà
+
+- Table **`video_frames`** créée mais vide, avec `description`, `detected_objects`, `ocr_texts`,
+  `detected_faces`, `visual_embedding` (768 dimensions), `model_used`. **Attention** : elle est
+  structurée *par image* (`timestamp_ms`), alors que la fonction 1 produit *une description par
+  rush* — voir décision V4.
+- `files.vision_status` = `pending` sur les 6 567 rushes.
+- **78 personnes ont leur `bib_number`** (dossards 01→78) et **77 leur `license_plate`** : la
+  liste blanche et la cible de recoupement de la Phase C existent déjà.
+- `persons.reference_face_path` : **0 renseigné** — la Phase D part de zéro.
+- `pgvector` est déjà installé et éprouvé (module vocal) : réutilisable tel quel.
+- **Le système de claims attend déjà la vision** : `scripts/claims/aggregate_claims.py` déclare
+  des poids de confiance pour `face_recognition` (0,85), `ocr` (0,80) et `llm_vision` (0,75), aux
+  côtés de `acoustic` (0,9) et `human` (1,0). Un résultat visuel a donc sa place naturelle comme
+  *claim* parmi d'autres sources, exactement dans l'esprit « la vision est une aide, pas une
+  vérité ». En production seuls `metadata` et `model` existent aujourd'hui.
+
+---
+
+## PHASE 0 — Récupérer l'existant ✅ CLÔTURÉE (2026-08-11)
+
+Le travail vision de l'hiver 2026 a été mené **hors dépôt, sur des Mac**. Le Mac qui portait le
+code (M4 Max prêté à Étienne) **a été vendu** : le code est perdu. Décision de Rémi : ne pas s'appuyer
+sur ces résultats, repartir sur une base saine.
+
+Ce qui a été tenté, pour mémoire (ne pas refaire à l'identique) :
+- **Description** : Qwen2.5-VL-7B 4 bits, Gemma 4 26B, Qwen3-Omni-30B, tous en MLX local.
+  Échecs documentés : 32 000 tokens de « !!!!! » sur un modèle 4 bits saturé par 110 k tokens de
+  contexte ; kernel panic du M5 Max sur Qwen3-Omni. Abandon le 2026-04-17.
+- **Dossards** : YOLOv8 en 4K + OCR Apple Vision + filtres (ratio, liste blanche 01-78,
+  multi-rotation pour le 6/9). **10 lectures correctes sur 20 vignettes** — mais portant sur
+  seulement **3 dossards distincts issus de 2 rushes**. Jugé trop mince pour servir de base.
+  PaddleOCR et EasyOCR avaient été écartés (fragiles sur Apple Silicon).
+- **Visages** : jamais commencé.
+- Une estimation historique de **~50 000 $** avait fait écarter les API. Elle repose sur des
+  hypothèses différentes des nôtres et **doit être refaite** (voir Phase A).
+
+**Fouille exhaustive de l'archive faite le 2026-08-11** (`EditMind_v0_2026-08-01/`, y compris
+tout l'historique Git et les archives de sauvegarde) : **aucun poids de modèle, aucun notebook,
+aucune image découpée, aucune annotation d'images, aucune donnée faciale**. Trois fichiers seulement
+ont survécu, dans `/mnt/system/appdata/EditMind_v0/shared/validation_20260418/` :
+`ocr_multi_rotation.csv` (20 détections brutes), `validation_4K_annotated.csv` (20
+annotations humaines : dossards réels 51/62/66…) et `validation_4K_final.html` (rapport visuel).
+Valeur réelle : quelques minutes de travail humain, utiles éventuellement en Phase C comme point de
+comparaison — **rien qui justifie de fonder une architecture dessus**. Chapitre fermé.
+
+---
+
+## PHASE A — Trancher où tourne le calcul ⭐ **EN COURS — priorité immédiate**
+
+**Objectif** : décider, sur preuves et non sur intuition, laquelle des trois hypothèses permet de
+décrire correctement un rush. C'est ce qui manquait la dernière fois : il n'existait aucune façon
+de mesurer, donc aucune façon de comparer ni de savoir si on progressait.
+
+**Périmètre volontairement réduit** : 5 rushes, fonction 1 uniquement.
+
+### A.1 — Constituer le jeu de test
+- [ ] Rémi choisit **4 à 5 rushes qu'il reconnaît immédiatement**, couvrant les familles de
+      caméra (épaule, embarquée moto, drone, Ronin) et incluant au moins un rush **sans parole**
+- [ ] Pour chacun, Rémi écrit en 2-3 lignes **ce qu'il attendrait comme description** — c'est la
+      référence contre laquelle les trois modèles seront jugés
+
+### A.2 — Outillage commun (indépendant du modèle retenu)
+- [ ] `scripts/vision/extract_frames.py` — applique la règle d'échantillonnage, depuis les
+      proxies, via ffmpeg. Brique commune aux trois fonctions
+- [ ] `scripts/vision/describe.py --backend {fireworks,google,local}` — **même prompt, mêmes
+      images** pour les trois. Journalise le temps, le nombre de tokens et le coût de chaque appel
+- [ ] Sortie comparative lisible côte à côte (les 3 descriptions d'un même rush l'une sous l'autre)
+
+### A.3 — Les trois candidats
+- [ ] **Local via oMLX** — modèle de vision récent, pas le Qwen2.5-VL 4 bits de l'an dernier.
+      Contrainte connue : rester sous ~78 k tokens de contexte (au-delà, effondrement mesuré)
+- [ ] **Google via le forfait de Rémi** — ⚠️ **il faut d'abord établir quels modèles de vision
+      sont réellement accessibles et à quelles limites de débit** (Rémi doit vérifier son compte)
+- [ ] **Fireworks** — sert d'**étalon de qualité** : même s'il est trop cher pour traiter les
+      6 567 rushes, il indique ce qu'on perd en choisissant moins cher. Coût du test sur 5 rushes :
+      quelques dizaines de centimes
+
+### A.4 — Critères de décision, fixés AVANT de regarder les résultats
+Pour chaque rush et chaque modèle :
+1. **Exactitude** — la description dit-elle vrai ? Compter les affirmations fausses
+2. **Utilité** — permettrait-elle de retrouver ce plan dans six mois ?
+3. **Coût et durée extrapolés** aux 6 567 rushes, à partir des mesures réelles
+
+Règle d'arrêt : un modèle qui produit **une seule hallucination sur 5 rushes** est écarté pour la
+production (c'est précisément ce qui a fait échouer la tentative précédente). Entre deux modèles
+sans hallucination, on prend le moins cher.
+
+### A.5 — Livrable
+- [ ] Tableau comparatif chiffré + recommandation, **décision V1 tranchée par Rémi**
+
+---
+
+## PHASE B — Industrialiser la description *(après la décision V1)*
+
+- [ ] Trancher V4 (où stocker une description qui porte sur un rush entier)
+- [ ] Chaîne de traitement par lots, reprenable après interruption, qui avance rush par rush et
+      met `files.vision_status` à jour
+- [ ] Si l'option Google est retenue : **le traitement doit tourner sur le NAS**, en envoyant au
+      compte-gouttes pour respecter les limites de débit, sur plusieurs jours
+- [ ] Empreintes sémantiques des descriptions (`visual_embedding`) pour la recherche
+- [ ] Passe complète sur les 6 567 rushes, en commençant par les **4 814 sans voix identifiée**
+      (le gain le plus fort)
+- [ ] Écran de contrôle : voir les descriptions produites, en signaler une fausse
+
+## PHASE C — Numéros de course et plaques *(après B)*
+
+- [ ] Comparer, sur le même jeu de test, la chaîne à deux étages (détection puis OCR) et un
+      modèle de vision récent en lecture directe. Les modèles de 2026 lisent bien mieux le texte
+      qu'en avril — si l'un y arrive seul, toute une chaîne disparaît
+- [ ] Réutiliser les acquis : liste blanche des dossards 01-78, filtre multi-rotation (6↔9),
+      filtre de forme anti-hallucination
+- [ ] Extraction depuis les **originaux 4K** (les dossards de moins de 50 px restaient illisibles)
+- [ ] Recoupement automatique avec `persons.bib_number` et `persons.license_plate`
+
+## PHASE D — Visages *(le plus tard)*
+
+Architecturalement, c'est **le module vocal avec un autre capteur** : empreintes, regroupement,
+validation humaine. Réutiliser ses leçons — dont celle-ci, mesurée le 2026-08-09 : une
+identification automatique fiable à 99 % n'est **pas** atteignable sur ce matériau. Cadrage de
+Rémi (« une aide, pas une vérité ») à tenir fermement.
+
+- [ ] Constituer les visages de référence (`persons.reference_face_path` est vide)
+- [ ] Empreintes faciales + regroupement, sur le modèle du module vocal
+- [ ] Croisement **non automatique** avec l'identification vocale, comme indice supplémentaire
+
+---
+
+## Décisions à trancher
+
+| # | Décision | Enjeu | Statut |
+|---|---|---|---|
+| **V1** | Où tourne le calcul : Fireworks, Google, ou local oMLX | Coût, durée, qualité. Tout en dépend | ⏳ **Objet de la Phase A** |
+| **V2** | Le prompt demande-t-il la description seule, ou description + numéros ? | Mélanger les tâches a peut-être contribué aux hallucinations passées. Par défaut : **description seule** | ⏳ À trancher en A |
+| **V3** | Images tirées des proxies 720p ou des originaux 4K | Proxies pour la description, 4K nécessaire pour les dossards | ⏳ Proposé : proxies en A, 4K en C |
+| **V4** | Où stocker une description qui porte sur un rush entier | `video_frames` est structurée par image, pas par rush. Colonne sur `files` ? nouvelle table ? | ⏳ À trancher en B |
+| **V5** | Ordre de traitement de la passe complète | Proposé : les 4 814 rushes sans voix identifiée d'abord | ⏳ À trancher en B |
+
+---
+
+## Journal
+
+**2026-08-11** — Ouverture du chantier. État des lieux chiffré en base, archéologie des
+tentatives précédentes (perdues avec le Mac vendu), Phase 0 clôturée sur décision de Rémi. Plan en
+quatre phases arrêté, priorité donnée à la description visuelle.
