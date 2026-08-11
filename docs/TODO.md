@@ -1,6 +1,7 @@
 # TODO — EditMind Refonte
 
-**Dernière mise à jour** : 2026-08-08 après-midi (refonte voix déployée en production + migrations
+**Dernière mise à jour** : 2026-08-11 — calibration des seuils vocaux terminée, module vocal
+**amélioré mais NON TERMINÉ** (voir la section dédiée), clôture temporaire pour passer au module vision
 004/005 appliquées ; audit post-déploiement mené — voir la section « AUDIT POST-DÉPLOIEMENT » :
 le nouveau regroupement n'a jamais tourné, et les pages des lots 4/5 sont abandonnées sur
 décision de Rémi au profit des pages historiques)
@@ -279,6 +280,87 @@ L'audit a laissé **deux points mesurés, non tranchés** :
   **identité** — or le « 2ᵉ meilleur ancrage » est le plus souvent un **autre groupe de la même
   personne** (2027 groupes validés pour 86 personnes), ce qui n'a rien d'ambigu. Le signal restera
   bruyant tant que la Phase A ne mémorisera pas à qui appartenait le second ancrage.
+
+---
+
+## 🔶 MODULE VOCAL — AMÉLIORÉ, PAS TERMINÉ (clôture temporaire au 2026-08-11)
+
+> **Ne pas lire ce module comme fini.** Il est nettement meilleur qu'au 9 août, mais son
+> objectif d'origine — regrouper les voix automatiquement avec moins de 1 % d'erreur — **n'est
+> pas atteint, et la mesure dit qu'il ne l'est pas sur ce matériau.** On suspend pour passer au
+> module vision ; ce qui suit est l'état exact pour reprendre plus tard sans rien redécouvrir.
+
+### Ce qui a progressé (chiffres mesurés, 9 → 11 août)
+
+| | 9 août | 11 août |
+|---|---|---|
+| Voix identifiées | 2 670 | **2 917** |
+| Confirmations humaines | 125 | **414** |
+| Personnes ayant au moins une voix | 86 | **93** |
+| Personnes avec voix de référence | 90 | **96** |
+| **Temps de parole identifié** | 26,06 h (76,2 %) | **26,79 h (78,2 %)** |
+
+Et par longueur de prise de parole, le travail de valeur est quasiment fini : **100 %** des
+prises de plus de 60 s sont identifiées, **98 %** au-delà de 30 s, **90,6 %** au-delà de 10 s.
+Il reste **2 prises de plus de 30 s** et 158 de plus de 10 s — environ 36 minutes de parole.
+
+### Ce qui a été construit
+
+- **Bande de temps sous les lecteurs** : on voit enfin *où* parle la voix à identifier, avec
+  les passages superposés hachurés, le nom de la voix concurrente au survol, et un mode
+  « n'écouter que cette voix ». C'est ce qui a rendu l'identification manuelle réellement
+  utilisable — l'essentiel du gain ci-dessus vient de là, pas de l'algorithme.
+- **Proxys vidéo servis tels quels** (montage `/lrt/PROXIES:ro`) au lieu d'être retranscodés.
+- **File unifiée** candidats + rattachements, dédoublonnée, mêmes actions partout.
+- **Curseurs** durée (plus longue prise) et seuil (ressemblance vocale), seuls filtres — aucun
+  seuil en dur ne masque plus rien.
+- **Seuils calibrés et documentés** dans `docs/ARCHITECTURE.md` §5.
+- **Verrou sur le rafraîchissement des scores** : une validation déclenchait un recalcul complet
+  du catalogue de candidats, sans verrou — 37 en parallèle, charge 38 sur le NAS le 2026-08-10.
+
+### Pourquoi ce n'est pas fini — la limite est mesurée, pas subie
+
+1. **Aucune des ~5 000 voix restantes n'atteint 75 % de ressemblance** avec une voix de
+   référence. La meilleure plafonne à **67,9 %**, la médiane à 41 %. Le rattachement automatique
+   sûr ne concerne donc **aucune voix** aujourd'hui. Ce n'est pas un réglage à trouver : ce qui
+   ressemblait fortement a déjà été identifié, ce qui reste ressemble peu.
+2. **La machine ne peut pas distinguer « c'est bien lui » de « c'est un inconnu qui lui
+   ressemble »** tant que 25 personnes sur 120 n'ont pas de voix de référence — sans compter
+   toutes celles qui n'ont aucune fiche.
+3. **Les empreintes sont polluées à la source** : une prise de parole sur deux dure moins d'une
+   seconde, et certaines « voix » ne sont que des onomatopées attribuées à quelqu'un. Elles ne
+   sont plus séparables des vraies — c'est irréversible sans recalcul complet.
+4. **La diarisation mélange parfois plusieurs personnes dans une même étiquette.** Cas vérifié
+   (fichier d'Étienne, 38 prises, au moins 5 personnes). Indétectable avec les données
+   actuelles : il n'existe qu'une empreinte par couple fichier/locuteur, pas par passage.
+
+### Ce qu'il resterait à faire, par ordre de rendement
+
+1. **Une empreinte par passage de parole** (5 943 passages ≥ 5 s, 18,4 h d'audio, calcul sur le
+   Mac). Seule voie pour détecter les étiquettes qui mélangent plusieurs personnes, et pour
+   nettoyer les empreintes polluées. Coût réel estimé par Rémi : plusieurs jours, pas quelques
+   heures. **Décidé : reporté.**
+2. **Donner une voix de référence aux 25 personnes qui n'en ont pas** — c'est ce qui débloquerait
+   le plus l'automatisme, davantage que n'importe quel réglage de seuil.
+3. **Afficher un pourcentage de confiance** interprétable. Testé : la probabilité brute est
+   inexploitable, et après correction seule la tranche 80-100 % est fiable. À reprendre avec
+   plus de données.
+4. **Les 12 personnes ayant moins de 3 voix identifiées** ont une voix de référence fragile ;
+   leurs propositions sont à traiter avec prudence.
+5. **Tâches ouvertes de détail** : #23 (seuils du calcul des candidats, largement traité mais
+   la limite basse à 50 % n'est pas posée dans l'interface), #24 (signal « rattachement
+   ambigu », devenu exploitable depuis que `runner_up_dist` mesure l'écart avec une AUTRE
+   personne), #25 (barre de stats du tableau de bord).
+
+### Rapports d'analyse publiés (chiffres et graphiques)
+
+- Recensement et seuils : https://example.com/internal-doc
+- Les deux seuils de ressemblance : https://example.com/internal-doc
+- Filtre de qualité sur les empreintes : https://example.com/internal-doc
+- Pourquoi deux listes : https://example.com/internal-doc
+
+Scripts de mesure conservés dans `scripts/analysis/` — **tout chiffre cité ci-dessus est
+recalculable**, c'est la seule protection contre les affirmations qui dérivent.
 
 ---
 

@@ -1,6 +1,6 @@
 # ARCHITECTURE — EditMind
 
-> Document technique. Décrit ce qui EST dans le code au **2026-08-08** (Jalons 1 à 4 terminés,
+> Document technique. Décrit ce qui EST dans le code au **2026-08-11** (Jalons 1 à 4 terminés,
 > fondation, backend porté, interface v2 généralisée, déployé et vérifié en production sur le
 > serveur unRAID, **refonte du module d'identification vocale en 6 lots — lots 1-5 commités le
 > 2026-08-08, lot 6 = nettoyage + resynchronisation doc**). Toute affirmation ci-dessous est
@@ -375,6 +375,76 @@ Complément et correctifs exécutés après l'audit post-déploiement (voir `doc
 container à `/scripts/voice` via un volume dédié (`scripts:/scripts:ro` dans
 `docker-compose.yaml`) — monté à la racine, pas sous `/app`, car `/app` est lui-même en
 lecture seule et Docker ne peut pas y imbriquer un montage.
+
+### Calibration des seuils vocaux (2026-08-09 → 11) — **les règles en vigueur**
+
+Trois jours de mesures sur les données réelles, sans échantillonnage. Tout ce qui suit est
+reproductible avec les scripts de `scripts/analysis/` (voir son README). Les rapports lisibles
+sont publiés en artefacts, liens dans `docs/TODO.md`.
+
+**Vocabulaire imposé : on raisonne en POURCENTAGE DE RESSEMBLANCE**, jamais en distance
+cosinus. 75 % de ressemblance = 0,25 de distance. Les deux vocabulaires coexistaient et ont
+causé une confusion réelle : un « seuil à 0,42 » et un « seuil à 75 % » ont été comparés comme
+s'ils étaient de même nature. Le code interne manipule encore des distances, mais tout ce qui
+est écrit, affiché ou discuté est en pourcentage.
+
+**Règle de rattachement automatique : 75 % de ressemblance, contre la voix de référence d'une
+personne.** Mesuré sur 251 896 comparaisons : au-dessus de 75 %, moins de 2 % tombent sur
+quelqu'un d'autre. En dessous de 50 %, plus de 75 % de risque de se tromper — inutile de
+proposer. Entre les deux, zone grise où seule l'oreille tranche.
+
+**Ne jamais ancrer sur un centroïde de cluster.** Défaut découvert le 2026-08-11 : la règle des
+75 % comparait à des centroïdes de clusters alors que la calibration avait été faite contre les
+voix de référence. Les deux échelles n'ont rien à voir — le centroïde médian d'un cluster validé
+ne ressemble qu'à **60,9 %** à la voix de référence de sa propre personne, et **1 784 des 2 026
+clusters validés n'ont qu'un seul membre** : leur « centroïde » est une prise de son isolée.
+Trois voix rattachées à des clusters de Participant E à plus de 75 % ressemblaient à 5, 6 et
+7 % à sa vraie voix de référence. On mesurait la ressemblance de l'enregistrement, pas celle de
+la personne. `--anchor-clusters` rétablit l'ancien comportement, à ne pas utiliser sans
+calibration séparée.
+
+**Un réglage calibré ne doit exister qu'à UN endroit.** Le bouton « Recalculer » de l'interface
+passait `--threshold 0.42` en dur et contournait donc silencieusement la règle — 31 groupes
+créés entre 61 % et 68 % de ressemblance le 2026-08-11. Tout appel qui recopie un paramètre
+calibré finit par diverger : ne pas repasser le seuil, laisser le défaut du script.
+
+**Ce que la distance seule ne peut pas faire.** La justesse plafonne à ~89 % quel que soit le
+seuil, et surtout : à 58 % de ressemblance sans autre contrainte, **63 % des voix appartenant à
+quelqu'un qui n'a pas encore de voix de référence sont rattachées à tort** (protocole
+« retirer toute la personne », `stats_orphelins.py`). Aucun seuil ne distingue « c'est bien
+lui » de « c'est un inconnu qui lui ressemble » : seule une couverture complète des personnes
+en voix de référence le résoudrait.
+
+**Poids du score composite** (`compute_candidates.py`), mesurés le 2026-08-11 sur 256 029
+comparaisons — taux de base 1,1 % de bonnes réponses :
+
+| Signal | Poids | Ce qu'il vaut quand il est fort |
+|---|---|---|
+| ressemblance vocale | 0,70 | 69 % entre 0,6 et 0,8 · **100 % au-delà de 0,8** |
+| même fichier | 0,10 | 43,5 % |
+| GPS | 0,10 | 87 % mais sur 339 couples seulement — trop peu pour conclure |
+| fenêtre horaire ±30 min | 0,08 | 17,8 % contre 0,3 % quand nul |
+| nom prononcé | 0,02 | 10,8 % au mieux — le plus faible |
+
+Une régression logistique sur ces mêmes données fait **moins bien** que ces poids (85,2 %
+contre 89,8 % de bonne personne au rang 1) : la voix domine trop pour qu'il y ait à
+redistribuer. **Ne pas recalculer les poids à l'aveugle.**
+
+**Le rescale vocal démarre à 40 %** : tout ce qui est en dessous compte pour zéro dans le
+composite. Mesuré : ce point de départ n'écarte que 2 vraies réponses sur 2 753. À garder — il
+ne masque rien, il pondère.
+
+**Ce qui a été mesuré et écarté** (pour ne pas y revenir) :
+
+- *Nettoyer les voix de référence* en n'y gardant que les empreintes solides : **dégrade** la
+  séparation et prive 15 personnes de plus de toute référence. Le medoid protège déjà.
+- *Traiter « déjà identifiée comme un autre locuteur du fichier » comme un indice négatif* :
+  c'est au contraire un indice **fortement positif** (43,5 % contre 1,1 %) — la diarisation
+  découpe régulièrement une personne en plusieurs étiquettes dans un même fichier.
+- *Ajouter la pureté au score composite* : la pureté est une propriété de la voix, pas du
+  couple voix-personne ; elle ne peut pas changer quelle personne arrive en tête.
+- *Relâcher le seuil sur les longs extraits* : les longs extraits orphelins fuient **davantage**
+  (87 % contre 28 %) — plus l'empreinte est riche, plus elle trouve un faux jumeau.
 
 ### Transcription / consolidation
 
