@@ -372,12 +372,21 @@
     return c.s_composite != null ? (Number(c.s_composite) || 0) : (Number(c.similarity_to_centroid) || 0);
   }
 
+  // Le curseur « Seuil » est TOUJOURS un filtre de ressemblance vocale, quel que soit
+  // le tri en cours. Auparavant le filtre reprenait le critere de tri : en tri par
+  // composite il coupait donc sur le composite, une echelle sans rapport, alors que la
+  // liste des personnes continuait de couper sur la voix. Les deux se contredisaient.
+  function vocalOf(c) {
+    return c.s_vocal != null ? (Number(c.s_vocal) || 0)
+                             : (Number(c.similarity_to_centroid) || 0);
+  }
+
   function applySortAndFilter() {
     const thr = state.threshold / 100;
     const purMin = state.purity;  // % (0..100)
     const minDur = state.minDuration;  // secondes (0 = aucun filtre)
     state.queue = state.rawQueue
-      .filter(c => metric(c) >= thr)
+      .filter(c => vocalOf(c) >= thr)
       // Filtre pureté : purity_pct NULL traité comme 0 (masqué dès que purMin > 0)
       .filter(c => (Number(c.purity_pct) || 0) >= purMin)
       // Filtre « plus longue prise ≥ » (Mod 1) : n affiche que les voix ayant au
@@ -435,11 +444,13 @@
   function isPureAttachment(c) {
     return (c.origins || []).includes('attachment') && !(c.origins || []).includes('score');
   }
+  // Le detail des 5 sous-scores (G, T, O...) apportait plus de confusion que d aide :
+  // des lettres sans legende, sur des echelles differentes. On ne montre plus que la
+  // ressemblance vocale et le score global, les deux seuls chiffres interpretables.
   function buildPairList(c) {
     const pairs = [];
-    if (c.s_composite != null) {
-      pairs.push(['C', c.s_composite], ['V', c.s_vocal], ['G', c.s_gps], ['T', c.s_transcript], ['O', c.s_opwin]);
-    }
+    if (c.s_vocal != null) pairs.push(['Voix', c.s_vocal]);
+    if (c.s_composite != null) pairs.push(['Score', c.s_composite]);
     if (c.similarity_to_centroid != null) pairs.push(['Sim', c.similarity_to_centroid]);
     return pairs;
   }

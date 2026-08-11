@@ -38,12 +38,24 @@ from editmind_client import get_connection
 # CONFIGURATION
 # ============================================================================
 
+# Poids mesures le 2026-08-11 sur 256 029 comparaisons reelles
+# (data/analysis/calibration_poids.json). Taux de base : 1,1 % de bonnes reponses.
+# Ce que vaut chaque signal quand il est fort :
+#   voix        69 % entre 0,6 et 0,8 de ressemblance, 100 % au-dela de 0,8  -> LE signal
+#   cofile      43,5 % (personne deja identifiee comme un autre locuteur du fichier)
+#   opwin       17,8 % contre 0,3 % quand il est nul                        -> departage bien
+#   transcript  10,8 % au mieux                                             -> tres faible
+#   gps         87 % mais sur 339 couples seulement                         -> trop peu de donnees
+# Le nom prononce passe donc de 5 % a 2 %, les 3 points vont a la fenetre horaire.
+# Une regression logistique sur ces memes donnees fait MOINS bien que ces poids
+# (85,2 % contre 89,8 % de bonnes reponses au rang 1) : la voix domine trop pour
+# qu il y ait grand chose a redistribuer. On ne touche a rien d autre.
 WEIGHTS = {
     "vocal": 0.70,
     "gps": 0.10,
     "cofile": 0.10,
-    "transcript": 0.05,
-    "opwin": 0.05,
+    "transcript": 0.02,
+    "opwin": 0.08,
 }
 
 # Vocal rescaling: map [VOCAL_FLOOR, 1.0] -> [0, 1] before weighting.
