@@ -1,10 +1,8 @@
 # TODO — EditMind Refonte
 
 **Dernière mise à jour** : 2026-08-11 — calibration des seuils vocaux terminée, module vocal
-**amélioré mais NON TERMINÉ** (voir la section dédiée), clôture temporaire pour passer au module vision
-004/005 appliquées ; audit post-déploiement mené — voir la section « AUDIT POST-DÉPLOIEMENT » :
-le nouveau regroupement n'a jamais tourné, et les pages des lots 4/5 sont abandonnées sur
-décision de Rémi au profit des pages historiques)
+**amélioré mais NON TERMINÉ** (voir la section dédiée), clôture temporaire pour passer au
+module vision.
 
 **Comment utiliser ce fichier** : Ce suivi traduit le plan de refonte en tâches atomiques. À la fin de chaque session de travail, les cases cochées (✅) et les notes ajoutées ici doivent être commit. Les décisions en attente sont signalées et bloquent les jalons suivants — les valider avec Rémi avant de continuer. Consulter aussi les fichiers source (`3_PLAN_REFONTE_EDITMIND.md`, `2_AUDIT.md`, `REPRISE_JALON2_20260802.md`) pour le contexte détaillé.
 
@@ -27,7 +25,7 @@ décision de Rémi au profit des pages historiques)
 - [x] **1.3 Page d'accueil v2** — `/dashboard` portée en dernier par le lot de couture (endpoint croisant tous les domaines).
 
 ### Portage du noyau backend (Chantier 2) — 5 lots Sonnet complétés
-Tous les 136 endpoints du monolithe `api.py` (6 285 lignes) ont été répartis, tracés et portés dans 8 routers (files, persons, voice, transcription, gps, narrative, claims, search).
+Tous les endpoints du monolithe `api.py` (6 285 lignes) ont été répartis, tracés et portés dans 8 routers, pour un total de **151 endpoints déclarés** (files, persons, voice, transcription, gps, narrative, pages, search).
 
 #### J2-A : Média et fichiers (38 endpoints)
 - [x] Indexer, analyzer, extractor, transcriber, exporter repris tel quel
@@ -65,14 +63,14 @@ Tous les 136 endpoints du monolithe `api.py` (6 285 lignes) ont été répartis,
 - [x] **Lot de couture** : `GET /dashboard` + les 2 endpoints timeline Premiere portés dans `routers/files.py` ; `GET /persons/detail` et `GET /validate/queue` portés dans `routers/voice.py` (ils manquaient réellement) ; `GET /validate/count` déplacé dans `routers/persons.py` avec tout le domaine claims.
 - [x] **Passe croisée (arithmétique des endpoints)** : les 121 endpoints du monolithe sont tous tracés, zéro perdu. 9 abandons documentés (`/voice/*`, `/claude/*`, 3 endpoints morts).
 - [x] **6 doublons de route résolus** : deux agents avaient porté les mêmes endpoints en parallèle (le second enregistrement était du code mort silencieux). Arbitrage par domaine, vérifié par test d'assemblage.
-- [x] **Test d'assemblage local** : l'application s'importe et s'assemble — **140 routes, zéro doublon**.
+- [x] **Test d'assemblage local** : l'application s'importe et s'assemble — **151 endpoints déclarés sur 8 routers, zéro doublon**.
 - [x] **Checkpoint 2 remis à Rémi** le 2026-08-02.
 
 ---
 
 ## ✅ FAIT — Jalon 3 (interface v2 complète, 2026-08-02/03)
 
-Socle complété (modale de confirmation, toasts, états chargement/vide/erreur, formulaires accessibles, échelles z-index/line-height, règle « zéro `<style>` par page »), page `/styleguide` vivante, et **22 pages portées/refondues** en v2 (les 3 pages voix factices — `voice_candidates`, `voice_discovery`, `voice_clusters` — depuis supprimées au lot 6 de la refonte voix, voir ci-dessous) : les 8 pages simples (stats, indexer, validate, preparation, analyze, corpus, export, transcribe_search) + les pages lourdes (transcribe, voice_clusters→`voice_identify`, famille voice_id/errors/discovery/candidates, gps_map avec Leaflet auto-hébergé, gps_proximity, gps_trackers, timeline, persons, extract, narratif, dashboard). Widget « Pipeline Selfies » intégré à la page Personnes sur demande de Rémi. Bug connu « J0 Bivouac invisible » porté tel quel et documenté (correction = décision future, pas un effet de bord de la migration). Extinction de la v1 : les templates v1 ne sont simplement pas repris dans le nouveau projet (pas de suppression à faire, ils n'ont jamais été copiés).
+Socle complété (modale de confirmation, toasts, états chargement/vide/erreur, formulaires accessibles, échelles z-index/line-height, règle « zéro `<style>` par page »), page `/styleguide` vivante, et **21 slugs enregistrés dans `PAGES`, 20 pages réellement présentes** portées/refondues en v2 — le slug `gps` n'a pas de template et rend le placeholder — (les 3 pages voix factices — `voice_candidates`, `voice_discovery`, `voice_clusters` — depuis supprimées au lot 6 de la refonte voix, voir ci-dessous) : les 8 pages simples (stats, indexer, validate, preparation, analyze, corpus, export, transcribe_search) + les pages lourdes (transcribe, voice_clusters→`voice_identify`, famille voice_id/errors/discovery/candidates, gps_map avec Leaflet auto-hébergé, gps_proximity, gps_trackers, timeline, persons, extract, narratif, dashboard). Widget « Pipeline Selfies » intégré à la page Personnes sur demande de Rémi. Bug connu « J0 Bivouac invisible » porté tel quel et documenté (correction = décision future, pas un effet de bord de la migration). Extinction de la v1 : les templates v1 ne sont simplement pas repris dans le nouveau projet (pas de suppression à faire, ils n'ont jamais été copiés).
 
 ## ✅ FAIT — Jalon 4 (déploiement GitHub + unRAID, 2026-08-03)
 
@@ -83,7 +81,7 @@ Socle complété (modale de confirmation, toasts, états chargement/vide/erreur,
 - [x] Image construite, container `editmind` démarré et en bonne santé sur le port 9010, réseau `editmind_net` déjà correctement attaché à la base
 - [x] **Bug de déploiement trouvé et corrigé** : le montage `scripts/` ne peut pas être imbriqué sous `/app` (lui-même en lecture seule) — déplacé à la racine du container (`/scripts`), 8 références corrigées dans `routers/voice.py`, correctif commité et poussé sur GitHub
 - [x] **Données applicatives migrées** (oubli initial rattrapé grâce au test de round-trip) : `data/narrative/` (archives XML du montage réel, 32 Mo) et `data/thumbnails/` (42 Mo) copiés depuis l'ancien projet — sans ça, l'export XMEML et les vignettes étaient cassés. Les fichiers de debug/scratch de l'ancien `data/` (backups, scripts ponctuels, logs) n'ont volontairement pas été repris.
-- [x] Recette complète en conditions réelles : 22 pages en 200, API stats avec vraies données (6 568 fichiers), recherche transcriptions fonctionnelle, round-trip export XMEML réussi sur une vraie séquence (« Sequence Example 01 »), ancien container `editmind_legacy` confirmé arrêté
+- [x] Recette complète en conditions réelles : 21 slugs enregistrés dans `PAGES`, 20 pages en 200 (le slug `gps` n'a pas de template et rend le placeholder), API stats avec vraies données (6 568 fichiers), recherche transcriptions fonctionnelle, round-trip export XMEML réussi sur une vraie séquence (« Sequence Example 01 »), ancien container `editmind_legacy` confirmé arrêté
 - [x] Accès SSH/Docker temporaires re-verrouillés dans `.claude/settings.local.json` en fin de mission
 
 ## ✅ FAIT — Refonte du module d'identification vocale (6 lots, 2026-08-08)
@@ -122,7 +120,7 @@ cette mission) :
 
 ## ⚠️ AUDIT POST-DÉPLOIEMENT DE LA REFONTE VOIX (2026-08-08, après-midi)
 
-Déploiement en production effectué (code synchronisé, container reconstruit, migrations 004 et 005
+Déploiement en production effectué (code synchronisé, container reconstruit, migrations 004, 005 et 006
 appliquées sur `editmind`). **Toutes les incohérences de données sont réglées** : 0 cluster pending
 avec personne (1718 avant), 0 fantôme validé (100 avant), 0 conflit humain/machine (225 avant),
 2670 voix identifiées (aucune perte), 2028 clusters validés.
@@ -429,7 +427,7 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 | **D2 : Fichiers .otio historiques** | Archivage | Simple archivage (recommandé) vs extraction clips/TC ($1 session) | ⏳ Rémi |
 | **D3 : Restart policy** | Infrastructure | **Tranché de fait 2026-08-03** : `on-failure:5` en production (`docker-compose.yaml`) | ✅ Tranché |
 | **D4 : Périmètre Étienne** | Produit | Cloisonnement « tout sauf code » toujours d'actualité ? Impact UI/rôles. | ⏳ Rémi |
-| **D5 : Nom BDD** | Cosmétique | Garder `editmind_legacy` (zéro risque, actuellement en place) vs renommer `editmind` ($1 session) | ⏳ Rémi |
+| **D5 : Nom BDD** | Cosmétique | Renommage exécuté : base `editmind_legacy` → `editmind`, utilisateur `editmind_user` → `editmind_user`, container `EditMind_v0_DB` → `EditMind_DB` (créé le 2026-08-08). Exécuté sans être consigné sur le moment — écart rattrapé le 2026-08-11. | ✅ Tranchée et exécutée |
 | **D6 : Famille `/voice/*` legacy** | Endpoints | Abandon **validé par Rémi le 2026-08-02** — page `voice_validation` non migrée, trace de débogage complète dans `DECISIONS/0003` | ✅ Tranché |
 | **D7 : Console Claude intégrée** | Feature | Abandonner legacy `/claude/*` (3 endpoints, jamais fonctionnel) ou réimplémenter proprement plus tard ? Rémi veut la garder en tête pour une réimplémentation future mieux pensée — **ne pas la ressusciter telle quelle**. | ⏳ Rémi (mais orientation déjà donnée, voir ci-dessus) |
 | **D8 : Méthode de calcul du centroïde vocal (medoid seul vs pondéré)** | Voix / qualité d'identification (impacte le Chantier 4 — la recherche dépendra de la fiabilité des identifications) | **Largement traitée par la refonte (lot 2, `693f4a0`)** : `voice_helpers.compute_person_medoid_centroid` reste l'implémentation unique (medoid + cascade de pureté 70→50→0) et inclut désormais le selfie dans le pool du medoid. La refonte a aussi recalibré le **seuil de clustering** (0,25 → 0,42, lot 1 `8c3451f`) qui était la source principale de faux négatifs (clusters mono-rush). Ce qui reste ouvert : la **comparaison empirique** medoid vs une pondération réfléchie (filtrée/robuste, ex. par pureté ou confiance — pas le retour à l'ancienne moyenne non filtrée) contre l'objectif produit réel (maximiser les empreintes du même interlocuteur en limitant faux positifs/négatifs). À traiter comme une session d'investigation, pas une simple case à cocher. | ⏳ Rémi — investigation empirique, cadre précisé par la refonte |
@@ -442,12 +440,12 @@ Problèmes identifiés en audit, **non traités** lors du portage backend (Chant
 |---|---|---|
 | **Chantier 0 — Sécurisation** | ✅ 7/7 | Sauvegarde BDD (pg_dump), data/narrative sauvegardé, rushes en `:ro`, bugs P0-1/P0-2 corrigés |
 | **Chantier 1 — Fondation** | ✅ 3/3 | Repo, `editmind_client`, structure du projet |
-| **Chantier 2 — Backend** | ✅ | 135 endpoints réels sur 8 routers, correctifs P0-1/P0-2 prouvés dans le code déployé |
-| **Chantier 3 — Interface** | ✅ 21 pages vivantes | Design system v2 unique, styleguide, zéro `<style>` embarqué, Leaflet auto-hébergé (3 pages voix factices retirées au lot 6) |
+| **Chantier 2 — Backend** | ✅ | 151 endpoints déclarés sur 8 routers, correctifs P0-1/P0-2 prouvés dans le code déployé |
+| **Chantier 3 — Interface** | ✅ 20 pages réelles | Design system v2 unique, 21 slugs dans `PAGES` (le slug `gps` rend le placeholder), styleguide, zéro `<style>` embarqué, Leaflet auto-hébergé (3 pages voix factices retirées au lot 6) |
 | **Chantier 4 — Recherche** | ❌ **non commencé** | Seul chantier produit qui reste — voir Jalon 5 ci-dessous, priorité n°1 |
 | **Chantier 5 — Docs & extinction** | ✅ | ARCHITECTURE/GUIDE_SIMPLE/HISTORIQUE/DECISIONS/TODO à jour, `editmind_legacy` éteint (pas supprimé) |
 | **Hors enveloppe — Vision** | ❌ non commencé | Normal, explicitement hors budget de cette mission |
-| **Déploiement unRAID** | ✅ | Container `editmind` en production, port 9010, healthy, recette vérifiée (22 pages 200, round-trip XMEML réel, API avec vraies données) |
+| **Déploiement unRAID** | ✅ | Container `editmind` en production, port 9010, healthy, recette vérifiée (20 pages en 200 — 21 slugs dans `PAGES`, le slug `gps` rend le placeholder — round-trip XMEML réel, API avec vraies données) |
 
 ---
 

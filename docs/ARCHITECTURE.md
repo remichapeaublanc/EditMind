@@ -44,12 +44,12 @@ monolithe.
 - **Un seul container applicatif**, `editmind` (FastAPI, port 9010), construit depuis
   `Dockerfile` (Python 3.11-slim + ffmpeg + pilote VAAPI Intel pour le transcodage matériel).
   Le package `editmind_client` (voir §4) est installé dans l'image avant les dépendances web.
-- **PostgreSQL 16 + pgvector séparé**, service `EditMind_v0_DB` (template Unraid Community
+- **PostgreSQL 16 + pgvector séparé**, service `EditMind_DB` (template Unraid Community
   Applications), **non géré par ce `docker-compose.yaml`** — rattaché uniquement par le réseau
-  Docker externe `editmind_net`, résolu par DNS interne (`PG_HOST=EditMind_v0_DB`). C'est la
-  **même base `editmind_legacy`** que l'ancien projet, conservée telle quelle : les données ne
-  bougent pas, seul le code est reconstruit (décision D5 du plan de refonte, non tranchée pour
-  un éventuel renommage — voir `docs/DECISIONS/0002-*.md`).
+  Docker externe `editmind_net`, résolu par DNS interne (`PG_HOST=EditMind_DB`). C'est la base
+  de production **`editmind`** (utilisateur `editmind_user`), renommée depuis `editmind_legacy`
+  par la décision **D5 du plan de refonte, tranchée et exécutée** — les données ont été
+  conservées pendant le renommage (voir `docs/DECISIONS/0002-*.md`).
 - **Volumes**, avec une logique lecture-seule / lecture-écriture stricte (`docker-compose.yaml`) :
   - `app/` et `scripts/` : `:ro` — le déploiement se fait par rebuild/pull, pas par édition live
     du code en place. `scripts/` est monté **à la racine du container, `/scripts`** (pas sous
@@ -64,7 +64,7 @@ monolithe.
   - `/lrt/EXTRACT`, `/lrt/TRANSCRIPT`, `/lrt/TRANSCRIPT_WHISPER`, `/lrt/SELFIES` : `:rw` —
     données dérivées, régénérables si perdues.
 - **Réseau** : `editmind_net`, externe, non versionné dans ce repo — doit être rattaché à
-  `EditMind_v0_DB` via l'UI Unraid pour que le container la résolve par DNS.
+  `EditMind_DB` via l'UI Unraid pour que le container la résolve par DNS.
 - **Healthcheck** : sonde HTTP sur `GET /healthz` (définie dans `app/main.py`), intervalle 30s,
   3 tentatives, `start_period` 20s.
 - **Restart policy** : `on-failure:5` — un service qui échoue en boucle s'arrête après 5
@@ -167,25 +167,28 @@ par router (compté par `grep -c '@router\.'`) :
 
 | Router | Endpoints | Domaine |
 |---|---|---|
-| `voice.py` | 51 | Clusters, cluster-groups, voice-id, selfies, dashboard erreurs d'identification |
+| `voice.py` | 63 | Clusters, cluster-groups, voice-id, selfies, dashboard erreurs d'identification |
 | `files.py` | 35 | Stats, indexation, analyse, extraction, transcription (déclenchement), export, corpus, vignettes/proxy vidéo, dashboard, timing |
-| `narrative.py` | 24 | Séquences (Option C XMEML), arcs, actes |
+| `narrative.py` | 25 | Séquences (Option C XMEML), arcs, actes |
 | `persons.py` | 11 | CRUD personnes, résolution de claims (`link-claims`), claims génériques |
 | `gps.py` | 10 | Traces GPS, trackers, co-présence, points trophy |
 | `transcription.py` | 3 | Consultation des transcriptions (résumé, détail, usage) — lecture seule |
 | `search.py` | 1 | Recherche plein texte dans `transcript_preview` (filtres portés par `files.py`) |
-| `pages.py` | 3 | Sert les pages HTML v2 (`/`, `/styleguide`, et le mappage `/v2/{slug}` générique avec 23 slugs enregistrés, 22 fichiers présents sur disque — voir §8) |
+| `pages.py` | 3 | Sert les pages HTML v2 (`/`, `/styleguide`, et le mappage `/v2/{slug}` générique avec 21 slugs enregistrés dans `PAGES`, 20 pages réellement présentes — le slug `gps` n'a pas de template et rend le placeholder, voir §8) |
 
 **Réconciliation des comptages** (question laissée ouverte lors de la rédaction, tranchée
-depuis) : le total de 135 endpoints ne se compare pas directement aux 121 endpoints du
-monolithe `routes/api.py`, parce que les deux ensembles n'ont pas la même origine. Les
-111 endpoints des six routers en `/api` proviennent bien d'`api.py` (121 moins les 9 abandons
-documentés, moins une route qui y était définie deux fois et dont la seconde définition était
-inatteignable). Les 24 endpoints de `narrative.py` proviennent, eux, de deux **autres** fichiers
-de l'ancien projet : `routes/narrative_sequences.py` et `routes/narrative_api.py`. La somme
-111 + 24 = 135 est donc cohérente. Vérification indépendante à l'assemblage réel de
-l'application : 140 routes enregistrées, dont 135 métier et 5 techniques (`/healthz`, `/docs`,
-`/openapi.json` et les montages de fichiers statiques), **zéro doublon de chemin**.
+depuis) : le total de **151 endpoints déclarés sur 8 routers** ne se compare pas directement aux
+121 endpoints du monolithe `routes/api.py`, parce que les deux ensembles n'ont pas la même
+origine : les endpoints des routers en `/api` proviennent bien d'`api.py` (121 moins les 9
+abandons documentés, moins une route qui y était définie deux fois et dont la seconde définition
+était inatteignable), tandis que ceux de `narrative.py` proviennent de deux **autres** fichiers de
+l'ancien projet (`routes/narrative_sequences.py` et `routes/narrative_api.py`). S'y ajoutent les
+endpoints introduits par la refonte voix (qui font passer `voice.py` à 63). Vérification
+indépendante à l'assemblage réel de l'application (mesurée dans le container en production le
+2026-08-11) : **156 routes portant une méthode HTTP, pour 147 chemins distincts** — l'écart de 9
+vient des chemins servant plusieurs méthodes (par exemple `GET` et `POST` sur la même URL), pas de
+doublons. Les 5 routes qui s'ajoutent aux 151 déclarations `@router.*` sont techniques :
+`/healthz`, `/docs`, `/redoc`, `/openapi.json` et le montage des fichiers statiques.
 
 Le détail complet des décisions de rattachement (quel router porte quel endpoint quand
 plusieurs domaines se recoupent) et des endpoints délibérément non portés est dans
@@ -600,8 +603,9 @@ différent) n'a pas été porté, précisément pour éviter qu'il soit un jour 
 ## 8. Interface (front-end)
 
 Design system v2 unique (`app/static/css/v2/tokens.css` + `primitives.css`, `app/static/js/v2/
-shell.js`), généralisé à **21 pages réelles** (`app/templates/v2/*.html`) — plus une page
-`/styleguide` qui sert de contrat vivant (toutes les primitives visibles et démontrables).
+shell.js`), généralisé à **21 slugs enregistrés dans `PAGES`, 20 pages réellement présentes**
+(`app/templates/v2/*.html`) — le slug `gps` n'a pas de template et rend le placeholder — plus une
+page `/styleguide` qui sert de contrat vivant (toutes les primitives visibles et démontrables).
 **Au lot 6, trois pages voix factices ont été supprimées** — `voice_candidates.html`,
 `voice_discovery.html` (maquettes jamais branchées) et `voice_clusters.html` — ainsi que leurs
 CSS dédiés ; puis, fin de journée du 2026-08-08, `voice_identify.html` et `voice_review.html`
@@ -638,14 +642,15 @@ clusters.
 ### Dette connue, sciemment reportée (pas un oubli)
 
 - **Clusters vocaux « fantômes »** (statut `validated`, zéro membre) : **67 supprimés par la
-  migration 005 (lot 3 de la refonte, `473f81a`) sur le bac à sable** `editmind_new`, jamais en
-  production — la migration attend son application manuelle sur `editmind_legacy` si on veut
-  nettoyer la production (elle contient aussi la réparation des 87 `pending` porteurs d'une
-  identité et des 48 conflits humain/machine). La requête historique de requalification est
+  migration 005 (lot 3 de la refonte, `473f81a`)**. Les migrations de réparation **004, 005 et
+  006 sont appliquées en production** (elles nettoient aussi les 87 `pending` porteurs d'une
+  identité, les 48 conflits humain/machine et les clusters résiduels hors périmètre de la 005).
+  La requête historique de requalification originale est
   écrite (`EditMind_v0_2026-08-01/docs/audits/corrections_proposees_20260711.md`).
 - **Couverture de tests quasi nulle** : 2 fichiers de test dans tout le projet
   (`app/modules/narrative/tests/`). Pas de CI configurée.
-- **Décisions D2, D4, D5, D7 du plan de refonte encore ouvertes** — voir `docs/TODO.md` et
+- **Décisions D2, D4, D7 du plan de refonte encore ouvertes** — voir `docs/TODO.md` et
   `docs/DECISIONS/0002-*.md` pour le détail de chacune (respectivement : que faire des 15
   fichiers `.otio` historiques orphelins, le périmètre exact d'Étienne dans le nouveau produit,
-  un éventuel renommage de la base `editmind_legacy`, l'avenir de la console Claude intégrée).
+  l'avenir de la console Claude intégrée). La décision **D5** (nom de la base) a été **tranchée
+  et exécutée** : la base a été renommée `editmind_legacy` → `editmind`.

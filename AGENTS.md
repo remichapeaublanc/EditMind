@@ -30,7 +30,7 @@ existent.
    appliqué via `migrate.py`, jamais de SQL à la main sur une base réelle. Backup
    (`pg_dump`) avant toute migration.
 7. **Production** : ne pas redémarrer/reconstruire les containers de production du NAS
-   (`editmind`, `EditMind_v0_DB`) sans instruction explicite de la mission.
+   (`editmind`, `EditMind_DB`) sans instruction explicite de la mission.
 8. **Périmètre du NAS** : ton espace de travail sur le NAS se limite à
    `/mnt/system/appdata/EditMind/` et aux containers Docker EditMind. **N'écris jamais dans
    `/root/`** — c'est le dossier personnel du compte administrateur système d'unRAID, pas un

@@ -47,11 +47,11 @@ services:
     networks:
       - editmind_net
 
-# La base de données EditMind_v0_DB est gérée séparément par le template Unraid
-# Community Applications (pgvector/pgvector:pg16) — même base que l'ancien projet,
-# conservée telle quelle (les données ne bougent pas, seul le code est reconstruit).
+# La base de données EditMind_DB est gérée séparément par le template Unraid
+# Community Applications (pgvector/pgvector:pg16) — base renommée depuis editmind_legacy
+# (décision D5 exécutée) ; les données ont été conservées pendant le renommage.
 # Elle doit être rattachée au réseau editmind_net via l'UI Unraid pour que ce
-# service la résolve via DNS Docker (PG_HOST=EditMind_v0_DB dans .env).
+# service la résolve via DNS Docker (PG_HOST=EditMind_DB dans .env).
 networks:
   editmind_net:
     external: true

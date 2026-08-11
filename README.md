@@ -8,7 +8,7 @@ personnes et les lieux, puis retrouver le bon plan à partir d'une recherche en 
 - **app/** — FastAPI (routers par domaine, templates Jinja2, front-end v2).
 - **editmind_client/** — package pip installable, unique point d'accès à la base PostgreSQL,
   utilisable depuis le container, le Mac ou l'hôte NAS.
-- **PostgreSQL 16 + pgvector** (`EditMind_v0_DB`, template Unraid) — base partagée, 3 schémas
+- **PostgreSQL 16 + pgvector** (`EditMind_DB`, template Unraid) — base partagée, 3 schémas
   (`public`, `narrative`, `transcription`).
 - Rushes en lecture seule (`/lrt/RUSHES`, `/lrt/SOUNDS`) ; données dérivées en écriture
   (`EXTRACT`, `TRANSCRIPT`, `SELFIES`).

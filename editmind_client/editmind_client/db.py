@@ -119,7 +119,7 @@ def _resolve_params(host=None, port=None, dbname=None, user=None, password=None)
     return {
         "host": host,
         "port": int(port or os.getenv("PG_PORT", "5432")),
-        "database": dbname or os.getenv("PG_DB", "editmind_legacy"),
+        "database": dbname or os.getenv("PG_DB", "editmind"),
         "user": user or os.getenv("PG_USER", "editmind_user"),
         "password": password,
     }
