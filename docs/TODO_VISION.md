@@ -140,7 +140,65 @@ production (c'est précisément ce qui a fait échouer la tentative précédente
 sans hallucination, on prend le moins cher.
 
 ### A.5 — Livrable
-- [ ] Tableau comparatif chiffré + recommandation, **décision V1 tranchée par Rémi**
+- [x] Tableau comparatif chiffré (voir résultats ci-dessous)
+- [ ] **Décision V1 à trancher par Rémi**
+
+### Résultats mesurés (2026-08-11, 35 appels, 7 rushes, banc `scripts/vision/bench_description.py`)
+
+**Manche à l'aveugle** (prompt nu : « Décris ce que tu vois dans cette vidéo. »)
+
+| Modèle | Longueur moy. | Temps moy. | Timecodes |
+|---|---|---|---|
+| Gemma 4 31B | 1 219 car. | 32 s | non |
+| Gemini 3.6 Flash | 958 car. | 52 s | **oui, spontanément** |
+| Gemini 3.5 Flash Lite | 363 car. | 39 s | non |
+
+→ **Flash Lite éliminé** : une seule phrase sur certains rushes, inexploitable pour indexer.
+
+**Manche guidée** (contexte du tournage + métadonnées vérifiées)
+
+| Modèle | Longueur moy. | Temps moy. | Timecodes |
+|---|---|---|---|
+| Gemini 3.6 Flash | 2 040 car. | 49 s | 10 à 50 par rush |
+| Gemma 4 31B | 1 539 car. | 57 s | **6 à 26 par rush** |
+
+**Les trois corrections visées ont toutes porté** :
+1. **Gemma produit des timecodes dès qu'on les demande** — sa seule faiblesse disparaît.
+2. **Confusion caméra corrigée** : les deux rushes au Ronin 4D, décrits comme des vues de drone
+   à l'aveugle, ne le sont plus par aucun des deux modèles.
+3. **Heure de la journée corrigée** : le rush de 18:57 devient « soir »/« crépuscule », celui de
+   08:26 devient « matin » (Gemini affirmait « fin de journée » à l'aveugle).
+
+### Découverte majeure — la lecture des dossards est quasi résolue au passage
+
+Sur `A003C0002` (Ronin 4D, plage brumeuse), **Gemini 3.6 Flash lit 5 numéros avec leur timecode**,
+sans qu'on lui ait donné la moindre liste. Vérification croisée par trois sources indépendantes :
+
+| Dossard lu | Vérification | Verdict |
+|---|---|---|
+| **62**, **66** | annotations manuelles d'Étienne (avril 2026) sur ce même rush | ✅ exacts |
+| **08** | décrit « Suzuki jaune/grise » — la base dit `8 = SUZUKI 800 DE` | ✅ corroboré |
+| **26** | décrit « Ducati DesertX » — la base dit `26 = DUCATI Desert X Rally`, **seule Ducati des 78 pilotes**, et Ducati **ne figurait pas** dans la liste de marques du prompt | ✅ corroboré, non devinable |
+| **53** | `53 = YAMAHA XTZ 690` existe ; le modèle a lui-même signalé « lecture incertaine » | ✅ prudence correcte |
+
+Conséquence : **la Phase C pourrait être absorbée par la Phase A**. La chaîne à deux étages
+(détection YOLO puis OCR) qui avait échoué tout l'hiver n'est peut-être pas nécessaire. À
+confirmer sur un échantillon plus large avant d'y renoncer.
+
+### Le coût réel, enfin chiffré
+
+Mesuré : 4 062 tokens d'entrée et 1 682 de sortie (raisonnement compris) par rush.
+Projeté sur les 6 567 rushes → 15,9 M tokens d'entrée, 11,0 M de sortie.
+
+| Option | Coût | Durée | Qualité |
+|---|---|---|---|
+| **Gemma 4 31B** (API gratuite) | **0 €** | ~36 h | bonne |
+| **Gemini 3.6 Flash**, tarif différé (batch) | **~53 $** | différé | **la meilleure** |
+| Gemini 3.6 Flash, tarif standard | ~107 $ | 328 jours en gratuit | la meilleure |
+
+**L'estimation historique de ~50 000 $ qui avait fait écarter les API était fausse d'un facteur
+mille.** Elle reposait sur d'autres hypothèses (pas d'échantillonnage à 64 images, pas de
+résolution basse, tarifs d'une autre époque).
 
 ---
 
