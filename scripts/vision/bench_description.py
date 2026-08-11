@@ -373,8 +373,14 @@ def televerser(chemin: str, api_key: str) -> dict:
     return fichier
 
 
-def extraire_images(chemin: str, n: int, dossier: str) -> list[str]:
-    """n images réparties à intervalles égaux, redimensionnées en 720p."""
+def extraire_images(chemin: str, n: int, dossier: str, hauteur: int = 720) -> list[str]:
+    """n images réparties à intervalles égaux, redimensionnées à `hauteur` pixels.
+
+    L'extraction se fait par **recherche directe** (`-ss` avant `-i`, une image à la fois)
+    plutôt qu'en décodant tout le fichier : sur un original 4K HEVC 50p de dix minutes, la
+    seconde méthode prendrait plusieurs minutes par rush. Le décodage matériel
+    (videotoolbox) est utilisé quand il est disponible.
+    """
     os.makedirs(dossier, exist_ok=True)
     existantes = sorted(f"{dossier}/{f}" for f in os.listdir(dossier) if f.endswith(".jpg"))
     if len(existantes) == n:
@@ -382,12 +388,16 @@ def extraire_images(chemin: str, n: int, dossier: str) -> list[str]:
     for f in existantes:
         os.remove(f)
     duree = duree_s(chemin)
-    subprocess.run(
-        ["ffmpeg", "-y", "-v", "error", "-i", chemin,
-         "-vf", f"fps={n/duree:.6f},scale=-2:720", "-frames:v", str(n), "-q:v", "3",
-         f"{dossier}/img_%03d.jpg"],
-        check=True,
-    )
+    for i in range(n):
+        # Milieu de chaque tranche : même répartition que le filtre fps, mais atteignable
+        # par recherche directe.
+        t = duree * (i + 0.5) / n
+        subprocess.run(
+            ["ffmpeg", "-y", "-v", "error", "-hwaccel", "videotoolbox",
+             "-ss", f"{t:.3f}", "-i", chemin, "-frames:v", "1",
+             "-vf", f"scale=-2:{hauteur}", "-q:v", "2", f"{dossier}/img_{i:03d}.jpg"],
+            check=True,
+        )
     return sorted(f"{dossier}/{f}" for f in os.listdir(dossier) if f.endswith(".jpg"))
 
 
@@ -414,7 +424,8 @@ def attendre_creneau(m: Modele, tokens_prevus: int) -> None:
 # Appel du modèle
 # ─────────────────────────────────────────────────────────────────────────────
 
-def appeler(m: Modele, parties: list, api_key: str) -> tuple[dict, float]:
+def appeler(m: Modele, parties: list, api_key: str,
+            budget: str = "MEDIA_RESOLUTION_LOW") -> tuple[dict, float]:
     """Appelle le modèle avec reprise sur les erreurs passagères (429, 5xx)."""
     corps = {
         "contents": [{"parts": parties}],
@@ -423,7 +434,7 @@ def appeler(m: Modele, parties: list, api_key: str) -> tuple[dict, float]:
             # Indispensable pour Gemma (66 tokens/image au lieu de ~260) ; sans effet
             # sur la vidéo Gemini, qui est déjà à ce budget par défaut. On le pose pour
             # que les deux familles soient comparées au même niveau de détail.
-            "mediaResolution": "MEDIA_RESOLUTION_LOW",
+            "mediaResolution": budget,
         },
     }
     attente = 10
@@ -498,12 +509,19 @@ def charger_transcriptions() -> dict:
     return {t["rush"]: t for t in json.load(open(chemin))}
 
 
-def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False, avec_transcription=False):
+def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False,
+           avec_transcription=False, source_4k=False, budget="low", images_max=64):
+    budget_visuel = f"MEDIA_RESOLUTION_{budget.upper()}"
+    tokens_par_image = {"low": 66, "medium": 66, "high": 280}.get(budget, 66)
     metadonnees = charger_metadonnees()
     transcriptions = charger_transcriptions() if avec_transcription else {}
+    originaux = inventorier(["RUSHES_ORIGINAUX"]).items() if source_4k else {}
+    originaux = {k: v["RUSHES_ORIGINAUX"] for k, v in originaux} if source_4k else {}
     # Le suffixe distingue les variantes dans les noms de fichiers : sans lui, une
     # deuxième manche écraserait — ou pire, ferait ignorer — la première.
-    suffixe = ("+son" if avec_son else "") + ("+transcript" if avec_transcription else "")
+    suffixe = ("+son" if avec_son else "") + ("+transcript" if avec_transcription else "") \
+        + ("+4k" if source_4k else "") + (f"+{budget}" if budget != "low" else "") \
+        + (f"+{images_max}img" if images_max != 64 else "")
     os.makedirs(RESULTATS, exist_ok=True)
     index = f"{RESULTATS}/_index.csv"
     nouveau = not os.path.exists(index)
@@ -522,6 +540,8 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False, avec_
                 continue
             duree = duree_s(chemin)
             fps, n_images = echantillonnage(duree)
+            if n_images > images_max:   # plafond abaissé pour tenir sous la limite de tokens
+                n_images, fps = images_max, images_max / duree
 
             for nom_modele in modeles:
                 m = MODELES[nom_modele]
@@ -551,8 +571,12 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False, avec_
                                 partie["video_metadata"] = {"fps": round(fps, 6)}
                             parties = [partie, {"text": invite}]
                         else:
-                            dossier_images = f"{CACHE}/images/{rush}__{jeu}"
-                            images = extraire_images(chemin, n_images, dossier_images)
+                            src = originaux.get(rush, chemin) if source_4k else chemin
+                            dossier_images = (f"{CACHE}/images/{rush}__"
+                                              f"{'ORIGINAL4K' if source_4k else jeu}"
+                                              f"__{n_images}__{budget}")
+                            images = extraire_images(src, n_images, dossier_images,
+                                                     hauteur=2160 if source_4k else 720)
                             parties = [
                                 {"inline_data": {"mime_type": "image/jpeg",
                                                  "data": base64.b64encode(open(i, "rb").read()).decode()}}
@@ -560,8 +584,8 @@ def lancer(rushes, jeux, modeles, modes, api_key, a_blanc, avec_son=False, avec_
                             ] + [{"text": invite}]
 
                         # 66 tokens par image, mesuré — plus une marge pour le raisonnement.
-                        attendre_creneau(m, n_images * 66 + 1500)
-                        reponse, ecoule = appeler(m, parties, api_key)
+                        attendre_creneau(m, n_images * tokens_par_image + 1500)
+                        reponse, ecoule = appeler(m, parties, api_key, budget_visuel)
                         m.horodatages.append(
                             (time.time(), reponse.get("usageMetadata", {}).get("totalTokenCount", 0))
                         )
@@ -612,6 +636,12 @@ def main():
                    help="envoie la bande son (Gemini uniquement ; Gemma ne recoit que des images)")
     p.add_argument("--transcription", action="store_true",
                    help="injecte la transcription EditMind dans le prompt (mode guide)")
+    p.add_argument("--source-4k", action="store_true",
+                   help="extrait les images des originaux 4K au lieu des proxies (Gemma)")
+    p.add_argument("--budget", default="low", choices=["low", "medium", "high"],
+                   help="tokens par image : low/medium=66, high=280")
+    p.add_argument("--images-max", type=int, default=64,
+                   help="plafond d images par rush (baisser si budget eleve, cf. 16k tokens/min)")
     p.add_argument("--dry-run", action="store_true",
                    help="montre ce qui serait fait, sans rien envoyer")
     a = p.parse_args()
@@ -637,7 +667,8 @@ def main():
         sys.exit("--son ne vaut que pour les modeles Gemini : Gemma ne recoit que des images.")
     faits = lancer(rushes, a.jeux, a.modeles, a.modes,
                    None if a.dry_run else cle_api(), a.dry_run,
-                   avec_son=a.son, avec_transcription=a.transcription)
+                   avec_son=a.son, avec_transcription=a.transcription,
+                   source_4k=a.source_4k, budget=a.budget, images_max=a.images_max)
     print(f"\n{faits} appels traités. Résultats bruts : {RESULTATS}")
 
 

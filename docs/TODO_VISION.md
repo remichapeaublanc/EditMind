@@ -249,6 +249,36 @@ Même modèle (Gemma), même prompt, mêmes 7 rushes, deux jeux de proxies : HEV
 *Réserve : un seul rush dispose d'une vérité terrain. Le signal est cohérent mais repose sur une
 observation.*
 
+### Envoyer du 4K à Gemma n'apporte rien — testé, pas supposé
+
+Puisqu'on envoie des **images** à Gemma, on contrôle leur définition : on peut donc les extraire
+des originaux 4K plutôt que des proxies. Deux manches, une seule variable changée (le témoin est
+indispensable : sans lui, un gain viendrait peut-être du budget de tokens, pas de la source).
+
+| Manche | Source | Images | Tokens/image | Dossards lus sur `A003C0002` |
+|---|---|---|---|---|
+| référence | proxy 720p | 64 | 66 | **08, 62, 66** |
+| témoin | proxy 720p | 32 | 280 | **08, 62, 66** + « Demo Event » |
+| essai | **original 4K** | 32 | 280 | **08, 62, 66** |
+
+**Aucun gain, ni par la source ni par le budget de tokens.** Les trois configurations lisent
+exactement les mêmes numéros, et la manche 4K perd même le texte « Demo Event » que le témoin
+720p avait su lire. Vérifié que les images envoyées faisaient bien 3840×2160 (0,19 Mo pièce) :
+le résultat nul n'est pas un défaut de montage.
+
+**Ce que ça veut dire** : le plafond de Gemma sur les petits textes est **dans le modèle, pas
+dans les pixels qu'on lui donne**. Sa tour visuelle ramène l'image à une représentation interne
+fixe ; la nourrir mieux ne l'aide pas.
+
+**Il y a donc un plancher mais pas de plafond utile.** En dessous d'un certain débit (le proxy
+H.264 à 3,6 Mbit/s), la lecture se dégrade — 66 devient 68. Au-dessus d'un bon 720p, plus rien
+ne s'améliore. **Un proxy 720p correct est exactement le bon réglage**, et les 17,5 Mbit/s
+actuels sont du gaspillage.
+
+Contraintes rencontrées, à retenir : 64 images 4K pèsent 20 Mo, soit pile la limite d'envoi en
+ligne ; et à 280 tokens par image, 64 images dépassent le plafond de 16 000 tokens/minute. D'où
+les 32 images de ce test.
+
 ### Le temps de traitement est dominé par l'envoi, pas par le modèle
 
 | Exécution | Appels | Total | Appels au modèle | Envoi / extraction |
