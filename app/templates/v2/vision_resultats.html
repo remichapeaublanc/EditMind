@@ -438,6 +438,23 @@
     }).join('');
   }
 
+  // ---------------- Survol des vignettes de segment ----------------
+  // Agrandissement au survol d'une vignette de segment : la grande image
+  // n'est ajoutée dans le DOM qu'au premier passage sur cette vignette-là
+  // (chargement à la volée), puis réutilisée. Délégation sur le conteneur :
+  // les cartes dépliées arrivent après le rendu initial. L'affichage/
+  // disparition est piloté par la CSS `.vs-seg-vig:hover`. Le src (/> route
+  // API construite avec des nombres) est repris de la petite image déjà là.
+  document.getElementById('vs-list').addEventListener('mouseover', function (e) {
+    var vig = e.target.closest('.vs-seg-vig');
+    if (!vig || vig.dataset.enlarge) return;
+    vig.dataset.enlarge = '1';
+    var srcEl = vig.querySelector('img');
+    var src = srcEl ? srcEl.getAttribute('src') : '';
+    vig.insertAdjacentHTML('beforeend',
+      '<img class="vs-seg-enlarge" src="' + src + '" alt="" onerror="this.remove()">');
+  });
+
   // ---------------- Init ----------------
   loadList();
   loadAttente();

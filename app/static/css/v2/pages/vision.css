@@ -591,3 +591,34 @@
 .vs-seg--brut {
   grid-template-columns: 64px minmax(0, 1fr);
 }
+
+/* ---------------------------------------------------------------------------
+   Agrandissement de la vignette de segment au survol (vision_resultats).
+   Le grand <img> n'est créé qu'au premier survol (JS, chargement à la volée)
+   puis réutilisé. Portée par :hover, l'image ne s'affiche jamais au repos :
+   la mise en page de la liste reste donc inchangée. pointer-events: none lui
+   interdit d'intercepter les clics sur la carte et ses contrôles.
+   -------------------------------------------------------------------------- */
+.vs-seg-vig {
+  position: relative;
+}
+.vs-seg-enlarge {
+  display: none;
+  position: absolute;
+  left: calc(100% + var(--sp-2));
+  top: 50%;
+  transform: translateY(-50%);
+  width: 480px;
+  max-width: 60vw;
+  height: auto;
+  object-fit: cover;
+  border-radius: var(--r-md);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-lg);
+  background: var(--surface-2);
+  z-index: 30;
+  pointer-events: none;
+}
+.vs-seg-vig:hover .vs-seg-enlarge {
+  display: block;
+}

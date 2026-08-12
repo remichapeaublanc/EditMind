@@ -98,8 +98,52 @@ def extraire_resume(texte: str) -> str | None:
 
     utiles = [l.strip(" *#-") for l in avant if l.strip()]
     utiles = [l for l in utiles if not (l.endswith(":") and ANNONCE.match(l))]
-    resume = " ".join(utiles).strip()
+    resume = _degager_entree(" ".join(utiles).strip())
+    # Ce qui reste peut n'être QUE de l'annonce : « Voici une description
+    # détaillée des rushes capturés par drone lors de l'étape du 2 février. »
+    # — le modèle n'a rien écrit d'autre avant son premier repère. Mieux vaut
+    # alors ne rien stocker : l'affichage retombera sur la description, plutôt
+    # que de présenter une phrase qui ne dit rien de la vidéo.
+    if ANNONCE.match(resume):
+        return None
     return resume if len(resume) >= MIN_RESUME else None
+
+
+# Ce que le modèle met AVANT son vrai résumé, et qu'il faut retirer.
+#
+# Forme constatée sur 53 résumés sur 163, d'une régularité parfaite :
+#   « Voici une description détaillée des rushes de tournage. Résumé global La
+#     séquence montre un moment de pause… »
+# soit une phrase d'annonce, PUIS l'étiquette que le modèle se donne à lui-même,
+# PUIS seulement le contenu. Les deux se cumulent, d'où la boucle : on retire
+# tant qu'il reste quelque chose à retirer.
+#
+# La phrase d'annonce se termine par un POINT, pas par un deux-points — c'est ce
+# qui la faisait passer au travers du filtre `ANNONCE`, qui n'écarte que les
+# lignes finissant par « : ».
+ENTREE_ANNONCE = re.compile(
+    r"^\W*(?:voici|voil[àa]|ci-dessous)\b[^.]{0,200}\.\s*", re.IGNORECASE)
+ENTREE_ETIQUETTE = re.compile(
+    r"^\W*(?:r[ée]sum[ée]\s*(?:global|g[ée]n[ée]ral|de la vid[ée]o)?"
+    r"|en r[ée]sum[ée]|synth[èe]se|description(?:\s+chronologique)?)"
+    r"\s*[:\-–—]?\s*", re.IGNORECASE)
+
+
+def _degager_entree(texte: str) -> str:
+    """Retire les entrées en matière que le modèle empile devant son résumé.
+
+    Une seule passe ne suffit pas : l'annonce et l'étiquette se cumulent souvent
+    (« Voici une description… . Résumé global La séquence… »). On boucle donc
+    jusqu'à ce que plus rien ne parte, avec un plafond de sécurité pour ne
+    jamais tourner indéfiniment sur un texte pathologique.
+    """
+    for _ in range(4):
+        avant = texte
+        texte = ENTREE_ANNONCE.sub("", texte, count=1)
+        texte = ENTREE_ETIQUETTE.sub("", texte, count=1)
+        if texte == avant:
+            break
+    return texte.strip()
 
 
 def decouper_segments(texte: str) -> list[dict]:
