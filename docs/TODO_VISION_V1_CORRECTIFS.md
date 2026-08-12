@@ -366,3 +366,62 @@ avait écrit « le numéro de course "25" est visible » — c'est le motif d'ex
 ni les mots intercalés (« numéro DE COURSE 25 ») ni les guillemets autour du chiffre, alors qu'il
 gérait le gras. Corrigé, la chute réelle est **16 → 8**, et la production y gagne :
 217 → 223 observations, 191 → 197 identifications.
+
+---
+
+## CLÔTURE — 2026-08-12 au soir : la V1 est en production
+
+**Tous les défauts listés dans ce document sont corrigés**, plus onze autres découverts en
+chemin. La passe complète tourne sur les 6 500 rushes à **100 rushes/heure, zéro échec**.
+
+Ce fichier reste comme trace du diagnostic. L'état de référence du module — réglages de
+production, quotas, prompts — vit désormais dans `ARCHITECTURE.md` §5 et dans le journal de
+`CLAUDE.md` racine.
+
+### Les défauts découverts pendant les correctifs, qui ne figuraient pas ci-dessus
+
+- **`MEDIA_RESOLUTION_LOW` appliqué à Gemini.** Réglage choisi pour Gemma, dont le plafond de
+  16 000 jetons/minute l'impose ; Gemini en accepte 125 000. Bridé, il ne lisait ni une plaque ni
+  une rangée de dossards en arrière-plan. En `HIGH` : 4× plus de détail par image, et les deux
+  deviennent lisibles. **C'était le vrai verrou, pas la qualité du proxy.**
+- **Un 429 ne dit pas la même chose selon la limite touchée.** Ranger Gemma pour la journée parce
+  qu'il a dépassé ses jetons par minute aurait arrêté toute la passe 24 h.
+- **Le plafond de sortie à 4 000 jetons tronquait les rushes longs** (`finishReason=MAX_TOKENS`).
+  Porté à 8 192 pour le worker ; le banc d'essai garde 4 000, valeur sous laquelle toute la
+  campagne de mesures a été menée.
+- **`video_metadata.fps` retiré « pour laisser Gemini choisir »** : il choisit 1 image/seconde, ce
+  qui rend un rush de 35 minutes structurellement impossible (556 000 jetons demandés pour 125 000
+  autorisés). La cadence est désormais calculée pour tenir sous 120 000.
+- **Le motif d'extraction des plaques** exigeait la valeur immédiatement après le mot-clé, alors
+  que le modèle écrit « plaque d'immatriculation **lisible :** "CC-456-DD" ». Zéro plaque n'était
+  extraite. Après correction : 14 extraites, 6 pilotes identifiés.
+- **La comparaison des plaques était exacte** alors que la base stocke des tirets et que les
+  modèles lisent des espaces — aucune ne pouvait correspondre.
+- **`reparse.py` portait sa propre copie de `resoudre_personne`**, restée en comparaison exacte :
+  les plaques sortaient de l'extraction mais aucune ne trouvait sa personne.
+- **`dict.get(clé, défaut)` évalue le défaut AVANT l'appel** : `item.get("n_images",
+  len(item["images"]))` levait `KeyError` sur un lot Gemini même quand `n_images` était présent.
+- **`arrete` faisait sortir le processus**, que `restart: unless-stopped` relançait aussitôt :
+  cycle de redémarrages. Deux réglages bons séparément qui se contredisaient ensemble.
+- **Le nettoyage du résumé était défait par son repli** : les annonces retirées revenaient par
+  `_apercu(description)`, la description commençant justement par l'annonce.
+- **La spécificité CSS** : `.vs-seg-vig img` l'emportait sur `.vs-seg-enlarge`, ramenant
+  l'agrandissement au survol à la taille de la vignette.
+
+### La déduplication, abandonnée sur un chiffre faux
+
+J'avais annoncé « 1 907 copies redondantes, 29 % du corpus ». Ce chiffre mesurait le couple
+`(taille, durée)` alors que le code comparait `(nom, taille)`. Sur le critère réellement
+appliqué : **13 groupes, 18 copies, 0,28 %** — seize minutes économisées sur quatre-vingt-seize
+heures. Retirée (migration 011 annule la 010), sur la consigne de Rémi : mieux vaut analyser deux
+fois un rush que d'en taire un.
+
+### Ce qui reste ouvert
+
+1. Les rushes **360°** passent par leurs anciens proxies équirectangulaires, non optimaux.
+2. La **stratégie de deux passes** avec union des lectures — documentée dans `TODO_VISION.md`,
+   écartée faute de temps. Le débit mesuré (100/h contre un plafond théorique de 168/h) montre
+   qu'un second fil consommateur Gemma la rendrait tenable dans le même budget.
+3. Les **véhicules d'organisation n'ont aucune plaque en base** (codes internes V01–V16) : une
+   plaque lue à l'image ne peut donc désigner qu'un pilote, jamais l'ambulance ou le camion.
+4. Le **chemin 429 n'a jamais été éprouvé** sur un vrai dépassement en production.
