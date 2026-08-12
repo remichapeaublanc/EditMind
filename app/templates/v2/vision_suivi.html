@@ -116,6 +116,20 @@
     return 'il y a ' + h + ' h ' + m;
   }
 
+  // Durée écoulée depuis une date ISO, en clair : « 3 h 12 ». Repond à la
+  // question « depuis quand la passe tourne-t-elle ? » — à la difference du
+  // battement de cœur, qui dit si la boucle avance.
+  function formatDepuis(iso) {
+    if (!iso) return null;
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return null;
+    var s = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+    var m = Math.floor(s / 60);
+    var h = Math.floor(m / 60); m = m % 60;
+    if (h === 0) return m + ' min';
+    return h + ' h ' + String(m).padStart(2, '0');
+  }
+
   // Niveau visuel de la ligne d'état : ok / warn / danger.
   // < 15 min = normal · 15-60 min = attention · > 60 min ou en marche sans
   // analyse récente = alerte.
@@ -138,6 +152,10 @@
     var textes = [];
     textes.push(ecart ? 'Dernière analyse : <strong>' + escapeHtml(ecart) + '</strong>' : 'Dernière analyse : <strong>aucune</strong>');
     if (ecart) textes.push('<span class="vs-activite-abs">' + escapeHtml(abs) + '</span>');
+    // « en marche depuis 3 h 12 » : durée cumulée de la passe en cours. Rien de
+    // montré si le traitement n'est pas en marche (clé nulle côté routeur).
+    var depuis = formatDepuis(a.en_marche_depuis);
+    if (depuis) textes.push('— en marche depuis <strong>' + escapeHtml(depuis) + '</strong>');
     var meta = [];
     meta.push((a.en_cours || 0) + ' en cours');
     if (a.dernier_debut) meta.push('début ' + escapeHtml(formatEcart(a.dernier_debut)));

@@ -193,6 +193,11 @@ def vision_progress():
 
         # --- Activité : dernière analyse écrite, dernier job commencé, en cours ---
         activite = {
+            "en_marche_depuis": (
+                _iso(controle["maj_le"])
+                if controle and controle["etat"] == "en_marche"
+                else None
+            ),
             "derniere_analyse": _iso(
                 conn.execute(
                     "SELECT MAX(cree_le) AS m FROM vision_analyses"
@@ -355,18 +360,22 @@ def vision_analyses(
     offset: int = Query(default=0, ge=0),
     q: str | None = None,
     moteur: str | None = None,
-    candidats: bool = False,
+    gemini: bool = False,
+    identifications: bool = False,
 ):
     """Liste paginée des rushes analysés pour la page Résultats."""
     va_where, va_params = _va_where(q, moteur)
     conds = []
     if va_where:
         conds.append(va_where)
-    if candidats:
+    if gemini:
         conds.append(
-            "EXISTS (SELECT 1 FROM vision_jobs vj"
-            " WHERE vj.file_id = f.id AND vj.moteur = 'gemini-3.6-flash'"
-            " AND vj.statut = 'en_attente')"
+            "EXISTS (SELECT 1 FROM vision_analyses va2"
+            " WHERE va2.file_id = f.id AND va2.moteur = 'gemini-3.6-flash')"
+        )
+    if identifications:
+        conds.append(
+            "EXISTS (SELECT 1 FROM vision_observations vo2 WHERE vo2.file_id = f.id)"
         )
     file_conditions = " AND ".join(conds)
     where_sql = f"WHERE {file_conditions}" if file_conditions else ""
@@ -383,8 +392,14 @@ def vision_analyses(
         rows = conn.execute(f"""
             SELECT f.id AS file_id, f.filename, f.thumbnail_path, f.camera,
                    f.operator, f.duration_s, ftr.wall_clock_start,
-                   (SELECT COUNT(*) FROM vision_observations vc
-                    WHERE vc.file_id = f.id) AS n_observations
+                   (SELECT COUNT(DISTINCT (vc.type, vc.valeur))
+                    FROM vision_observations vc
+                    WHERE vc.file_id = f.id) AS n_observations,
+                   NOT EXISTS (SELECT 1 FROM vision_analyses va3
+                               WHERE va3.file_id = f.id AND va3.moteur = 'gemini-3.6-flash')
+                   AND NOT EXISTS (SELECT 1 FROM vision_jobs vj3
+                                   WHERE vj3.file_id = f.id AND vj3.moteur = 'gemini-3.6-flash')
+                       AS gemini_possible
             FROM files f
             JOIN vision_analyses va ON va.file_id = f.id
             LEFT JOIN file_timing_resolved ftr ON ftr.file_id = f.id
@@ -401,7 +416,7 @@ def vision_analyses(
             in_sql = ",".join("?" for _ in file_ids)
             extra = f" AND {va_where}" if va_where else ""
             desc_rows = conn.execute(f"""
-                SELECT va.id, va.file_id, va.moteur, va.description
+                SELECT va.id, va.file_id, va.moteur, va.description, va.resume
                 FROM vision_analyses va
                 WHERE va.file_id IN ({in_sql}){extra}
                 ORDER BY va.file_id, va.id
@@ -423,8 +438,10 @@ def vision_analyses(
             "horodatage": _paris(r["wall_clock_start"]),
             "duration_s": r["duration_s"],
             "moteurs": sorted({d["moteur"] for d in ds}),
-            "apercu": _apercu(premier["description"]) if premier else "",
+            "apercu": (_apercu(premier["resume"]) if premier and premier["resume"]
+                       else _apercu(premier["description"]) if premier else ""),
             "n_observations": r["n_observations"] or 0,
+            "gemini_possible": bool(r["gemini_possible"]),
         })
 
     return {"total": total, "limit": limit, "offset": offset, "items": items}

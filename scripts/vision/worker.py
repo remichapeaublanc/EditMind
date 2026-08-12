@@ -21,7 +21,8 @@ Ce qu'il fait, dans l'ordre :
 Reprise : tentative += 1 puis `prochaine_le = maintenant + 3^tentatives s`,
 `echec` après 5 tentatives. Quotas lus dans `vision_quota` (jour Pacifique, seul
 fuseau où Google remet ses compteurs à zéro). Contrôle via `vision_controle`
-(1 ligne : en_marche / pause / arrete).
+(1 ligne : en_marche / pause / arrete — pause et arrete mettent tous deux la
+boucle en attente, seul un docker stop, via SIGTERM, fait sortir le processus).
 
 Le tout s'appuie sur les briques déjà éprouvées de `bench_description.py`
 (invite, échantillonnage, extraction ffmpeg, appel avec reprise, texte utile de
@@ -42,6 +43,7 @@ import json
 import math
 import os
 import queue
+import re
 import requests
 import signal
 import subprocess
@@ -333,11 +335,24 @@ def barriere(cfg: Controle) -> bool:
                     f"(précédent : {getattr(cfg, 'dernier_etat', 'aucun')})")
             cfg.dernier_etat = etat
         if etat == "arrete":
-            cfg.arret.set()
-            return False
+            # « arrete » se comporte désormais comme « pause » : la boucle
+            # attend, le processus reste vivant, et il reprend dès que l'état
+            # repasse à « en_marche ». Poser `cfg.arret` ici ferait sortir le
+            # processus, et comme docker-compose porte `restart:
+            # unless-stopped`, le container relancé relirait « arrete »,
+            # ressortirait, et le tout recommencerait — un cycle de
+            # redémarrages. Seul un `docker stop` (SIGTERM, qui, lui, pose
+            # `cfg.arret`) fait réellement sortir le processus.
+            if not getattr(cfg, "attente_arrete_averti", False):
+                journal("en attente", "état 'arrete' — la boucle reste vivante ; "
+                        "seul un docker stop (SIGTERM) la fera sortir")
+                cfg.attente_arrete_averti = True
+            # retombe dans l'attente commune ci-dessous, comme « pause ».
         if etat == "en_marche":
             return True
-        # pause : on ressort seulement quand on repart ou qu'on s'arrête
+        # pause comme arrete : la boucle attend. On ne ressort de cette attente
+        # que quand l'état repasse à « en_marche », ou que l'arrêt réel est posé
+        # (SIGTERM d'un docker stop, ou `--limite` atteinte).
         time.sleep(5)
 
 
@@ -824,8 +839,25 @@ def resoudre_personne(conn, obs: dict):
         ligne = conn.execute("SELECT id FROM persons WHERE bib_number=%s LIMIT 1",
                              (valeur,)).fetchone()
     else:
+        # Les plaques sont stockées dans six conventions selon le pays — FR
+        # « EB-481-ZZ », MA « 02998NHL » (aucun séparateur), ES « 69718-E-1 »,
+        # CH « JU 3453 » / « VS - 2479 » (espaces, voire espace autour du
+        # tiret), DE « ND-CS 9 », FR-WW « WW521765 » — et la vision les lit
+        # avec des espaces (« EB 481 ZZ »). Aucun gabarit n'est bon partout :
+        # une seule règle couvre tout, réduire des deux côtés à lettres +
+        # chiffres en majuscules. La réduction se fait SUR UNE COPIE TEMPORAIRE,
+        # dans la requête et pour le garde-fou ci-dessous : aucune valeur n'est
+        # modifiée en base.
+        reduite = re.sub(r"[^A-Z0-9]", "", (obs["valeur"] or "").upper())
+        if len(reduite) < 5:
+            # « R3738 » fait 5 caractères, la plus courte en base ; en dessous,
+            # le risque de coïncidence l'emporte sur le gain de rapprochement.
+            return None
         ligne = conn.execute(
-            "SELECT id FROM persons WHERE UPPER(license_plate)=UPPER(%s) LIMIT 1",
+            "SELECT id FROM persons "
+            "WHERE regexp_replace(upper(license_plate), '[^A-Z0-9]', '', 'g') "
+            "    = regexp_replace(upper(%s),       '[^A-Z0-9]', '', 'g') "
+            "LIMIT 1",
             (obs["valeur"],)).fetchone()
     return ligne["id"] if ligne else None
 

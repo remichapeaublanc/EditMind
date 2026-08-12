@@ -328,6 +328,13 @@
   transition: transform .2s ease;
 }
 
+/* Bouton "+ Gemini" (contre-analyse) dans la ligne du rush. Repose sur les
+   primitives .v2-btn / .v2-btn-sm / .primary, seuls le retrait du clic et la
+   non-compression dans la ligne sont gérés ici. */
+.vs-gemini-btn {
+  flex: 0 0 auto;
+}
+
 .vs-rush-row[aria-expanded="true"] .vs-chevron {
   transform: rotate(90deg);
 }

@@ -26,8 +26,12 @@
         <input type="search" id="vs-q" placeholder="Rechercher dans les descriptions…" aria-label="Rechercher">
       </div>
       <label class="vs-filter-toggle">
-        <input type="checkbox" id="vs-candidats">
-        Candidats Gemini uniquement
+        <input type="checkbox" id="vs-gemini">
+        Passés par Gemini
+      </label>
+      <label class="vs-filter-toggle">
+        <input type="checkbox" id="vs-identifications">
+        Avec identifications
       </label>
     </div>
   </div>
@@ -45,7 +49,6 @@
   <div class="v2-card">
     <div class="vs-errors-head">
       <h2 class="vs-section-title" style="margin:0;">En attente de contre-analyse Gemini</h2>
-      <button type="button" class="v2-btn v2-btn-sm primary" id="vs-promote" hidden>Mettre en prioritaire</button>
     </div>
     <div id="vs-attente"></div>
   </div>
@@ -62,6 +65,19 @@
     return String(str == null ? '' : str).replace(/[&<>"']/g, function (s) {
       return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[s];
     });
+  }
+
+  // Rendu inline du Markdown utilisé par les modèles : `**gras**` et `*italique*`.
+  // SÉCURITÉ : escapeHtml d'abord, jamais après — le texte vient d'un modèle de
+  // langage et ne doit jamais pouvoir injecter de HTML. Le gras est traité avant
+  // l'italique (sinon `**57**` serait vu comme deux italiques). Un balisage
+  // mal formé laisse des étoiles qui sont simplement retirées.
+  function renderInline(texte) {
+    if (!texte) return '';
+    return escapeHtml(texte)
+      .replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>')
+      .replace(/\*([^*]+)\*/g, '<em>$1</em>')
+      .replace(/\*+/g, '');
   }
 
   function formatDuration(seconds) {
@@ -122,7 +138,8 @@
   // ---------------- État ----------------
   var state = {
     q: '',
-    candidats: false,
+    gemini: false,
+    identifications: false,
     limit: 50,
     offset: 0,
     total: 0,
@@ -135,7 +152,8 @@
     try {
       var params = new URLSearchParams({ limit: state.limit, offset: state.offset });
       if (state.q) params.set('q', state.q);
-      if (state.candidats) params.set('candidats', '1');
+      if (state.gemini) params.set('gemini', '1');
+      if (state.identifications) params.set('identifications', '1');
       var resp = await fetch('/api/vision/analyses?' + params.toString());
       if (!resp.ok) throw new Error('HTTP ' + resp.status);
       var d = await resp.json();
@@ -153,9 +171,14 @@
     // L'icone reste TOUJOURS en fond ; l'image se pose par-dessus et se masque
     // seule si elle echoue. Injecter du HTML dans un attribut onerror (via
     // JSON.stringify) faisait fuir des guillemets dans la page.
+    // Sans vignette archivee (thumbnail_path), on retombe sur la capture la
+    // plus ancienne du rush : c'est exactement l'image que le modele a vue,
+    // et le point de service la rend deja sans parametre `t`.
     var icone = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/></svg>';
-    if (!item.thumbnail_path) return icone;
-    return icone + '<img src="/data/' + encodeURI(item.thumbnail_path) +
+    var src = item.thumbnail_path
+      ? '/data/' + encodeURI(item.thumbnail_path)
+      : '/api/vision/vignette/' + item.file_id;
+    return icone + '<img src="' + src +
            '" alt="" loading="lazy" onerror="this.style.display=&quot;none&quot;">';
   }
 
@@ -178,7 +201,7 @@
         extra += '<span class="v2-chip sm neutral">' + escapeHtml(m) + '</span>';
       });
       if (item.n_observations > 0) {
-        extra += '<span class="v2-chip sm accent">' + item.n_observations + ' obs.</span>';
+        extra += '<span class="v2-chip sm accent">' + item.n_observations + '&nbsp;id.</span>';
       }
 
       return '<div class="vs-rush-wrap" data-fid="' + fid + '">' +
@@ -190,8 +213,9 @@
               '<span class="vs-rush-meta">' + meta.join('<span class="sep">·</span>') + '</span>' +
               '<span class="vs-rush-extra">' + extra + '</span>' +
             '</div>' +
-            (item.apercu ? '<div class="vs-rush-apercu">' + escapeHtml(item.apercu) + '</div>' : '') +
+            (item.apercu ? '<div class="vs-rush-apercu">' + renderInline(item.apercu) + '</div>' : '') +
           '</div>' +
+          (item.gemini_possible ? '<button type="button" class="v2-btn v2-btn-sm primary vs-gemini-btn" data-fid="' + fid + '">+&nbsp;Gemini</button>' : '') +
           '<span class="vs-chevron"><svg width="12" height="12" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M8 4l6 6-6 6"/></svg></span>' +
         '</div>' +
         '<div class="vs-rush-detail" id="vs-detail-' + fid + '" role="region" hidden></div>' +
@@ -215,6 +239,32 @@
       row.addEventListener('click', toggle);
       row.addEventListener('keydown', function (e) {
         if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); toggle(); }
+      });
+    });
+
+    // Bouton "+ Gemini" : contre-analyse. Le clic ne doit PAS déplier la carte
+    // (stopPropagation), et le bouton devient inerte dès l'envoi.
+    el.querySelectorAll('.vs-gemini-btn').forEach(function (btn) {
+      btn.addEventListener('click', function (e) {
+        e.stopPropagation();
+        var b = btn;
+        b.disabled = true;
+        b.textContent = 'en file';
+        fetch('/api/vision/priority', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ file_ids: [Number(b.getAttribute('data-fid'))] }),
+        }).then(function (resp) {
+          if (!resp.ok) throw new Error('HTTP ' + resp.status);
+          return resp.json();
+        }).then(function (data) {
+          window.v2.toast('Rush mis en file Gemini', 'ok');
+        }).catch(function (err) {
+          console.error('gemini bouton failed', err);
+          b.disabled = false;
+          b.textContent = '+ Gemini';
+          window.v2.toast('Impossible de mettre en file', 'danger');
+        });
       });
     });
   }
@@ -267,17 +317,21 @@
     }).sort(function (a, b) { return (a.t_debut_s || 0) - (b.t_debut_s || 0); });
   }
 
-  function segmentHtml(seg, fid) {
+  function segmentHtml(seg, fid, moteur) {
     var texte = stripTimecodePrefix(seg.texte);
     // Vignette (image à l'instant t_debut_s). Elle se masque seule si elle
     // n'existe pas (beaucoup de rushes anciens n'ont plus leurs images) —
     // le `onerror` simple évite toute fuite de guillemets dans la page.
-    var vig = (fid != null && seg.t_debut_s != null)
+    // Contre-analyse Gemini : texte seulement. Sur un rush passé dans les deux
+    // moteurs, ses segments répéteraient à l'identique les images déjà
+    // montrées par Gemma, sans rien apprendre — on évite la colonne vignette.
+    var gemini = moteur === 'gemini-3.6-flash';
+    var vig = (!gemini && fid != null && seg.t_debut_s != null)
       ? '<span class="vs-seg-vig"><img src="/api/vision/vignette/' + fid + '?t=' + seg.t_debut_s + '" alt="" loading="lazy" onerror="this.style.display=&quot;none&quot;"></span>'
       : '';
     return '<div class="vs-segment">' + vig +
       '<span class="vs-seg-time">' + formatTC(seg.t_debut_s) + '</span>' +
-      '<span class="vs-seg-text">' + escapeHtml(texte) + '</span>' +
+      '<span class="vs-seg-text">' + renderInline(texte) + '</span>' +
     '</div>';
   }
 
@@ -287,7 +341,7 @@
     var html = analyses.map(function (a) {
       // Résumé global de l'analyse, en tête de dépliage (aucun bloc s'il est vide).
       var resumeHtml = (a.resume && a.resume.trim())
-        ? '<div class="vs-resume">' + escapeHtml(a.resume) + '</div>' : '';
+        ? '<div class="vs-resume">' + renderInline(a.resume) + '</div>' : '';
       return '<div class="vs-analyse">' +
         '<div class="vs-analyse-head">' +
           '<span class="vs-analyse-moteur">' + escapeHtml(a.moteur) + '</span>' +
@@ -297,7 +351,7 @@
         '</div>' +
         resumeHtml +
         '<div class="vs-obs">' + regrouperObservations(a.observations || []).map(observationChip).join('') + '</div>' +
-        '<div class="vs-segments">' + (a.segments || []).map(function (seg) { return segmentHtml(seg, fid); }).join('') + '</div>' +
+        '<div class="vs-segments">' + (a.segments || []).map(function (seg) { return segmentHtml(seg, fid, a.moteur); }).join('') + '</div>' +
       '</div>';
     }).join('');
     container.innerHTML = html || '<div class="v2-empty">Aucune analyse disponible pour ce rush.</div>';
@@ -332,8 +386,14 @@
     }, 350);
   });
 
-  document.getElementById('vs-candidats').addEventListener('change', function (e) {
-    state.candidats = e.target.checked;
+  document.getElementById('vs-gemini').addEventListener('change', function (e) {
+    state.gemini = e.target.checked;
+    state.offset = 0;
+    loadList();
+  });
+
+  document.getElementById('vs-identifications').addEventListener('change', function (e) {
+    state.identifications = e.target.checked;
     state.offset = 0;
     loadList();
   });
@@ -353,52 +413,19 @@
 
   function renderAttente(items) {
     var el = document.getElementById('vs-attente');
-    document.getElementById('vs-promote').hidden = !(items && items.length > 0);
     if (!items || items.length === 0) {
       window.v2.empty(el, 'Aucun rush en attente de contre-analyse.');
       return;
     }
+    // Lecture seule : la promotion passe par le bouton "+ Gemini" de la liste.
     el.innerHTML = items.map(function (it) {
-      var dejaP1 = it.priorite >= 1;
       return '<div class="vs-attente-row">' +
-        '<input type="checkbox" class="vs-attente-check" value="' + it.file_id + '" data-name="' + escapeHtml(it.filename) + '"' + (dejaP1 ? ' disabled' : '') + '>' +
         '<span class="vs-attente-name">' + escapeHtml(it.filename) + '</span>' +
-        (dejaP1 ? '<span class="v2-chip sm accent">prioritaire</span>' : '') +
+        (it.priorite >= 1 ? '<span class="v2-chip sm accent">prioritaire</span>' : '') +
         (it.statut ? '<span class="v2-chip sm neutral">' + escapeHtml(it.statut) + '</span>' : '') +
       '</div>';
     }).join('');
-    updatePromoteState();
   }
-
-  function updatePromoteState() {
-    var checks = Array.prototype.slice.call(document.querySelectorAll('.vs-attente-check:checked'));
-    var btn = document.getElementById('vs-promote');
-    btn.hidden = checks.length === 0;
-    btn.textContent = checks.length === 0 ? 'Mettre en prioritaire'
-      : 'Mettre en prioritaire (' + checks.length + ')';
-  }
-
-  document.getElementById('vs-attente').addEventListener('change', updatePromoteState);
-
-  document.getElementById('vs-promote').addEventListener('click', function () {
-    var fileIds = Array.prototype.slice.call(document.querySelectorAll('.vs-attente-check:checked'))
-      .map(function (c) { return Number(c.value); });
-    if (fileIds.length === 0) return;
-    fetch('/api/vision/priority', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ file_ids: fileIds }),
-    }).then(function (resp) {
-      if (!resp.ok) throw new Error('HTTP ' + resp.status);
-      return resp.json();
-    }).then(function (data) {
-      window.v2.toast(data.prioritaires + ' rush(s) mis en prioritaire', 'ok');
-      loadAttente();
-    }).catch(function (e) {
-      console.error('promote failed', e);
-      window.v2.toast('Impossible de mettre en priorité', 'danger');
-    });
-  });
 
   // ---------------- Init ----------------
   loadList();

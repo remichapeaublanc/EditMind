@@ -36,7 +36,11 @@ services:
       - /dev/dri:/dev/dri
     mem_limit: 32g
     mem_reservation: 2g
-    restart: on-failure:5
+    # `unless-stopped` et non `on-failure:5` : pendant une passe vision de
+    # plusieurs jours, une coupure de courant ou un redémarrage du serveur doit
+    # remettre l'application en route sans intervention humaine. `on-failure:5`
+    # abandonnait définitivement après cinq pannes.
+    restart: unless-stopped
     logging:
       driver: json-file
       options:
