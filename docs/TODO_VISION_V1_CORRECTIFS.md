@@ -302,3 +302,67 @@ lequel une trace a été ajoutée.
 tokens, aucun segment vide, aucun timecode aberrant (un seul dépasse la durée, de 2,5 s), et
 **aucune lecture affirmée hors de la plage 1-78**. La partie anglaise du JSON est bien le
 raisonnement, correctement écartée.
+
+---
+
+## RÉSULTATS DES DEUX EXPÉRIENCES (2026-08-12, soir)
+
+Résultats bruts conservés sur le NAS : `/data/vision/_experience/` (Gemini, 8 appels) et
+`/data/vision/_experience_resume/` (Gemma, 20 appels). Un `.json` complet et un `.txt` lisible
+par appel.
+
+### Expérience 1 — Gemini spécialisé sur vidéo native
+
+Trois branches sur 4 rushes : (a) l'existant en base, (b) nouveau proxy HEVC 720p qp=6,
+(c) proxy H.264 existant. Branches (b) et (c) avec le prompt spécialisé
+(`scripts/vision/prompt_gemini_specialise.txt`).
+
+**Le prompt spécialisé est le vrai gain, et il est massif.** Gemma ne produisait que des numéros
+de course ; Gemini spécialisé rend en plus les marques (SUZUKI, TRIUMPH, Africa Twin, Ténéré,
+ACERBIS, EXAN, O'NEAL, IXON), les inscriptions de vêtements et d'oriflammes (DEMO EVENT, TROPHY),
+les plaques d'immatriculation, et **où** chaque élément est écrit sur la machine ou le pilote.
+
+**Le nouveau proxy n'a PAS montré d'avantage net.** Sur 4 rushes : 38 lignes de lecture en (b)
+contre 34 en (c), et **les mêmes ensembles de numéros sur 3 rushes sur 4**. Le seul écart porte
+sur le rush 96, où les deux branches se contredisent (b : « 47 certain » et plaque
+« EE ??? FF incertain, format italien » ; c : « 77 probable » et plaque « DD-789-EE (France),
+certain »). Échantillon trop petit pour trancher — mais assez pour dire que le ré-encodage
+n'est pas la priorité.
+
+**Deux alertes.** Les deux branches affirment « certain » des valeurs hors de la plage 01-78 :
+**79** (rush 1480), plus **105** et **106** — ces dernières étant les plaques d'une autre course
+déjà connues. La liste blanche appliquée EN SORTIE les écarte : c'est la preuve qu'elle doit
+rester. Et deux lectures de plaque marquées « certain » se contredisent d'une branche à l'autre :
+un « certain » de Gemini n'est pas une garantie.
+
+### Expérience 2 — Demander le résumé dans le prompt
+
+20 rushes étalés de 1 s à 35 min, réanalysés par Gemma avec un paragraphe supplémentaire
+demandant une phrase de synthèse. Images déjà sur disque, aucune ré-extraction.
+
+| | v1 (actuel) | v2 (avec demande de résumé) |
+|---|---|---|
+| Résumés | 8 / 20 (40 %) | **20 / 20 (100 %)** |
+| Segments | 185 | **255 (+38 %)** |
+| Lectures de dossards | 16 | 8 |
+| Longueur de description | — | +7 % |
+
+Les deux premiers gains sont nets et vont dans le sens du produit : un résumé systématique et
+une granularité en hausse de 38 %, c'est exactement ce qui rend un rush retrouvable.
+
+**La division par deux des lectures de dossards demande une nuance.** Contrôle sur le rush 2430 :
+v1 écrivait « le numéro **76** semble être lisible », v2 écrit « le numéro de course sur la moto
+**n'est pas lisible** ». Ce n'est pas une omission, c'est un refus assumé — possiblement plus
+honnête. Sans vérité terrain on ne peut pas dire laquelle des deux versions a raison.
+
+En pratique la perte est peu coûteuse : les lectures de Gemma servent surtout à **alimenter la
+file de contre-analyse**, or celle-ci est déjà saturée par le plafond de 20 appels/jour de
+Gemini. La description, elle, est le produit principal.
+
+### Un défaut d'analyseur découvert par cette mesure
+
+La chute annoncée était d'abord **16 → 1**. Vérification faite sur le texte complet : le modèle
+avait écrit « le numéro de course "25" est visible » — c'est le motif d'extraction qui ne voyait
+ni les mots intercalés (« numéro DE COURSE 25 ») ni les guillemets autour du chiffre, alors qu'il
+gérait le gras. Corrigé, la chute réelle est **16 → 8**, et la production y gagne :
+217 → 223 observations, 191 → 197 identifications.
