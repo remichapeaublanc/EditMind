@@ -584,3 +584,10 @@
   object-fit: cover;
   border-radius: var(--r-md);
 }
+
+/* Mise en page "brute" (contre-analyse Gemini, sans vignette) : pas de
+   première colonne d'image, timecode à gauche et texte sur tout l'espace
+   restant. Place après les règles .vs-segment pour gagner la cascade. */
+.vs-seg--brut {
+  grid-template-columns: 64px minmax(0, 1fr);
+}

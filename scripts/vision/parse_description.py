@@ -169,11 +169,19 @@ BOLD_NUM = re.compile(r"\*\*(\d{1,3})(?!:)\*\*")
 # Plaque minéralogique : le mot « plaque », puis la valeur alpha-numérique.
 # Formes vues : `plaque d'immatriculation (« BB 123-CC »)`,
 #              `plaque d'immatriculation (BB-123-CC)`.
+# Entre le mot « plaque » et la valeur, les modèles intercalent ce qu'ils veulent :
+# « plaque d'immatriculation **lisible :** "CC-456-DD" », « la plaque indique
+# (BB-123-CC) ». L'ancien motif exigeait la valeur juste après le mot-clé et
+# ratait donc le cas réel de VID_20260201_075154.mp4, dont la plaque est pourtant
+# en base. On tolère désormais jusqu'à 40 caractères intercalés.
+#
+# La VALEUR reste sensible à la casse — les modèles écrivent les plaques en
+# majuscules. Avec IGNORECASE sur cette partie, « la moto 12 par » suffirait à
+# fabriquer une fausse plaque : trois lettres, un nombre, trois lettres.
 PLAQUE = re.compile(
-    r"plaques?\s*(?:d\s*[’']\s*immatriculation|min[eé]ralogique)?"
-    r"\s*(?:[«\"'(]\s*)*([A-Z][A-Z0-9]{0,2}[-\u2013 ]"
-    r"[0-9]{1,4}[-–][A-Z][A-Z0-9]{0,2})",
-    re.IGNORECASE,
+    r"(?i:plaques?\s*(?:d\s*[’']\s*immatriculation|min[eé]ralogique)?)"
+    r"[^\n]{0,40}?"
+    r"([A-Z][A-Z0-9]{0,2}[-\u2013 ][0-9]{1,4}[-\u2013 ][A-Z][A-Z0-9]{0,2})"
 )
 
 # Mots de doute → `certitude = 'incertain'` si le contexte proche en contient.

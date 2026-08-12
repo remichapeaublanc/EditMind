@@ -90,6 +90,14 @@
     return s + ' s';
   }
 
+  // 'YYYY-MM-DD HH:MM:SS' (fourni par le routeur, heure Europe/Paris)
+  // -> 'DD/MM HH:MM' (sans année ni secondes).
+  function formatHorodatage(s) {
+    var m = String(s == null ? '' : s).match(/^(\d{4})-(\d{2})-(\d{2}) (\d{2}):(\d{2})/);
+    if (!m) return s;
+    return m[3] + '/' + m[2] + ' ' + m[4] + ':' + m[5];
+  }
+
   function formatDurShort(seconds) {
     if (!seconds) return '—';
     var s = Math.round(seconds);
@@ -191,14 +199,15 @@
     el.innerHTML = state.items.map(function (item) {
       var fid = item.file_id;
       var meta = [];
-      if (item.horodatage) meta.push('<span class="v2-tnum">' + escapeHtml(item.horodatage) + '</span>');
-      if (item.camera) meta.push('caméra&nbsp;' + escapeHtml(item.camera));
-      if (item.operator) meta.push('op.&nbsp;' + escapeHtml(item.operator));
-      meta.push('durée&nbsp;<span class="v2-tnum">' + escapeHtml(formatDurShort(item.duration_s)) + '</span>');
+      if (item.horodatage) meta.push('<span class="v2-tnum">' + escapeHtml(formatHorodatage(item.horodatage)) + '</span>');
+      if (item.camera) meta.push(escapeHtml(item.camera));
+      if (item.operator) meta.push(escapeHtml(item.operator));
+      meta.push('<span class="v2-tnum">' + escapeHtml(formatDurShort(item.duration_s)) + '</span>');
 
       var extra = '';
       (item.moteurs || []).forEach(function (m) {
-        extra += '<span class="v2-chip sm neutral">' + escapeHtml(m) + '</span>';
+        // Gemini signale une contre-analyse : pastille verte (primitive .ok).
+        extra += '<span class="v2-chip sm ' + (m === 'gemini-3.6-flash' ? 'ok' : 'neutral') + '">' + escapeHtml(m) + '</span>';
       });
       if (item.n_observations > 0) {
         extra += '<span class="v2-chip sm accent">' + item.n_observations + '&nbsp;id.</span>';
@@ -210,7 +219,7 @@
           '<div class="vs-rush-body">' +
             '<div class="vs-rush-head">' +
               '<span class="vs-rush-filename">' + escapeHtml(item.filename) + '</span>' +
-              '<span class="vs-rush-meta">' + meta.join('<span class="sep">·</span>') + '</span>' +
+              '<span class="vs-rush-meta">' + meta.join('<span class="sep">—</span>') + '</span>' +
               '<span class="vs-rush-extra">' + extra + '</span>' +
             '</div>' +
             (item.apercu ? '<div class="vs-rush-apercu">' + renderInline(item.apercu) + '</div>' : '') +
@@ -329,7 +338,9 @@
     var vig = (!gemini && fid != null && seg.t_debut_s != null)
       ? '<span class="vs-seg-vig"><img src="/api/vision/vignette/' + fid + '?t=' + seg.t_debut_s + '" alt="" loading="lazy" onerror="this.style.display=&quot;none&quot;"></span>'
       : '';
-    return '<div class="vs-segment">' + vig +
+    // Sans vignette (contre-analyse Gemini), on adopte une grille brute sur
+    // toute la largeur : timecode à gauche, texte sur tout le reste.
+    return '<div class="vs-segment' + (gemini ? ' vs-seg--brut' : '') + '">' + vig +
       '<span class="vs-seg-time">' + formatTC(seg.t_debut_s) + '</span>' +
       '<span class="vs-seg-text">' + renderInline(texte) + '</span>' +
     '</div>';

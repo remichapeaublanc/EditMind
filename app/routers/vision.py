@@ -86,14 +86,45 @@ def _apercu(description: str, max_len: int = 80) -> str:
     return texte
 
 
+_ETIQUETTE_RESUME = re.compile(
+    r"^\W*(?:résumé\s*(?:global|de la vidéo|général)?|en résumé|synthèse)"
+    r"\s*[:\-–—]?\s*",
+    re.IGNORECASE,
+)
+
+
+def _sans_etiquette_resume(resume: str | None) -> str | None:
+    """Retire, seulement en tête du résumé, l'étiquette que le modèle ouvre
+    souvent par (« Résumé global », « En résumé », « Synthèse : »…).
+    Ne s'applique qu'à l'aperçu du titre : le résumé complet garde son texte."""
+    if not resume:
+        return resume
+    return _ETIQUETTE_RESUME.sub("", resume)
+
+
 # --- Filtres partagés de /vision/analyses ---
 
 def _va_where(q: str | None, moteur: str | None):
-    """Conditions portant sur vision_analyses (alias `va`). (frag, params)."""
+    """Conditions de filtrage pour /vision/analyses. (frag, params).
+
+    Niveau FICHIER (alors que la requête principale joint `f` et
+    `file_timing_resolved ftr`) : la recherche large porte sur la description
+    ET le résumé de l'analyse, le nom de fichier, les métadonnées (caméra,
+    opérateur, date/heure) et les identifications (valeur lue + personne
+    rapprochée), le tout dans un unique `OR`, avec le même terme.
+    """
     parts, params = [], []
     if q:
-        parts.append("va.description ILIKE ?")
-        params.append(f"%{q}%")
+        terme = f"%{q}%"
+        parts.append(
+            "(va.description ILIKE ? OR va.resume ILIKE ? OR f.filename ILIKE ?"
+            " OR to_char(ftr.wall_clock_start, 'YYYY-MM-DD HH24:MI') ILIKE ?"
+            " OR EXISTS (SELECT 1 FROM vision_observations vo"
+            " LEFT JOIN persons p ON p.id = vo.person_id"
+            " WHERE vo.file_id = f.id"
+            " AND (vo.valeur ILIKE ? OR p.name ILIKE ?)))"
+        )
+        params.extend([terme] * 6)
     if moteur:
         parts.append("va.moteur = ?")
         params.append(moteur)
@@ -334,6 +365,10 @@ def vision_attente_gemini():
             FROM vision_jobs vj
             JOIN files f ON f.id = vj.file_id
             WHERE vj.moteur = 'gemini-3.6-flash'
+              AND vj.statut = 'en_attente'
+              AND NOT EXISTS (SELECT 1 FROM vision_analyses va
+                              WHERE va.file_id = vj.file_id
+                                AND va.moteur = 'gemini-3.6-flash')
             ORDER BY vj.priorite DESC, vj.id
         """).fetchall()
     items = []
@@ -414,13 +449,20 @@ def vision_analyses(
         descr_par_fichier: dict[int, list] = {}
         if file_ids:
             in_sql = ",".join("?" for _ in file_ids)
-            extra = f" AND {va_where}" if va_where else ""
+            # `_va_where` est désormais une condition au niveau FICHIER
+            # (recherche large sur f, ftr, observations…) : inutilisable ici,
+            # où seule la table `va` est présente. On ne garde que le filtre
+            # moteur, le seul à devoir restreindre les analyses d'un fichier.
+            sub_filtre, sub_params = "", file_ids
+            if moteur:
+                sub_filtre = " AND va.moteur = ?"
+                sub_params = file_ids + [moteur]
             desc_rows = conn.execute(f"""
                 SELECT va.id, va.file_id, va.moteur, va.description, va.resume
                 FROM vision_analyses va
-                WHERE va.file_id IN ({in_sql}){extra}
+                WHERE va.file_id IN ({in_sql}){sub_filtre}
                 ORDER BY va.file_id, va.id
-            """, file_ids + va_params).fetchall()
+            """, sub_params).fetchall()
             for d in desc_rows:
                 descr_par_fichier.setdefault(d["file_id"], []).append(d)
 
@@ -438,8 +480,11 @@ def vision_analyses(
             "horodatage": _paris(r["wall_clock_start"]),
             "duration_s": r["duration_s"],
             "moteurs": sorted({d["moteur"] for d in ds}),
-            "apercu": (_apercu(premier["resume"]) if premier and premier["resume"]
-                       else _apercu(premier["description"]) if premier else ""),
+            "apercu": (
+                _apercu(_sans_etiquette_resume(premier["resume"]))
+                if premier and premier["resume"]
+                else _apercu(premier["description"]) if premier else ""
+            ),
             "n_observations": r["n_observations"] or 0,
             "gemini_possible": bool(r["gemini_possible"]),
         })

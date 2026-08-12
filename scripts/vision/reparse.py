@@ -29,6 +29,7 @@ Usage :
 from __future__ import annotations
 
 import argparse
+import re
 import os
 import sys
 
@@ -55,8 +56,18 @@ def resoudre_personne(conn, obs: dict):
         ligne = conn.execute("SELECT id FROM persons WHERE bib_number=%s LIMIT 1",
                              (int(obs["valeur"]),)).fetchone()
     else:
+        # Même règle que le worker : réduire des DEUX côtés à lettres et chiffres.
+        # Les plaques sont stockées avec des tirets (`AA-000-AA`) et lues avec des
+        # espaces (`FB 793-HK`) — une comparaison exacte n'en rapproche aucune.
+        # La réduction se fait dans la requête, jamais en base.
+        reduite = re.sub(r"[^A-Z0-9]", "", (obs["valeur"] or "").upper())
+        if len(reduite) < 5:
+            return None
         ligne = conn.execute(
-            "SELECT id FROM persons WHERE UPPER(license_plate)=UPPER(%s) LIMIT 1",
+            "SELECT id FROM persons "
+            "WHERE regexp_replace(upper(license_plate), '[^A-Z0-9]', '', 'g') "
+            "    = regexp_replace(upper(%s),       '[^A-Z0-9]', '', 'g') "
+            "LIMIT 1",
             (obs["valeur"],)).fetchone()
     return ligne["id"] if ligne else None
 
