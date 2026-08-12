@@ -29,12 +29,20 @@ MOTEURS = ["gemma-4-31b-it", "gemini-3.6-flash"]
 # Plafonds Google des deux moteurs (rpm/rpd/tpm, cf. scripts/vision/worker.py).
 QUOTAS = {
     "gemma-4-31b-it": {"req_min": 30, "tokens_min": 16000, "req_jour": 14400},
-    "gemini-3.6-flash": {"req_min": 5, "tokens_min": 250000, "req_jour": 20},
+    # tokens_min corrigé de 250 000 à 125 000 le 2026-08-12 : le tableau de bord
+    # Google affiche « 81k/125K TPM ». La valeur trop haute a fait envoyer quatre
+    # vidéos en rafale et provoqué des 429 en cascade.
+    "gemini-3.6-flash": {"req_min": 5, "tokens_min": 125000, "req_jour": 20},
 }
 
 # Racine des images d'analyse conservées sur disque (cf. scripts/vision/worker.py
-# qui écrit dans <VISION_DATA>/<file_id>/images/img_{k:03d}_t{instant}s.jpg).
+# qui écrit dans <VISION_WORK>/images/<file_id>/img_{k:03d}_t{instant}.jpg).
+#
+# Les images vivent hors du docker, sur le cache, à côté des rushes : ~69 Go
+# projetés sur le corpus complet, qui n'ont rien à faire dans l'appdata
+# sauvegardé. Seules les archives JSON restent sous VISION_DATA.
 VISION_DATA = Path(os.environ.get("VISION_DATA", "/data/vision"))
+VISION_IMAGES = Path(os.environ.get("VISION_WORK", "/vision_work")) / "images"
 
 
 def _iso(value) -> str | None:
@@ -529,13 +537,13 @@ def vision_json(analyse_id: int):
 def vision_vignette(file_id: int, t: float | None = Query(default=None)):
     """Image capturée la plus proche de l'instant `t` (secondes) pour un rush.
 
-    Les captures sont conservées dans <VISION_DATA>/<file_id>/images/ sous le
+    Les captures sont conservées dans <VISION_WORK>/images/<file_id>/ sous le
     nom `img_{k:03d}_t{instant:07.2f}.jpg` (ex. `img_005_t0005.00.jpg`) —
     l'instant en secondes est dans le nom de fichier.
     `file_id` est un entier de chemin FastAPI (aucune traversée possible, le
     chemin n'est jamais construit depuis une chaîne client).
     """
-    dossier = VISION_DATA / str(file_id) / "images"
+    dossier = VISION_IMAGES / str(file_id)
     if not dossier.is_dir():
         raise HTTPException(status_code=404, detail="Aucune image pour ce rush")
 

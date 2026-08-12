@@ -141,13 +141,13 @@ PARAGRAPHE = (
     "retirer du détail que tu y aurais mis."
 )
 
-# Rushes qui ont DÉJÀ une analyse Gemma (copie_de NULL = une vraie analyse, pas
-# une recopie) — la description v1 se lit donc en base, sans rappeler le modèle.
+# Rushes qui ont DÉJÀ une analyse Gemma — la description v1 se lit donc en base,
+# sans rappeler le modèle.
 SQL_RUSHES = """
 SELECT a.file_id, f.filename, f.duration_s, a.id AS analyse_id,
        a.description, a.resume, a.tokens_sortie
 FROM vision_analyses a JOIN files f ON f.id = a.file_id
-WHERE a.moteur = %s AND a.copie_de IS NULL
+WHERE a.moteur = %s
 ORDER BY f.duration_s
 """
 

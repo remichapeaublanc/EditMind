@@ -60,12 +60,17 @@ from editmind_client import get_db  # noqa: E402  (règle n°1 du projet)
 
 from bench_description import (  # noqa: E402  — réutilisé, pas recopié
     BASE,
+    CAMERAS,
     MAX_TOKENS_SORTIE,
     MODELES,
     construire_invite,
     echantillonnage,
+    phase_evenement,
+    televerser,
     texte_reponse,
 )
+
+from proxy_hq import produire_proxy_hq  # noqa: E402  — déjà extrait dans son module
 
 from parse_description import (  # noqa: E402
     ajouter_plausible,
@@ -81,7 +86,19 @@ from parse_description import (  # noqa: E402
 MODE_VISION = "guide"     # le seul mode qui cherche les numéros (pas « ouvert »)
 HORODATAGE = True          # obligatoire : fait passer l'erreur de timecode à ~1 %
 
-PROMPT_VERSION = "vision-v1-guide-horodate-20260811"
+PROMPT_VERSION = "vision-v5-20260812"
+
+# Gabarits d'invite, lus sur disque : le texte du prompt est de la matière de
+# travail, pas du code. Il se relit, se compare et se rejoue sans redéployer.
+GABARIT_GEMMA = "prompt_v5_complet.txt"
+GABARIT_GEMINI = "prompt_gemini_ouvert.txt"
+
+
+def lire_gabarit(nom: str) -> str:
+    chemin = os.path.join(_ICI, nom)
+    if not os.path.exists(chemin):
+        raise RuntimeError(f"gabarit d'invite absent : {chemin}")
+    return open(chemin, encoding="utf-8").read()
 
 MOTEUR_GEMMA = "gemma-4-31b-it"
 MOTEUR_GEMINI = "gemini-3.6-flash"
@@ -113,6 +130,17 @@ MAX_TOKENS_SORTIE_WORKER = 8192
 
 DOSSIER_VISION = Path(os.environ.get("VISION_DATA", "/data/vision"))
 
+# Proxy haute qualité (HEVC 720p) que Gemini reçoit en vidéo native via la
+# Files API — produit par `produire_proxy_hq` (proxy_hq.py), source unique.
+DOSSIER_WORK = Path(os.environ.get("VISION_WORK", "/vision_work"))
+DOSSIER_PROXY_HQ = DOSSIER_WORK / "proxies_hq"
+
+# Les images extraites vivent HORS du docker, sur le cache : ~69 Go projetés sur
+# les 6 567 rushes, à côté des rushes eux-mêmes plutôt que dans l'appdata que
+# sauvegarde le projet. Les archives JSON, elles, restent dans le docker — ce
+# sont les preuves, elles sont légères et doivent suivre la sauvegarde.
+DOSSIER_IMAGES = DOSSIER_WORK / "images"
+
 VIDEO_EXT = {".mp4", ".mov", ".mxf", ".m4v", ".mts", ".m2ts",
              ".avi", ".mpg", ".mpeg", ".3gp", ".insv"}
 
@@ -120,6 +148,12 @@ VIDEO_EXT = {".mp4", ".mov", ".mxf", ".m4v", ".mts", ".m2ts",
 # tokens par image, + marge pour le raisonnement et le texte de sortie).
 TOKENS_PAR_IMAGE = 66
 MARGE_TOKENS = 1500
+
+# Cadence de la vidéo native Gemini pour tenir sous le plafond de jetons par
+# minute (120 000 sur les 125 000 du palier, marge pour raisonnement et sortie).
+PLAFOND_JETONS_GEMINI = 120_000
+# 264 jetons par image est MESURÉ — 13 992 jetons pour 52,8 s, 81 048 pour 307 s.
+JETONS_PAR_IMAGE_HIGH = 264
 
 
 def cle_api() -> str:
@@ -236,6 +270,11 @@ class Controle:
             m: queue.Queue(maxsize=TAILLE_VIVIER) for m in MOTEURS}
         self.en_cours: set = set()
         self.verrou_en_cours = threading.Lock()
+        # Une seule requête Gemini par minute maximum : quatre envois en rafale
+        # ont provoqué des 429 en cascade le 2026-08-12. Ce verrou en dur est
+        # distinct du plafond par minute de `verif_quota`.
+        self.dernier_appel_gemini = 0.0
+        self.verrou_gemini = threading.Lock()
 
     def est_garé(self, moteur: str) -> bool:
         with self.verrou_gare:
@@ -523,6 +562,39 @@ def source_du_rush(rel_path: str) -> tuple[str, str]:
     return f"/lrt/{rel_path}", "original"
 
 
+def rendre_gabarit(gabarit: str, file_id: int, host) -> str:
+    """Rend un gabarit d'invite COMPLET, champs de la video substitues.
+
+    Contrairement a --consigne qui ne remplace que le bloc « CE QUE J'ATTENDS »,
+    ce mode remplace la totalite du prompt : contexte de l'evenement compris.
+    C'est ce qu'il faut pour tester un allegement d'ensemble, ou le contexte lui
+    meme est suspecte de fournir au modele le vocabulaire qu'il hallucine.
+
+    Les champs disponibles sont ceux que la production injecte deja :
+    {camera} {camera_type} {date_reelle} {heure_reelle} {phase} {duree_s}
+    """
+    with get_db(host) as conn:
+        r = conn.execute(
+            """SELECT f.filename, f.camera, f.duration_s, f.shoot_date,
+                      ftr.wall_clock_start
+               FROM files f
+               LEFT JOIN file_timing_resolved ftr ON ftr.file_id = f.id
+               WHERE f.id = %s""", (file_id,)).fetchone()
+    camera = r["camera"] or "inconnue"
+    date_reelle = r["shoot_date"] or ""
+    heure_reelle = ""
+    if r["wall_clock_start"] is not None:
+        paris = r["wall_clock_start"].astimezone(ZoneInfo("Europe/Paris"))
+        date_reelle = date_reelle or paris.strftime("%Y-%m-%d")
+        heure_reelle = paris.strftime("%H:%M")
+    return gabarit.format(
+        camera=camera,
+        camera_type=CAMERAS.get(camera, "type de prise de vue non précisé"),
+        date_reelle=date_reelle, heure_reelle=heure_reelle,
+        phase=phase_evenement(str(date_reelle) if date_reelle else None),
+        duree_s=r["duration_s"])
+
+
 def preparer(conn, job: dict) -> dict:
     """Métadonnées du rush + invite du prompt (mode guide, horodaté)."""
     ligne = conn.execute(
@@ -552,7 +624,21 @@ def preparer(conn, job: dict) -> dict:
         "fiabilite_heure": fiabilite,
         "duree_s": duree,
     }}
-    invite = construire_invite(MODE_VISION, rush, metadonnees, None, HORODATAGE)
+    # Le gabarit v5, validé le 2026-08-12, remplace `construire_invite` du banc
+    # d'essai. Ce qui a été retiré sans perte mesurée : le déroulé jour par jour
+    # de l'événement, les dix marques de motos, les catégories de cylindrée, la
+    # fiabilité de l'heure. 470 mots → 300.
+    #
+    # Ce qui a été AJOUTÉ, et qui fait toute la différence : « SI tu repères des
+    # motos, il y a très certainement des numéros ou du texte visible, tu dois
+    # autant que possible me les donner. » Mesuré sur 6 rushes à vérité terrain
+    # connue, deux tirages par condition : 7 numéros réels sur 7, aucun inventé,
+    # contre 5 sur 7 pour la formulation permissive (« tu peux me les donner »).
+    #
+    # L'attente est CONDITIONNÉE à la présence de motos. C'est ce qui la sépare
+    # du prompt Gemini spécialisé, qui demandait de tout relever sans condition
+    # et fabriquait des marques plausibles mais absentes (O'NEAL, EXAN, TRIUMPH).
+    invite = rendre_gabarit(lire_gabarit(GABARIT_GEMMA), job["file_id"], None)
     chemin, source = source_du_rush(ligne["rel_path"])
     _, n_attendu = echantillonnage(duree)
     return {
@@ -600,98 +686,42 @@ def producteur(cfg: Controle, moteur: str) -> None:
                 cfg.retirer_en_cours(job["id"])
                 journal("ignoré", job["id"], f"durée {info['duree_s']:.2f}s < 1s")
                 continue
-            # Un jumeau déjà analysé ? On recopie au lieu de rappeler le modèle.
-            if recopier_du_jumeau(cfg.host, job, info):
-                cfg.retirer_en_cours(job["id"])
-                continue
-            lot, mode = extraire(info["chemin"], info["n_attendu"], info["duree_s"],
-                                 str(DOSSIER_VISION / str(info["file_id"]) / "images"))
+            if moteur == MOTEUR_GEMINI:
+                # Gemini reçoit la VIDÉO native (pas des images) : on ré-encode
+                # un proxy HQ depuis la source, qu'on lui enverra par la Files API.
+                # `source_du_rush` rend déjà le proxy équirectangulaire pour les
+                # `.insv` (ffmpeg ne lit pas ce format) — on ne le contourne pas.
+                if not os.path.exists(info["chemin"]):
+                    raise RuntimeError(
+                        f"source absente pour Gemini (proxy manquant ?) : "
+                        f"{info['chemin']}")
+                os.makedirs(DOSSIER_PROXY_HQ, exist_ok=True)
+                sortie_hq = str(DOSSIER_PROXY_HQ / f"{info['file_id']}_hq.mp4")
+                proxy, qp, taille, dt_enc = produire_proxy_hq(
+                    info["chemin"], sortie_hq, info["duree_s"])
+                journal("proxy HQ", info["file_id"], f"qp{qp} {taille/1e6:.0f}Mo "
+                        f"{dt_enc:.0f}s")
+                lot = proxy
+            else:
+                lot, mode = extraire(info["chemin"], info["n_attendu"],
+                                     info["duree_s"],
+                                     str(DOSSIER_IMAGES / str(info["file_id"])))
             if cfg.arret.is_set():       # on ne met pas en file ce qu'on n'enverra pas
                 requeue(cfg.host, {"job_id": job["id"]})
                 return
-            cfg.queues[moteur].put({**info, "job_id": job["id"], "moteur": moteur,
-                                    "tentatives": job["tentatives"] or 0,
-                                    "images": lot, "extraction_mode": mode})
+            base_lot = {**info, "job_id": job["id"], "moteur": moteur,
+                        "tentatives": job["tentatives"] or 0}
+            # Gemini porte `video` + `n_images: 0` (pas de champ `images`) ;
+            # Gemma porte `images`. Le lot est adapté pour ne jamais casser Gemma.
+            if moteur == MOTEUR_GEMINI:
+                base_lot.update({"video": lot, "n_images": 0,
+                                 "extraction_mode": "proxy_hq"})
+            else:
+                base_lot.update({"images": lot, "extraction_mode": mode})
+            cfg.queues[moteur].put(base_lot)
         except Exception as e:
             echouer_job(cfg.host, job, moteur, str(e))
             cfg.retirer_en_cours(job["id"])
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# Jumeaux : recopier plutôt que rappeler le modèle
-# ─────────────────────────────────────────────────────────────────────────────
-
-SQL_JUMEAU = """
-SELECT a.id, a.file_id
-FROM vision_analyses a
-JOIN files jumeau ON jumeau.id = a.file_id
-JOIN files moi    ON moi.id = %s
-WHERE a.moteur = %s AND a.prompt_version = %s
-  AND jumeau.id <> moi.id
-  AND jumeau.filename = moi.filename
-  AND jumeau.file_size_bytes IS NOT NULL
-  AND jumeau.file_size_bytes = moi.file_size_bytes
-ORDER BY a.id
-LIMIT 1
-"""
-
-
-def recopier_du_jumeau(host, job: dict, info: dict) -> bool:
-    """Si un fichier identique a déjà été analysé, recopie son analyse.
-
-    Le corpus contient 1 907 copies redondantes réparties en 500 groupes (mesuré),
-    soit près de 29 % des rushes : `IMG_9958.MOV` existe par exemple en trois
-    exemplaires identiques au bit près. Les analyser trois fois coûterait plus
-    d'une journée sur les quatre de la passe complète, pour un texte identique.
-
-    On ne peut pas supprimer ces doublons du corpus — d'autres modules
-    d'EditMind référencent leurs `files.id`. On évite donc seulement de payer le
-    traitement deux fois : **même nom de fichier ET même taille en octets** est
-    un indice suffisamment fort, et `vision_analyses.copie_de` garde la trace du
-    jumeau pour qu'une recopie ne puisse jamais passer pour une analyse réelle.
-
-    Rend True si la recopie a eu lieu (le job est alors terminé).
-    """
-    with get_db(host) as conn:
-        jumeau = conn.execute(SQL_JUMEAU, (info["file_id"], info["moteur"],
-                                           info["prompt_version"])).fetchone()
-        if not jumeau:
-            return False
-
-        nouvelle = conn.execute(
-            """INSERT INTO vision_analyses
-                 (file_id, moteur, prompt_version, description, resume, n_images,
-                  source_images, tokens_entree, tokens_sortie, tokens_pensee,
-                  duree_appel_s, chemin_json, copie_de)
-               SELECT %s, moteur, prompt_version, description, resume, n_images,
-                      source_images, 0, 0, 0, 0, chemin_json, file_id
-               FROM vision_analyses WHERE id = %s
-               RETURNING id""",
-            (info["file_id"], jumeau["id"])).fetchone()
-
-        # Segments et observations sont entièrement dérivés du texte : les
-        # recopier tels quels donne exactement ce qu'une analyse aurait produit.
-        conn.execute(
-            "INSERT INTO vision_segments (analyse_id, file_id, t_debut_s, t_fin_s, texte) "
-            "SELECT %s, %s, t_debut_s, t_fin_s, texte FROM vision_segments "
-            "WHERE analyse_id = %s",
-            (nouvelle["id"], info["file_id"], jumeau["id"]))
-        conn.execute(
-            "INSERT INTO vision_observations (analyse_id, file_id, type, valeur, "
-            "        certitude, t_debut_s, person_id, plausible) "
-            "SELECT %s, %s, type, valeur, certitude, t_debut_s, person_id, plausible "
-            "FROM vision_observations WHERE analyse_id = %s",
-            (nouvelle["id"], info["file_id"], jumeau["id"]))
-
-        conn.execute("UPDATE files SET vision_status='fait' WHERE id=%s",
-                     (info["file_id"],))
-        conn.execute("UPDATE vision_jobs SET statut='fait', fin_le=NOW() WHERE id=%s",
-                     (job["id"],))
-
-    journal("recopié d'un jumeau", job["id"],
-            f"fichier {info['file_id']} ← {jumeau['file_id']}",
-            "(même nom, même taille — aucun appel au modèle)")
-    return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -721,7 +751,7 @@ def ecrire_resultats(host, item: dict, reponse: dict, chemin_json: str,
                VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                RETURNING id""",
             (item["file_id"], item["moteur"], item["prompt_version"], description,
-             resume, len(item["images"]), item["source_images"],
+             resume, nombre_images(item), item["source_images"],
              u.get("promptTokenCount"), u.get("candidatesTokenCount"),
              u.get("thoughtsTokenCount"), round(duree_appel, 2), chemin_json)).fetchone()
         analyse_id = analyse["id"]
@@ -822,6 +852,42 @@ def _parties(item: dict) -> tuple[list, int]:
     return parties, n
 
 
+def nombre_images(item: dict) -> int:
+    """Nombre d'images du lot, 0 pour Gemini qui reçoit une vidéo native.
+
+    À ne PAS écrire `item.get("n_images", len(item["images"]))` : Python évalue
+    le défaut AVANT d'appeler `get`, donc `len(item["images"])` lève KeyError sur
+    un lot Gemini même quand `n_images` est présent. Piège rencontré en vrai.
+    """
+    if "n_images" in item:
+        return item["n_images"]
+    return len(item.get("images") or ())
+
+
+def _parties_gemini(item: dict, api_key: str) -> list:
+    """Vidéo native envoyée par la Files API, cadence calculée pour tenir sous
+    le plafond de jetons par minute.
+
+    `fps` est plafonné à 1 image/seconde : c'est le maximum que Gemini
+    échantillonne de lui-même, donc en deçà de 7,5 minutes de rush aucune
+    réduction n'est nécessaire (la grande majorité du corpus). On ne pose
+    `video_metadata.fps` QUE si la cadence descend sous 1 fps, sinon on laisse
+    le défaut du modèle. Prompt ouvert, sans substitution de champs : c'est ce
+    qui empêche Gemini d'halluciner des marques de moto.
+    """
+    fichier = televerser(item["video"], api_key)
+    duree = item["duree_s"] or 0.0
+    if duree > 0:
+        fps = min(1.0, PLAFOND_JETONS_GEMINI / (JETONS_PAR_IMAGE_HIGH * duree))
+    else:
+        fps = 1.0
+    partie = {"file_data": {"mime_type": fichier["mimeType"],
+                            "file_uri": fichier["uri"]}}
+    if fps < 1.0:
+        partie["video_metadata"] = {"fps": round(fps, 6)}
+    return [partie, {"text": lire_gabarit(GABARIT_GEMINI)}]
+
+
 def archiver(item: dict, reponse: dict) -> str:
     dossier = DOSSIER_VISION / str(item["file_id"])
     dossier.mkdir(parents=True, exist_ok=True)
@@ -830,7 +896,8 @@ def archiver(item: dict, reponse: dict) -> str:
         "job_id": item["job_id"], "file_id": item["file_id"],
         "moteur": item["moteur"], "prompt_version": item["prompt_version"],
         "invite": item["invite"], "source_images": item["source_images"],
-        "n_images": len(item["images"]), "duree_s": item["duree_s"],
+        "n_images": nombre_images(item),
+        "duree_s": item["duree_s"],
         "reponse_api": reponse,
     }, open(chemin, "w"), ensure_ascii=False, indent=2)
     journal("réponse archivée", chemin)
@@ -841,7 +908,8 @@ def consommer_un(cfg: Controle, item: dict) -> bool:
     """Appelle le modèle et écrit si la réponse est bonne. Rend True seulement
     si l'analyse a été écrite en base (un « succès »)."""
     moteur = item["moteur"]
-    tokens = _tokens_estimes(len(item["images"]))
+    n_images = nombre_images(item)
+    tokens = _tokens_estimes(n_images)
 
     verdict = verif_quota(cfg, moteur, tokens)
     if verdict == "journalier":
@@ -857,9 +925,25 @@ def consommer_un(cfg: Controle, item: dict) -> bool:
         verdict = verif_quota(cfg, moteur, tokens)
 
     journal("appel parti", item["job_id"], moteur,
-            f"({len(item['images'])} images)")
-    parties, _ = _parties(item)
-    code, corps, ecoule = appeler_une_fois(moteur, parties, cfg.api_key)
+            f"({n_images} images)")
+    # Deux moteurs, deux régimes : la vidéo native Gemini se déclare au budget
+    # haut (264 jetons/image mesurés), les images Gemma restent au budget bas.
+    budget = "MEDIA_RESOLUTION_HIGH" if moteur == MOTEUR_GEMINI \
+        else "MEDIA_RESOLUTION_LOW"
+    if moteur == MOTEUR_GEMINI:
+        # Une requête par minute maximum, en dur : quatre envois en rafale ont
+        # provoqué des 429 en cascade. Indépendant du plafond minute de
+        # `verif_quota`, qui ne reflète pas la consommation vidéo native.
+        with cfg.verrou_gemini:
+            ecart = time.time() - cfg.dernier_appel_gemini
+            if ecart < 60.0:
+                time.sleep(60.0 - ecart)
+            cfg.dernier_appel_gemini = time.time()
+        parties = _parties_gemini(item, cfg.api_key)
+    else:
+        parties, _ = _parties(item)
+    code, corps, ecoule = appeler_une_fois(moteur, parties, cfg.api_key,
+                                           budget=budget)
 
     # L'appel a VRAIMENT eu lieu : il se compte quel que soit le code HTTP
     # (sans cela, les échecs n'apparaissaient pas sur le tableau de bord et le

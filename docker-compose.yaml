@@ -17,6 +17,10 @@ services:
       - /mnt/system/appdata/EditMind/scripts:/scripts:ro
       - /mnt/system/appdata/EditMind/config:/config:rw
       - /mnt/system/appdata/EditMind/data:/data:rw
+      # Données lourdes du module vision (images extraites, proxies haute
+      # qualité) : ~69 Go projetés, rangés à côté des rushes sur le cache
+      # plutôt que dans l'appdata que sauvegarde le projet.
+      - /mnt/cache/TEMP/DEMO-SHOOT/VISION_WORK:/vision_work:rw
       # Rushes, sons et proxies bruts : irremplaçables (mais générés), JAMAIS en écriture.
       # Les proxies (pré-générés) servent aux lecteurs vidéo des voix : montés en lecture
       # seule pour servir un proxy existant au lieu de transcoder à la volée.
@@ -68,6 +72,10 @@ services:
       - /mnt/system/appdata/EditMind/scripts:/scripts:ro
       - /mnt/system/appdata/EditMind/config:/config:rw
       - /mnt/system/appdata/EditMind/data:/data:rw
+      # Données lourdes du module vision (images extraites, proxies haute
+      # qualité) : ~69 Go projetés, rangés à côté des rushes sur le cache
+      # plutôt que dans l'appdata que sauvegarde le projet.
+      - /mnt/cache/TEMP/DEMO-SHOOT/VISION_WORK:/vision_work:rw
       - /mnt/cache/TEMP/DEMO-SHOOT/RUSHES:/lrt/RUSHES:ro
       - /mnt/cache/TEMP/DEMO-SHOOT/PROXIES:/lrt/PROXIES:ro
     devices:
