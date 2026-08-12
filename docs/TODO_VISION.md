@@ -99,6 +99,18 @@ comparaison — **rien qui justifie de fonder une architecture dessus**. Chapitr
 
 ---
 
+## ⚠️ ÉTAT AU 2026-08-12 — la V1 tourne mais n'est PAS fiable
+
+La répétition sur 205 rushes a eu lieu dans la nuit du 11 au 12 août. **196 rushes décrits, de
+bonne qualité**, mais huit défauts bloquants ou moyens ont été relevés — dont deux files
+traitées en séquence au lieu d'être parallèles, un comptage de quota faux par construction, et
+des messages d'erreur perdus qui interdiraient tout diagnostic à distance.
+
+**Ne pas lancer la passe complète avant de les avoir traités.** La liste, avec les mesures qui
+la fondent, est dans [`TODO_VISION_V1_CORRECTIFS.md`](TODO_VISION_V1_CORRECTIFS.md).
+
+---
+
 ## PHASE A — Trancher où tourne le calcul ⭐ **EN COURS — priorité immédiate**
 
 **Objectif** : décider, sur preuves et non sur intuition, laquelle des trois hypothèses permet de
