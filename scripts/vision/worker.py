@@ -42,6 +42,8 @@ import json
 import math
 import os
 import queue
+import requests
+import signal
 import subprocess
 import sys
 import threading
@@ -57,17 +59,19 @@ sys.path.insert(0, _ICI)
 from editmind_client import get_db  # noqa: E402  (règle n°1 du projet)
 
 from bench_description import (  # noqa: E402  — réutilisé, pas recopié
+    BASE,
+    MAX_TOKENS_SORTIE,
     MODELES,
     construire_invite,
     echantillonnage,
     texte_reponse,
-    appeler,
 )
 
 from parse_description import (  # noqa: E402
     ajouter_plausible,
     decouper_segments,
     extraire_observations,
+    extraire_resume,
 )
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -152,9 +156,13 @@ def prendre_tache(conn, moteur: str) -> dict | None:
     return conn.execute(SQL_PRISE, (moteur,)).fetchone()
 
 
-def echouer_job(host, job: dict, moteur: str, message: str) -> None:
+def echouer_job(host, job: dict, moteur: str, message: str,
+                definitif: bool = False) -> None:
+    """Marque un échec. `definitif=True` → échec du premier coup, sans reprise,
+    quel que soit le nombre de tentatives (réservé à Gemini). Sinon reprise
+    exponentielle (3^tentatives) jusqu'à MAX_TENTATIVES."""
     tentatives = (job.get("tentatives") or 0) + 1
-    final = tentatives > MAX_TENTATIVES
+    final = definitif or (tentatives > MAX_TENTATIVES)
     statut = "echec" if final else "en_attente"
     with get_db(host) as conn:
         conn.execute(
@@ -206,9 +214,16 @@ class Controle:
         self.arret = threading.Event()          # arrete → sortie propre
         self.gare: dict[str, object] = {}       # moteur → jour où il a été mis en attente
         self.hist: dict[str, list] = {m: [] for m in MOTEURS}  # (ts, tokens) / 60 s
+        # 429 consécutifs par moteur : sert de filet quand le corps de l'erreur
+        # ne permet plus de distinguer plafond par minute et plafond par jour.
+        self.consecutifs_429: dict[str, int] = {m: 0 for m in MOTEURS}
         self.total_traites = 0
         self.verrou_gare = threading.Lock()
-        self.queue = queue.Queue(maxsize=TAILLE_VIVIER)
+        # Une file bornée PAR moteur : les moteurs avancent à leur débit, sans
+        # se bloquer mutuellement (Gemma finit ses 205 rushes avant que Gemini
+        # ne commence si on les met en séquence sur une même file).
+        self.queues: dict[str, queue.Queue] = {
+            m: queue.Queue(maxsize=TAILLE_VIVIER) for m in MOTEURS}
         self.en_cours: set = set()
         self.verrou_en_cours = threading.Lock()
 
@@ -298,7 +313,7 @@ def verif_quota(cfg: Controle, moteur: str, tokens: int) -> str:
     return "ok"
 
 
-def comptabiliser_quota(host, moteur: str, reponse: dict) -> None:
+def comptabiliser_quota(host, moteur: str, reponse: dict | None) -> None:
     u = (reponse or {}).get("usageMetadata", {}) or {}
     entree = u.get("promptTokenCount") or 0
     sortie = u.get("candidatesTokenCount") or 0
@@ -312,6 +327,40 @@ def comptabiliser_quota(host, moteur: str, reponse: dict) -> None:
             "  tokens_entree=vision_quota.tokens_entree+EXCLUDED.tokens_entree, "
             "  tokens_sortie=vision_quota.tokens_sortie+EXCLUDED.tokens_sortie",
             (jour_pacifique(), moteur, entree, sortie))
+
+
+def appeler_une_fois(modele, parties, api_key,
+                     budget: str = "MEDIA_RESOLUTION_LOW"):
+    """UNE seule requête. Rend (code_http, corps, secondes).
+
+    corps = le JSON décodé si code 200, sinon le texte brut tronqué à 300
+    caractères. code_http = 0 en cas d'erreur réseau (le corps porte alors le
+    message de l'exception). Aucune reprise : le quota Gemini (20 appels/jour)
+    est trop rare pour être dilapidé en réessais internes, et tout appel échec
+    doit être compté tel quel.
+    """
+    corps = {
+        "contents": [{"parts": parties}],
+        "generationConfig": {
+            "maxOutputTokens": MAX_TOKENS_SORTIE,
+            # Indispensable pour Gemma (66 tokens/image au lieu de ~260) ; sans
+            # effet sur la vidéo Gemini, déjà à ce budget par défaut.
+            "mediaResolution": budget,
+        },
+    }
+    depart = time.time()
+    try:
+        r = requests.post(
+            f"{BASE}/v1beta/models/{modele}:generateContent",
+            headers={"x-goog-api-key": api_key, "Content-Type": "application/json"},
+            json=corps, timeout=TIMEOUT_API_S,
+        )
+    except requests.RequestException as e:
+        return 0, str(e), time.time() - depart
+    secondes = time.time() - depart
+    if r.status_code == 200:
+        return 200, r.json(), secondes
+    return r.status_code, r.text[:300], secondes
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -334,27 +383,75 @@ def _extraire_une(chemin: str, t: float, k: int, dossier: str, env) -> str:
         return "logiciel"
 
 
-def extraire(chemin: str, n: int, duree: float, dossier: str) -> tuple[list[str], str]:
-    """n images du rush, rangées dans `dossier`. Méthode selon la durée.
+def _renommer_instant(k: int, instant: float, dossier: str) -> str:
+    """`img_{k:03d}.jpg` → `img_{k:03d}_t{instant:07.2f}.jpg`.
+
+    L'instant gravé dans le nom permet à l'interface de retrouver l'image la
+    plus proche d'un timecode sans requête en base.
+    """
+    src = os.path.join(dossier, f"img_{k:03d}.jpg")
+    dest = os.path.join(dossier, f"img_{k:03d}_t{instant:07.2f}.jpg")
+    os.replace(src, dest)
+    return dest
+
+
+def _instant_du_nom(fichier: str) -> float | None:
+    """Relit l'instant gravé dans `img_{k:03d}_t{instant:07.2f}.jpg`.
+
+    Rend None quand le nom ne le porte pas. Les images extraites avant que
+    l'instant ne soit gravé dans le nom (répétition du 11 août : `img_000.jpg`)
+    doivent être ré-extraites, pas réutilisées avec un instant deviné — un
+    horodatage faux est pire qu'une extraction refaite.
+    """
+    morceaux = fichier[:-4].rsplit("_t", 1)
+    if len(morceaux) != 2:
+        return None
+    try:
+        return float(morceaux[1])
+    except ValueError:
+        return None
+
+
+def extraire(chemin: str, n: int, duree: float,
+             dossier: str) -> tuple[list[tuple[str, float]], str]:
+    """n images du rush, rangées dans `dossier`. Rend `(chemin, instant_s)` pour
+    chacune, `instant_s` étant l'instant RÉELLEMENT utilisé à l'extraction.
 
     - < 64 s : UN SEUL passage ffmpeg avec le filtre `fps=1` (mesuré 1,4× plus
-      rapide que les recherches directes sur les courts rushes) ;
-    - ≥ 64 s : 64 recherches directes `-ss` avant `-i` (mesuré 3,4× plus rapide)
-      pour ne pas décoder toute la vidéo 4K.
+      rapide que les recherches directes sur les courts rushes) ; l'image
+      d'indice k tombe à `float(k)` seconde, exactement.
+    - ≥ 64 s : 64 recherches directes `-ss` avant `-i` (mesuré 3,4× plus
+      rapide) ; l'instant d'indice k est `duree * (k + 0.5) / n`, celui passé
+      à ffmpeg.
 
     Dans les deux cas : `-hwaccel vaapi -hwaccel_device /dev/dri/renderD128`
     avec `LIBVA_DRIVER_NAME=iHD` (gain 1,5×), réduction à 720 px au filtre
     Lanczos, JPEG `-q:v 1`. Repli en cascade si VAAPI échoue en refaisant la
     même commande sans `-hwaccel`. Journalise le mode utilisé.
+
+    Les images sont CONSERVÉES (elles servent de vignettes à l'interface) et
+    réutilisées si le dossier en contient déjà exactement `n` : on relit alors
+    leurs instants depuis les noms de fichiers, sans ré-extraire.
     """
     os.makedirs(dossier, exist_ok=True)
-    for f in os.listdir(dossier):
-        if f.endswith(".jpg"):
-            os.remove(os.path.join(dossier, f))
+
+    existantes = sorted(f for f in os.listdir(dossier) if f.endswith(".jpg"))
+    if len(existantes) == n:
+        instants = [_instant_du_nom(f) for f in existantes]
+        if all(i is not None for i in instants):
+            lot = [(os.path.join(dossier, f), i)
+                   for f, i in zip(existantes, instants)]
+            journal("extraction finie", len(lot), "images", "mode=réutilisées")
+            return lot, "reutilisees"
+        journal("images sans instant dans le nom — ré-extraction", dossier)
+
+    for f in existantes:
+        os.remove(os.path.join(dossier, f))
     env = dict(os.environ)
     env["LIBVA_DRIVER_NAME"] = "iHD"
 
     modes: list[str] = []
+    lot: list[tuple[str, float]] = []
     if duree < SEUIL_64:
         modele = "%03d"
         sortie = os.path.join(dossier, f"img_{modele}.jpg")
@@ -369,15 +466,30 @@ def extraire(chemin: str, n: int, duree: float, dossier: str) -> tuple[list[str]
                                                  "-hwaccel_device", "/dev/dri/renderD128")]
             subprocess.run(sans, check=True, env=env, capture_output=True, text=True)
             modes.append("logiciel")
+        # `fps=1` produit l'image d'indice k à l'instant k seconde, exactement.
+        #
+        # On parcourt les fichiers RÉELLEMENT produits, jamais `range(n)` : le
+        # muxer image2 numérote à partir de 1 (pas de 0), et il rend souvent une
+        # image de moins que demandé — mesuré sur 47 rushes courts sur 106.
+        # Supposer le compte ferait échouer près d'un rush court sur deux.
+        produites = sorted(f for f in os.listdir(dossier) if f.endswith(".jpg"))
+        for i, nom in enumerate(produites):
+            dest = os.path.join(dossier, f"img_{i:03d}_t{float(i):07.2f}.jpg")
+            os.replace(os.path.join(dossier, nom), dest)
+            lot.append((dest, float(i)))
     else:
         for k in range(n):
             t = duree * (k + 0.5) / n
             modes.append(_extraire_une(chemin, t, k, dossier, env))
+            lot.append((_renommer_instant(k, t, dossier), t))
 
-    images = sorted(f"{dossier}/{f}" for f in os.listdir(dossier) if f.endswith(".jpg"))
+    if not lot:
+        # Mieux vaut un échec explicite qu'une requête sans aucune image, que le
+        # modèle honorerait par une description inventée.
+        raise RuntimeError(f"aucune image extraite de {chemin} (durée {duree:.2f}s)")
     mode = "vaapi" if modes.count("vaapi") > modes.count("logiciel") else "logiciel"
-    journal("extraction finie", len(images), "images", f"mode={mode}")
-    return images, mode
+    journal("extraction finie", len(lot), "images", f"mode={mode}")
+    return lot, mode
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -444,40 +556,51 @@ def preparer(conn, job: dict) -> dict:
 # Producteurs : le vivier d'extraction
 # ─────────────────────────────────────────────────────────────────────────────
 
-def producteur(cfg: Controle) -> None:
-    """Un des fils du vivier d'extraction : prend une tâche (n'importe quel
-    moteur non en attente de quota), sort les images, met le lot dans la file
-    bornée. Trois de ces fils tournent en parallèle."""
+def producteur(cfg: Controle, moteur: str) -> None:
+    """Un des fils du vivier d'extraction, dédié à UN moteur : prend UNE tâche
+    de ce moteur, sort les images, met le lot dans la file bornée de ce moteur.
+    Trois de ces fils tournent en parallèle pour Gemma, un seul pour Gemini.
+    « en_cours » est inscrit juste après la prise (avant l'extraction, qui peut
+    durer plusieurs minutes) pour qu'aucune tâche ne reste en rade."""
     while True:
         if not barriere(cfg):
             return
-        job = None
-        for moteur in cfg.moteurs:
-            if cfg.est_garé(moteur):
-                continue
-            with get_db(cfg.host) as conn:
-                job = prendre_tache(conn, moteur)
-            if job:
-                break
+        if cfg.est_garé(moteur):
+            time.sleep(4)
+            continue
+        with get_db(cfg.host) as conn:
+            job = prendre_tache(conn, moteur)
         if not job:
             time.sleep(4)
             continue
-        moteur = job["moteur"]
+        # Dès la prise, la tâche est suivie en mémoire : si l'extraction plante
+        # ou que l'arrêt tombe pendant, il reste une trace pour la relancer.
+        cfg.ajouter_en_cours(job["id"])
         try:
             with get_db(cfg.host) as conn:
                 info = preparer(conn, job)
-            images, mode = extraire(info["chemin"], info["n_attendu"],
-                                    info["duree_s"],
-                                    str(DOSSIER_VISION / str(info["file_id"]) / "images"))
+            # Un rush de moins d'une seconde est inutilisable au montage : on
+            # l'ignore sans même tenter d'extraire une image.
+            if info["duree_s"] < 1:
+                with get_db(cfg.host) as conn:
+                    conn.execute("UPDATE vision_jobs SET statut='ignore', fin_le=NOW() "
+                                 "WHERE id=%s", (job["id"],))
+                    conn.execute("UPDATE files SET vision_status='ignore' WHERE id=%s",
+                                 (info["file_id"],))
+                cfg.retirer_en_cours(job["id"])
+                journal("ignoré", job["id"], f"durée {info['duree_s']:.2f}s < 1s")
+                continue
+            lot, mode = extraire(info["chemin"], info["n_attendu"], info["duree_s"],
+                                 str(DOSSIER_VISION / str(info["file_id"]) / "images"))
             if cfg.arret.is_set():       # on ne met pas en file ce qu'on n'enverra pas
                 requeue(cfg.host, {"job_id": job["id"]})
                 return
-            cfg.ajouter_en_cours(job["id"])
-            cfg.queue.put({**info, "job_id": job["id"], "moteur": moteur,
-                           "tentatives": job["tentatives"] or 0,
-                           "images": images, "extraction_mode": mode})
+            cfg.queues[moteur].put({**info, "job_id": job["id"], "moteur": moteur,
+                                    "tentatives": job["tentatives"] or 0,
+                                    "images": lot, "extraction_mode": mode})
         except Exception as e:
             echouer_job(cfg.host, job, moteur, str(e))
+            cfg.retirer_en_cours(job["id"])
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -488,6 +611,7 @@ def ecrire_resultats(host, item: dict, reponse: dict, chemin_json: str,
                      duree_appel: float) -> None:
     description = texte_reponse(reponse) or ""
     u = (reponse or {}).get("usageMetadata", {}) or {}
+    resume = extraire_resume(description)
     segments = decouper_segments(description)
     observations = ajouter_plausible(extraire_observations(description))
     plausible = [o for o in observations if o.get("plausible")]
@@ -500,13 +624,13 @@ def ecrire_resultats(host, item: dict, reponse: dict, chemin_json: str,
 
         analyse = conn.execute(
             """INSERT INTO vision_analyses
-                 (file_id, moteur, prompt_version, description, n_images,
+                 (file_id, moteur, prompt_version, description, resume, n_images,
                   source_images, tokens_entree, tokens_sortie, tokens_pensee,
                   duree_appel_s, chemin_json)
-               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
+               VALUES (%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s)
                RETURNING id""",
             (item["file_id"], item["moteur"], item["prompt_version"], description,
-             len(item["images"]), item["source_images"],
+             resume, len(item["images"]), item["source_images"],
              u.get("promptTokenCount"), u.get("candidatesTokenCount"),
              u.get("thoughtsTokenCount"), round(duree_appel, 2), chemin_json)).fetchone()
         analyse_id = analyse["id"]
@@ -520,7 +644,12 @@ def ecrire_resultats(host, item: dict, reponse: dict, chemin_json: str,
                  s["texte"]))
 
         for o in observations:
-            person_id = resoudre_personne(conn, o)
+            # On ne lie une personne que sur une lecture PLAUSIBLE et AFFIRMÉE :
+            # résoudre une lecture douteuse ou implausible a produit 8 fausses
+            # identifications en base (005→DUPONT, 006→MARTIN, …).
+            person_id = (resoudre_personne(conn, o)
+                         if o.get("plausible") and o["certitude"] == "affirme"
+                         else None)
             conn.execute(
                 "INSERT INTO vision_observations (analyse_id, file_id, type, valeur, "
                 "                                 certitude, t_debut_s, person_id, "
@@ -542,8 +671,14 @@ def ecrire_resultats(host, item: dict, reponse: dict, chemin_json: str,
         #
         # La file prioritaire (priorite=1), remplie à la main depuis l'interface,
         # reste le moyen de forcer n'importe quel rush.
-        doutes = [o for o in plausible if o.get("certitude") == "incertain"]
-        if doutes:
+        #
+        # Gemini a de la valeur exactement là où Gemma hésite OU se trompe de
+        # format : une lecture incertaine comme une lecture hors plage (077 →
+        # 77) méritent une contre-analyse, pas seulement les doutes.
+        candidates = [o for o in observations
+                      if o.get("certitude") == "incertain"
+                      or not o.get("plausible")]
+        if candidates:
             conn.execute(
                 "INSERT INTO vision_jobs (file_id, moteur, priorite, statut) "
                 "VALUES (%s, %s, 0, 'en_attente') "
@@ -579,12 +714,15 @@ def resoudre_personne(conn, obs: dict):
 # ─────────────────────────────────────────────────────────────────────────────
 
 def _parties(item: dict) -> tuple[list, int]:
-    """Blocs [MM:SS] + image, dans l'ordre, puis l'invite (cf. bench)."""
+    """Blocs [MM:SS] + image, dans l'ordre, puis l'invite (cf. bench).
+
+    L'instant de chaque image est celui RÉELLEMENT utilisé à l'extraction
+    (porté par le couple (chemin, instant)) — pas un recalcul qui étale les
+    images sur toute la durée quand leur nombre réel diffère de l'attendu.
+    """
     n = len(item["images"])
     parties: list = []
-    duree = item["duree_s"] or 0.0
-    for k, img in enumerate(item["images"]):
-        t = duree * (k + 0.5) / n
+    for img, t in item["images"]:
         parties.append({"text": f"[{int(t // 60):02d}:{int(t % 60):02d}]"})
         parties.append({"inline_data": {
             "mime_type": "image/jpeg",
@@ -608,86 +746,131 @@ def archiver(item: dict, reponse: dict) -> str:
     return str(chemin)
 
 
-def consommer_un(cfg: Controle, item: dict) -> None:
+def consommer_un(cfg: Controle, item: dict) -> bool:
+    """Appelle le modèle et écrit si la réponse est bonne. Rend True seulement
+    si l'analyse a été écrite en base (un « succès »)."""
     moteur = item["moteur"]
     tokens = _tokens_estimes(len(item["images"]))
 
-    # Quota : journalier → on range ce moteur et on passe à l'autre.
     verdict = verif_quota(cfg, moteur, tokens)
     if verdict == "journalier":
         cfg.garer(moteur)
         requeue(cfg.host, item)
         journal("remis en file (quota journalier)", item["job_id"])
-        return
+        return False
     while verdict == "mineur":
         time.sleep(12)
         if cfg.arret.is_set():
             requeue(cfg.host, item)
-            return
+            return False
         verdict = verif_quota(cfg, moteur, tokens)
 
     journal("appel parti", item["job_id"], moteur,
             f"({len(item['images'])} images)")
     parties, _ = _parties(item)
-    try:
-        reponse, ecoule = appeler(MODELES[moteur], parties, cfg.api_key)
-    except Exception as e:
+    code, corps, ecoule = appeler_une_fois(moteur, parties, cfg.api_key)
+
+    # L'appel a VRAIMENT eu lieu : il se compte quel que soit le code HTTP
+    # (sans cela, les échecs n'apparaissaient pas sur le tableau de bord et le
+    # quota réel était dépassé sans qu'on le voie venir).
+    comptabiliser_quota(cfg.host, moteur, corps if code == 200 else None)
+
+    # HTTP 429 = le quota journalier. Le rush REVIENT en file SANS consommer de
+    # tentative et le moteur est rangé jusqu'à la remise à zéro : aucune
+    # requête gaspillée pour réessayer dans la minute qui suit.
+    if code == 429:
+        # Google renvoie 429 pour DEUX limites très différentes : le plafond par
+        # MINUTE (requêtes ou tokens) et le plafond par JOUR. Les confondre
+        # serait grave dans un sens comme dans l'autre : ranger Gemma pour la
+        # journée parce qu'il a dépassé ses 16 000 tokens/minute arrêterait
+        # toute la passe pendant 24 h ; à l'inverse, réessayer sans fin contre un
+        # plafond journalier gaspillerait le quota rare de Gemini.
+        # Le corps de l'erreur porte la distinction (`…PerDay…` / `…PerMinute…`).
+        # On journalise le corps réel : c'est lui qui permettra de calibrer.
+        empreinte = str(corps).lower().replace("_", "").replace(" ", "")
+        cfg.consecutifs_429[moteur] = cfg.consecutifs_429.get(moteur, 0) + 1
+        # Filet : si la formulation change et qu'on ne reconnaît plus « PerDay »,
+        # trois 429 d'affilée valent aveu de plafond journalier — mieux vaut
+        # ranger à tort une heure que dilapider le quota toute la nuit.
+        journalier = ("perday" in empreinte
+                      or cfg.consecutifs_429[moteur] >= 3)
+        requeue(cfg.host, item)
+        if journalier:
+            cfg.garer(moteur)
+            journal("quota JOURNALIER (429) — moteur rangé", item["job_id"],
+                    str(corps)[:200])
+        else:
+            journal("plafond par minute (429) — remis en file", item["job_id"],
+                    str(corps)[:200])
+            time.sleep(20)
+        return False
+
+    if code != 200:
+        # Tout AUTRE échec sort immédiatement. Pour Gemini (20 appels/jour), on
+        # échoue du premier coup : il ne doit pas handicaper la file pendant
+        # qu'une réponse ratée s'éterniserait. Pour Gemma (14 400 appels/jour),
+        # on garde la reprise exponentielle.
+        definitif = moteur != MOTEUR_GEMMA
         echouer_job(cfg.host, {"id": item["job_id"], "file_id": item["file_id"],
                                "tentatives": item.get("tentatives", 0)},
-                    moteur, str(e))
-        return
+                    moteur, str(corps), definitif=definitif)
+        return False
 
+    cfg.consecutifs_429[moteur] = 0     # une réponse est passée : le mur a bougé
+    reponse = corps
     cfg.hist[moteur].append((time.time(),
                              (reponse or {}).get("usageMetadata", {}).get(
                                  "totalTokenCount", 0)))
     journal("réponse reçue", item["job_id"], f"{ecoule:.0f}s")
-    comptabiliser_quota(cfg.host, moteur, reponse)
 
+    # On ARCHIVE d'abord la réponse brute (c'est la preuve), même quand elle est
+    # mauvaise — puis on la valide avant d'écrire quoi que ce soit en base.
     try:
         chemin_json = archiver(item, reponse)
-        ecrire_resultats(cfg.host, item, reponse, chemin_json, ecoule)
-        purger_images(item)
     except Exception as e:
         echouer_job(cfg.host, {"id": item["job_id"], "file_id": item["file_id"],
                                "tentatives": item.get("tentatives", 0)},
-                    moteur, str(e))
+                    moteur, str(e), definitif=(moteur != MOTEUR_GEMMA))
+        return False
 
+    texte = texte_reponse(reponse) or ""
+    finish = (reponse.get("candidates") or [{}])[0].get("finishReason")
+    if finish != "STOP" or not texte:
+        # Réponse inexploitable (ex. finishReason=PROHIBITED_CONTENT avec texte
+        # vide, constaté sur le rush 3082) : jamais d'écriture en base.
+        echouer_job(cfg.host, {"id": item["job_id"], "file_id": item["file_id"],
+                               "tentatives": item.get("tentatives", 0)},
+                    moteur,
+                    f"réponse inexploitable : finishReason={finish}, "
+                    f"{len(texte)} caractères", definitif=True)
+        return False
 
-def purger_images(item: dict) -> None:
-    """Efface les images du rush une fois l'analyse écrite en base.
-
-    Elles sont intégralement reproductibles depuis l'original — les garder ne
-    servirait qu'à remplir le disque : 10 Mo par rush mesurés, soit ~69 Go sur
-    les 6 567 rushes, accumulés silencieusement. Ce qu'il faut conserver, c'est
-    la réponse brute du modèle (archivée en JSON juste avant), pas la matière
-    première qui l'a produite.
-
-    En cas d'échec on ne purge pas : les images resservent à la tentative
-    suivante sans réextraction.
-    """
-    dossier = DOSSIER_VISION / str(item["file_id"]) / "images"
     try:
-        for f in dossier.glob("*.jpg"):
-            f.unlink()
-        dossier.rmdir()
-    except OSError:
-        pass   # un reliquat ne doit jamais faire échouer une analyse réussie
+        ecrire_resultats(cfg.host, item, reponse, chemin_json, ecoule)
+    except Exception as e:
+        echouer_job(cfg.host, {"id": item["job_id"], "file_id": item["file_id"],
+                               "tentatives": item.get("tentatives", 0)},
+                    moteur, str(e), definitif=(moteur != MOTEUR_GEMMA))
+        return False
+    return True
 
 
-def consommateur(cfg: Controle) -> None:
+def consommateur(cfg: Controle, moteur: str) -> None:
     while True:
         if not barriere(cfg):
             return
         try:
-            item = cfg.queue.get(timeout=3)
+            item = cfg.queues[moteur].get(timeout=3)
         except queue.Empty:
             continue        # on repose la question controles / limite
         try:
-            consommer_un(cfg, item)
-            cfg.total_traites += 1
-            journal("✓ traité", item["job_id"], f"({cfg.total_traites} au total)")
+            if consommer_un(cfg, item):
+                # total_traites ne compte QUE les analyses écrites en base.
+                cfg.total_traites += 1
+                journal("✓ traité", item["job_id"],
+                        f"({cfg.total_traites} au total)")
         finally:
-            cfg.queue.task_done()
+            cfg.queues[moteur].task_done()
             cfg.retirer_en_cours(item["job_id"])
         if cfg.limite is not None and cfg.total_traites >= cfg.limite:
             journal("limite", "atteinte", f"({cfg.total_traites})")
@@ -700,24 +883,27 @@ def consommateur(cfg: Controle) -> None:
 
 def arret_propre(cfg: Controle) -> None:
     """Remet en attente ce qui n'a pas été mené à bien : les lots encore dans
-    la file et les tâches prises mais non terminées."""
+    les files et les tâches prises mais non terminées."""
     cfg.requeue_en_cours()
-    while True:
-        try:
-            item = cfg.queue.get_nowait()
-        except queue.Empty:
-            break
-        requeue(cfg.host, item)
-        cfg.queue.task_done()
+    for file in cfg.queues.values():
+        while True:
+            try:
+                item = file.get_nowait()
+            except queue.Empty:
+                break
+            requeue(cfg.host, item)
+            file.task_done()
 
 
 def remplir_file(host) -> int:
     """Crée le job Gemma pour chaque rush vidéo non encore analysé (pas d'analyse
-    existante ni de job existant), sans rien traiter."""
+    existante ni de job existant), sans rien traiter. Les rushes de moins d'une
+    seconde (inutilisables au montage) sont écartés d'office."""
     with get_db(host) as conn:
         liste = conn.execute(
             """SELECT f.id, f.filename FROM files f
                WHERE lower(f.extension) = ANY(%s)
+                 AND f.duration_s >= 1
                  AND NOT EXISTS (SELECT 1 FROM vision_analyses a
                                  WHERE a.file_id=f.id AND a.moteur=%s)
                  AND NOT EXISTS (SELECT 1 FROM vision_jobs j
@@ -736,11 +922,28 @@ def remplir_file(host) -> int:
     return cree
 
 
+def surveiller_orphelines(cfg: Controle) -> None:
+    """Relance périodiquement les tâches devenues « en_cours » sans progresseur
+    (arrêt brutal en pleine extraction, etc.) — pas seulement au démarrage."""
+    while not cfg.arret.wait(600):   # 10 minutes ; retourne True si arrêt
+        recuperer_orphelines(cfg.host)
+
+
 def lancer(cfg: Controle, nb_extracteurs: int = 3) -> None:
     recuperer_orphelines(cfg.host)
-    fils = [threading.Thread(target=producteur, args=(cfg,), daemon=True)
-            for _ in range(nb_extracteurs)]
-    fils.append(threading.Thread(target=consommateur, args=(cfg,), daemon=True))
+    fils = [threading.Thread(target=surveiller_orphelines, args=(cfg,),
+                             daemon=True)]
+    # Une file PAR moteur et des fils par moteur : deux moteurs n'avancent plus
+    # en séquence. Gemma (le gros du travail) reçoit la plupart des extracteurs,
+    # Gemini en reçoit un seul (les tâches sont peu nombreuses et le quota
+    # quotidien est minuscule).
+    for moteur in cfg.moteurs:
+        n_extracteurs = nb_extracteurs if moteur == MOTEUR_GEMMA else 1
+        fils += [threading.Thread(target=producteur, args=(cfg, moteur),
+                                  daemon=True)
+                 for _ in range(n_extracteurs)]
+        fils.append(threading.Thread(target=consommateur, args=(cfg, moteur),
+                                     daemon=True))
     for f in fils:
         f.start()
     for f in fils:
@@ -776,6 +979,11 @@ def main(argv=None):
     limite = 1 if a.une_seule else a.limite
     cfg = Controle(a.host, [m for m in moteurs if m in MODELES],
                    cle_api(), limite)
+    # Un `docker stop` (SIGTERM) ou un Ctrl-C (SIGINT) doit déclencher l'arrêt
+    # propre (`arret_propre`) au lieu de tuer le processus sans replacer les
+    # tâches — sans quoi une nuit de travail resterait bloquée en « en_cours ».
+    signal.signal(signal.SIGTERM, lambda *_: cfg.arret.set())
+    signal.signal(signal.SIGINT, lambda *_: cfg.arret.set())
     journal("démarrage", "moteurs=" + ",".join(cfg.moteurs),
             "limite=" + str(limite))
     lancer(cfg)

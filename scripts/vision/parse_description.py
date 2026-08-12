@@ -20,7 +20,11 @@ import re
 # ─────────────────────────────────────────────────────────────────────────────
 
 MMSS = r"\[?(\d{1,2}:\d{2})\]?"
-SEPARATEUR = r"\s*[-–—,]\s*"
+# Séparateur d'une plage. Le tiret couvre les formes en liste ; la préposition
+# « à » couvre la forme rédigée (« De [00:00] à [01:08], ... ») qui manquait :
+# elle est à elle seule la cause des 5 rushes restés à un segment unique alors
+# qu'ils portaient bien une plage horodatée (mesuré sur les 199 réponses réelles).
+SEPARATEUR = r"(?:\s*[-–—,]\s*|\s+(?:à|a|jusqu[’']à)\s+|\s*[→>]+\s*)"
 
 # Début de bloc horodaté (en début de ligne). Exemples réellement vus :
 #   `**00:00 - 00:16** : texte`
@@ -32,6 +36,7 @@ SEPARATEUR = r"\s*[-–—,]\s*"
 SEG_DEBUT = re.compile(
     r"^\s*(?:[*\u2022\u00B7\-]\s*)*"              # puces / tirets de liste
     r"\**\s*"                                     # gras ouvrant éventuel
+    r"(?:(?:De|Depuis|Entre|Vers|À|A)\s+)?"  # préposition d'ouverture
     + MMSS +
     r"(?:" + SEPARATEUR + MMSS + r"\s*)?"         # plage temporelle éventuelle
     r"\**\s*[:：]?\s*"
@@ -44,6 +49,51 @@ TIMECODE = re.compile(MMSS)
 def _mmss(valeur: str) -> int:
     m, s = valeur.split(":")
     return int(m) * 60 + int(s)
+
+
+MIN_RESUME = 40      # en deçà, c'est une bribe, pas une synthèse
+
+# Ligne d'annonce : elle parle DE LA DESCRIPTION, pas de la vidéo.
+# « Voici une description chronologique des rushes de tournage : » n'apprend
+# rien au monteur et ne doit pas être stockée comme résumé.
+#
+# Le discriminant est l'ouverture, pas la longueur : un premier essai fondé sur
+# « se termine par ':' et fait moins de 60 caractères » laissait passer douze
+# annonces (dont une de 60 caractères pile), tandis que rejeter tout ce qui se
+# termine par ':' supprimait aussi de vrais résumés — deux d'entre eux
+# introduisent leurs repères par un deux-points (« Dans un environnement
+# désertique très brumeux…, on observe : »). Mesuré sur les 198 réponses :
+# 81 résumés retenus, zéro annonce résiduelle.
+ANNONCE = re.compile(
+    r"^(?:voici|voil[àa]|ci-dessous|description|descriptif|analyse|r[ée]sum[ée])\b",
+    re.IGNORECASE)
+
+
+def extraire_resume(texte: str) -> str | None:
+    """La synthèse en prose qui précède le premier bloc horodaté.
+
+    Les modèles ouvrent presque toujours par une phrase de synthèse (« La vidéo
+    est filmée depuis l'intérieur d'un véhicule tout-terrain… ») avant de
+    dérouler leurs repères. `decouper_segments` ne garde que ce qui suit le
+    premier timecode : cette phrase était donc perdue sur 185 descriptions
+    sur 198 — le comportement dominant, pas un cas isolé.
+
+    Rien n'est renvoyé si le texte ne porte aucun repère : il constitue alors à
+    lui seul l'unique segment, et le recopier en résumé ferait un doublon.
+    """
+    lignes = texte.split("\n")
+    avant: list[str] = []
+    for ligne in lignes:
+        if SEG_DEBUT.match(ligne):
+            break
+        avant.append(ligne)
+    else:
+        return None                      # aucun bloc horodaté : pas de résumé
+
+    utiles = [l.strip(" *#-") for l in avant if l.strip()]
+    utiles = [l for l in utiles if not (l.endswith(":") and ANNONCE.match(l))]
+    resume = " ".join(utiles).strip()
+    return resume if len(resume) >= MIN_RESUME else None
 
 
 def decouper_segments(texte: str) -> list[dict]:
@@ -111,44 +161,60 @@ PLAQUE = re.compile(
 )
 
 # Mots de doute → `certitude = 'incertain'` si le contexte proche en contient.
+# Relevé sur les 199 réponses réelles, avec le nombre de rushes concernés :
+# semble 57, paraît 54, flou 39, partiellement 17, probabl 12, brumeux 9,
+# possiblement 4, incertain 4, illisible 1. Les quatre derniers termes viennent
+# de la liste d'origine et ne sont pas attestés dans ce corpus — gardés parce
+# qu'ils ne coûtent rien et couvrent des tournures voisines.
 DOUTES = (
-    "incertain", "probabl", "peut-être", "peut etre", "semble",
-    "moins certain", "difficile",
+    "incertain", "probabl", "peut-être", "peut etre", "semble", "paraît",
+    "parait", "flou", "partiellement", "brumeux", "possiblement", "illisible",
+    "à peine", "moins certain", "difficile",
 )
 
+# Chaque terme est ancré sur un DÉBUT de mot, sans fin ancrée : « flou » doit
+# attraper « floue » et « probabl » attraper « probablement », mais « paraît »
+# ne doit PAS attraper « apparaît ». Sans cette ancre, « le numéro 46 apparaît
+# clairement » était classé douteux — l'inverse de ce que le texte dit.
+# « semble » de même ne doit pas attraper « ressemblant ».
+RE_DOUTE = re.compile(r"\b(?:" + "|".join(re.escape(d) for d in DOUTES) + r")",
+                      re.IGNORECASE)
 
-def _phrases(ligne: str) -> list[tuple[int, str]]:
-    """Découpe une ligne en phrases : (position, phrase) — pour n'évaluer le
-    doute que dans la phrase qui contient la lecture, pas dans toute la ligne
-    (une ligne peut tenir plusieurs phrases, dont « progression difficile »
-    qui n'a rien à voir avec la certitude de lecture d'un numéro)."""
-    morceaux: list[tuple[int, str]] = []
+
+def _phrases(ligne: str) -> list[tuple[int, int, str]]:
+    """Découpe une ligne en phrases : (début, fin, phrase).
+
+    Les bornes portent sur la ligne BRUTE. C'est le correctif du bug qui
+    classait « le numéro 76 semble être lisible » comme affirmé alors que
+    « semble » est bien dans la liste : la phrase était mesurée après `strip()`,
+    donc plus courte que son étendue réelle, et la position de la lecture
+    tombait hors de toutes les phrases.
+
+    On garde le découpage en phrases parce qu'une ligne peut en tenir
+    plusieurs, dont « progression difficile » qui ne dit rien de la certitude
+    de lecture d'un numéro.
+    """
+    morceaux: list[tuple[int, int, str]] = []
     pos = 0
     for match in re.finditer(r"[.!?]\s+|[.!?]+\s*$|\n", ligne):
         fin = match.end()
-        phrase = ligne[pos:fin].strip()
-        if phrase:
-            morceaux.append((pos, phrase))
+        if ligne[pos:fin].strip():
+            morceaux.append((pos, fin, ligne[pos:fin]))
         pos = fin
-    if pos < len(ligne):
-        phrase = ligne[pos:].strip()
-        if phrase:
-            morceaux.append((pos, phrase))
+    if pos < len(ligne) and ligne[pos:].strip():
+        morceaux.append((pos, len(ligne), ligne[pos:]))
     return morceaux
 
 
-def _phrase_contenant(phrases: list[tuple[int, str]], pos: int) -> str:
-    meilleur = ""
-    for debut, phrase in phrases:
-        if debut <= pos <= debut + len(phrase):
+def _phrase_contenant(phrases: list[tuple[int, int, str]], pos: int) -> str:
+    for debut, fin, phrase in phrases:
+        if debut <= pos < fin:
             return phrase
-        meilleur = phrase  # repli sur la dernière phrase ne contenant pas pos
-    return meilleur
+    return ""
 
 
 def _doute(phrase: str) -> str:
-    minus = phrase.lower()
-    return "incertain" if any(d in minus for d in DOUTES) else "affirme"
+    return "incertain" if RE_DOUTE.search(phrase) else "affirme"
 
 
 def _dedupliquer(obs: list[dict]) -> list[dict]:
@@ -227,13 +293,21 @@ def extraire_observations(texte: str) -> list[dict]:
 
 
 def ajouter_plausible(obs: list[dict]) -> list[dict]:
-    """Liste blanche des dossards 01-78, appliquée EN SORTIE (jamais au prompt)."""
+    """Liste blanche des dossards 01-78, appliquée EN SORTIE (jamais au prompt).
+
+    **Deux chiffres au maximum.** Les dossards du Documentary Project vont de 01 à
+    78 ; une valeur à trois chiffres est soit une plaque d'une autre course
+    (constaté sur 005, 006, 007 — d'anciennes motos présentes le jour de
+    l'arrivée), soit une mauvaise lecture. `int("005") = 5` passait la liste
+    blanche et se résolvait vers le pilote n° 5 : une fausse identification.
+
+    Une lecture écartée ici n'est pas perdue : elle devient candidate à la
+    contre-analyse Gemini, qui pourrait par exemple corriger « 077 » en « 77 ».
+    """
     for o in obs:
         if o["type"] == "dossard":
-            try:
-                o["plausible"] = 1 <= int(o["valeur"]) <= 78
-            except ValueError:
-                o["plausible"] = False
+            v = o["valeur"]
+            o["plausible"] = len(v) <= 2 and v.isdigit() and 1 <= int(v) <= 78
         else:
             o["plausible"] = True
     return obs

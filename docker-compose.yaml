@@ -73,7 +73,16 @@ services:
     devices:
       - /dev/dri:/dev/dri
     mem_limit: 16g
-    restart: on-failure:5
+    # `on-failure:5` abandonnait définitivement après cinq pannes : une passe de
+    # quatre jours sans supervision se serait arrêtée pour de bon à la cinquième
+    # coupure réseau. `unless-stopped` redémarre indéfiniment et respecte quand
+    # même un arrêt demandé à la main.
+    restart: unless-stopped
+    # Le worker replace ses tâches en attente sur SIGTERM (voir `arret_propre`).
+    # Les 10 s par défaut de Docker ne lui en laissent pas le temps quand une
+    # extraction est en cours : sept tâches étaient restées bloquées en
+    # « en_cours » à l'arrêt de la répétition du 11 août.
+    stop_grace_period: 120s
     logging:
       driver: json-file
       options:
