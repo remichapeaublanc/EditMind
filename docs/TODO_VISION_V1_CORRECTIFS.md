@@ -156,3 +156,80 @@ de test.
 - Le coût : la passe complète sur Gemma reste **gratuite**.
 - L'interface : les deux pages fonctionnent, les sept défauts d'affichage relevés hier soir sont
   corrigés et vérifiés dans le navigateur.
+
+---
+
+## Défauts supplémentaires trouvés par l'audit de l'agent externe (2026-08-12)
+
+Audit en lecture seule sur les 199 analyses et leurs archives JSON. Chaque point ci-dessous
+porte sa mesure.
+
+### ❶ Un échec silencieux enregistré comme succès — **le plus grave**
+Le rush **3082** a reçu `finishReason: PROHIBITED_CONTENT` et un contenu vide. Le worker
+n'inspecte **jamais** `finishReason` : il a écrit une description de **0 caractère**, marqué le
+job `fait` et `files.vision_status='fait'`. Vérifié en base.
+
+Sur 199 réponses, une seule est concernée — mais le trou de validation rend **invisible** tout
+blocage futur. Sur 6 567 rushes sans supervision, des dizaines de rushes pourraient être
+comptés traités sans l'être.
+
+→ Traiter comme un échec toute réponse dont `finishReason != STOP` ou dont le texte est vide.
+
+### ❷ Le résumé global est jeté sur 185 descriptions sur 198
+Bien plus massif que je ne le pensais : `decouper_segments` ne garde que ce qui suit le premier
+timecode, et **185 descriptions commencent par une ligne de prose non horodatée** qui disparaît
+donc entièrement. Ce n'est pas un cas isolé, c'est le comportement dominant.
+
+### ❸ 13 rushes n'ont qu'un seul segment : les timecodes sont en milieu de phrase
+Le motif de découpe est ancré en début de ligne. Une formulation comme
+« *De [00:01] à [02:11], la caméra effectue…* » produit **un seul segment** et la plage réelle
+est perdue pour la recherche. 13 rushes sur 199 (6,5 %).
+
+Et la granularité générale est **très en deçà** de ce que les mesures promettaient : médiane de
+**4 segments** par rush, moyenne 5-6, là où le test annonçait 25 à 47 repères. À rapprocher du
+défaut 2.1 (le modèle compresse).
+
+### ❹ La détection du doute rate des formulations réelles — et a un bug de fenêtre
+Deux problèmes distincts, tous deux vérifiés sur les textes produits :
+- **Vocabulaire trop étroit** : les modèles écrivent « flou », « légèrement floue »,
+  « partiellement visible », « aperçoit partiellement », « brumeux » — **aucun n'est dans la
+  liste**. 14 lectures marquées `affirme` portent en réalité un signal de doute.
+- **Bug de fenêtre** : « *le numéro 76 semble être lisible* » est classé `affirme` alors que
+  « semble » **est** dans la liste — la phrase isolée par `_phrase_contenant` ne contient pas le
+  mot. Il faut analyser au niveau de la ligne, pas de la phrase découpée.
+
+Bilan : 138 `affirme` pour seulement 6 `incertain`. La file Gemini est donc vide **à tort**.
+
+### ❺ Le compteur de quota n'incrémente qu'en cas de succès — voilà les 24 appels pour 20
+`comptabiliser_quota` n'est appelé qu'après une réponse 200. Les 6 échecs Gemini ont consommé
+**jusqu'à 5 appels réels chacun** sans jamais être comptés. C'est l'explication du dépassement
+constaté sur le tableau de bord Google, et elle est plus simple que l'hypothèse d'un compteur
+mal remis à zéro.
+
+→ Compter **tout appel parti**, y compris ceux qui échouent. Un 429 consomme du quota.
+
+### ❻ Les images ne sont pas purgées en cas d'échec
+13 dossiers `images/` subsistent (~885 fichiers) : 7 jobs bloqués, 6 échecs Gemini, 2 vides. Le
+choix de conserver les images en cas d'échec était délibéré (éviter une réextraction), mais rien
+ne les nettoie une fois le job définitivement abandonné.
+
+### ❼ Une observation répétée 28 fois sur un même rush
+Le rush **266** porte 28 fois le dossard 08 (Participant C), de 36 s à 658 s. Le regroupement
+de l'interface l'affiche en une pastille, mais **la base stocke 28 lignes**. À trancher : est-ce
+le comportement voulu (chaque apparition horodatée) ou faut-il regrouper à l'écriture ?
+
+### ❽ Débit réel et projection
+Mesuré sur la plage saine 00:02→02:54 : **68 rushes/heure**, soit environ **4 jours** pour les
+6 567 rushes. Appel Gemma : 41,6 s en moyenne (médiane 36 s, maximum 234 s). Appel Gemini :
+10,8 s. Coût projeté : ~32,6 M de tokens, **gratuit**, mais qui viendra buter sur le plafond de
+tokens par minute.
+
+**Et un point non élucidé** : le traitement s'est arrêté à 02:54. La cause n'est pas comprise —
+à rapprocher du passage inexpliqué de `vision_controle` à `arrete` observé la veille, pour
+lequel une trace a été ajoutée.
+
+### Ce que l'audit confirme comme sain
+199 analyses pour 199 archives JSON, **aucun doublon**, aucune troncature par dépassement de
+tokens, aucun segment vide, aucun timecode aberrant (un seul dépasse la durée, de 2,5 s), et
+**aucune lecture affirmée hors de la plage 1-78**. La partie anglaise du JSON est bien le
+raisonnement, correctement écartée.
