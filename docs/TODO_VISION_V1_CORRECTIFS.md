@@ -7,6 +7,75 @@ même fichier, section « Résultats mesurés ».
 **Objectif** : rendre la V1 **fiable et autonome** avant de la lancer sur les 6 567 rushes,
 sans supervision, pendant une semaine.
 
+---
+
+## ÉTAT AU 2026-08-12 (fin de journée) — corrigés, et ce qui reste
+
+Commits `0bb7c0b` (boucle + analyseur) et `fbc5c08` (interface).
+
+| Défaut | État |
+|---|---|
+| 1.1 Files traitées en séquence | ✅ Une file et des fils par moteur. Vérifié en marche : les deux progressent de front. |
+| 1.2 Comptage de quota faux | ✅ Tout appel parti est compté. Vérifié : 7 appels Gemini envoyés, 7 comptés. **Sans marge** — le 429 fait autorité. |
+| 1.3 Message d'erreur perdu | ✅ Premier échec réel remonté : « HTTP 503, high demand » au lieu de « échec après 5 tentatives ». |
+| 1.4 Tâches bloquées en `en_cours` | ✅ Suivi dès la prise, SIGTERM branché, `stop_grace_period` 120 s, récupération toutes les 10 min. Les 7 bloquées ont été récupérées automatiquement au premier démarrage. |
+| 1.5 Deux échecs ffmpeg reproductibles | ✅ **Élucidé** : fichiers de 0,44 s et 0,06 s, pas une caméra défaillante. 56 rushes < 1 s dans le corpus → statut `ignore` (migration 009). |
+| 2.1 Réponse moins détaillée que le raisonnement | ⏳ Non traité — dépend de l'expérience « prompt v2 », voir plus bas. |
+| 2.2 Résumé global perdu | ✅ Colonne `resume` (migration 008) + `extraire_resume()`. **81 vrais résumés sur 198** (voir la correction de mesure ci-dessous). |
+| 2.3 Numéros à 3 chiffres | ✅ Plausibilité à 2 chiffres ; les 8 fausses identifications sont parties ; les lectures écartées alimentent la file Gemini. |
+| 2.4 Détection du doute trop étroite | ✅ Bug de fenêtre corrigé + vocabulaire relevé sur le corpus. 6 → 13 lectures douteuses. |
+| 3.1 Nettoyage des timecodes | ✅ Motif calibré sur les 1 484 segments : **610 sales → 0**. |
+| 3.2 Barre de progression | ✅ Débit et temps restant affichés par moteur. |
+| ❶ Échec silencieux compté comme succès | ✅ Archive d'abord, validation ensuite : `finishReason != STOP` ou texte vide = échec. |
+| ❷ Résumé jeté sur 185/198 | ✅ Voir 2.2 — le chiffre réel était surestimé, correction ci-dessous. |
+| ❸ 13 rushes à un seul segment | ✅ Séparateur « à » et dièses Markdown ajoutés. 912 segments portent une plage complète, +14 segments récupérés. |
+| ❹ Doute : vocabulaire + fenêtre | ✅ Voir 2.4. |
+| ❺ Quota compté seulement en cas de succès | ✅ Voir 1.2. |
+| ❻ Images non purgées en cas d'échec | ✅ **Doctrine inversée** : on garde toutes les images 720p (vignettes + réemploi). Place vérifiée : 1,8 To libre. |
+| ❼ 28 observations sur un même rush | ✅ Conservées volontairement : chaque apparition horodatée est ce qu'on veut pour répondre à « où ». |
+| ❽ Arrêt à 02:54 non élucidé | ✅ **Il n'y a pas eu d'arrêt** : Gemma a vidé sa file à 02:54 et le worker est passé à Gemini jusqu'à 04:11. C'était le défaut 1.1 en train de se produire. |
+
+### Correction de mesure à retenir
+
+J'ai annoncé successivement **93-97 %**, puis **102**, puis **81** descriptions portant un résumé
+global. Les deux premiers chiffres étaient faux, et le premier a été donné à Rémi avant
+vérification. La cause : « de la prose avant le premier timecode » comptait aussi
+« Voici la description des rushes de tournage : », qui n'apprend rien. Le discriminant retenu est
+l'ouverture — une annonce parle **de la description**, un résumé parle **de la vidéo**.
+
+**Chiffre à retenir : 81 résumés sur 198 (41 %).** C'est ce qui rend l'expérience 6.2 (demander
+le résumé dans le prompt) nettement plus intéressante qu'il n'y paraissait.
+
+### Défauts trouvés pendant les correctifs, non listés jusqu'ici
+
+- **Horodatage recalculé au lieu d'être mesuré.** `_parties()` estimait l'instant de chaque image
+  par `durée × (k+0,5)/n`, alors que la méthode `fps=1` les produit à t = 0, 1, 2… s et que ffmpeg
+  rend souvent **une image de moins que demandé (47 rushes courts sur 106)** en numérotant à
+  partir de 1. Dérive bornée à ~1 s, rushes courts uniquement — mais l'horodatage est ce qui a
+  fait tomber l'erreur de timecode à 1 %, autant qu'il soit exact.
+- **Un 429 ne dit pas la même chose selon la limite touchée.** Ranger Gemma pour la journée parce
+  qu'il a dépassé ses 16 000 tokens/minute aurait arrêté toute la passe 24 h.
+- **Le statut `ignore` n'existait pas en base** : la contrainte `CHECK` l'aurait refusé à
+  l'exécution (migration 009).
+- **Gemini structure ses réponses en titres Markdown** (`### **00:02 - 01:25 : …**`), que Gemma
+  n'emploie pas — non reconnus comme blocs horodatés.
+
+### Ce qui reste ouvert
+
+1. **Expérience « Gemini spécialisé »** (le plus important) — aujourd'hui Gemini reçoit
+   exactement la même matière que Gemma, donc sa contre-analyse ne peut que répéter. À mesurer :
+   inventaire des proxies existants, coût d'un proxy 720p HEVC en `hevc_vaapi`, prompt spécialisé
+   sur les numéros et inscriptions, comparaison à trois branches dans la limite de 20 appels/jour.
+2. **Expérience « résumé dans le prompt »** — l'exiger le rend-il systématique, ou détourne-t-il
+   l'attention du modèle ? Presque gratuit (Gemma a 14 400 appels/jour).
+3. **Le chemin 429 n'a pas pu être éprouvé en conditions réelles** : aucun 429 n'est survenu
+   pendant les tests, et je n'ai pas voulu brûler du quota pour en provoquer un.
+4. **Vérifier comment Google compte réellement** : un 429 refusé consomme-t-il du quota, et la
+   remise à zéro est-elle bien à minuit Pacifique ? Une journée de relevé contre le tableau de
+   bord tranchera.
+
+---
+
 ## Ce que la répétition a produit
 
 | | Résultat |

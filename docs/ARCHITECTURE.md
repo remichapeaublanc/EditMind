@@ -484,6 +484,46 @@ Premiere (`routers/narrative.py`, `/sequences/import_xml`, `/sequences/{id}/expo
 d'archive, en append-only strict. Voir §6 pour l'invariant de non-régression et
 `docs/DECISIONS/0001-*.md` pour l'historique de ce choix d'architecture (« Option C »).
 
+### Vision (depuis le 2026-08-11)
+
+Décrit ce qu'il y a à l'image sur les rushes que la voix ne peut pas atteindre : **4 814 des
+6 567 rushes n'ont aucune voix identifiée**, donc aucune recherche textuelle ne les ramène.
+
+**Deux moteurs, tous deux via l'API Google, tous deux gratuits** — Gemma 4 31B pour la passe
+large (14 400 appels/jour), Gemini 3.6 Flash en contre-analyse ciblée (**20 appels/jour** : c'est
+la ressource rare du dispositif, jamais à gaspiller). Une table `vision_analyses` avec colonne
+`moteur` les fait coexister sur un même rush plutôt que s'écraser.
+
+**Sept tables** (migration 007, plus `resume` en 008 et le statut `ignore` en 009) :
+`vision_prompts`, `vision_analyses`, `vision_segments`, `vision_observations`, `vision_jobs`,
+`vision_quota`, `vision_controle`.
+
+**Un container à part**, `editmind_vision`, issu de la même image que l'application : un
+redémarrage du web n'interrompt pas une passe de plusieurs jours (éprouvé sur quatre
+redémarrages). Boucle dans `scripts/vision/worker.py`, une file et des fils **par moteur** —
+les traiter en séquence repoussait toute la contre-analyse après plusieurs jours de passe.
+
+**Trois règles issues de la campagne de mesures** (119 appels, détail dans `docs/TODO_VISION.md`) :
+1. **Horodater chaque image** `[MM:SS]` dans la requête. Sans cela, l'erreur de timecode va de
+   39 à 100 % sur les rushes longs ; avec, elle tombe à 1 %. L'instant envoyé doit être celui
+   **réellement extrait**, jamais un recalcul.
+2. **Images tirées des originaux**, réduites à 720 px au filtre Lanczos, JPEG qualité maximale.
+   La compression dégrade la lecture des petits détails ; la résolution au-delà n'apporte rien.
+   `mediaResolution: LOW` est obligatoire pour Gemma (66 tokens par image au lieu de ~260).
+3. **La liste blanche des dossards 01-78 s'applique EN SORTIE, jamais dans le prompt** : la
+   donner au modèle l'inviterait à caler une lecture hésitante sur une valeur plausible.
+   Une lecture n'est résolue vers une personne que si elle est **à la fois affirmée et
+   plausible** ; les autres alimentent la file de contre-analyse.
+
+Les images 720p sont **conservées** (`/data/vision/<file_id>/images/`, instant gravé dans le nom) :
+elles servent de vignettes dans l'interface — le monteur voit exactement ce que le modèle a vu —
+et évitent de tout ré-extraire lors d'une ré-analyse. Les réponses brutes sont archivées en JSON
+à côté : `vision_analyses.description` porte le texte intégral, ce qui rend **toute correction de
+l'analyseur rejouable sans un seul appel API** (`scripts/vision/reparse.py`).
+
+Deux pages : `/v2/vision-suivi` (avancement, quotas, battement de cœur) et `/v2/vision-resultats`
+(descriptions, vignettes, file de contre-analyse). Router `app/routers/vision.py`.
+
 ## 6. Points de vigilance hérités
 
 Trois éléments à ne jamais réintroduire par erreur lors d'un futur refactoring — chacun a
@@ -635,9 +675,10 @@ clusters.
   `files.transcript_preview` (page `transcribe_search`) — pas de recherche sémantique, pas de
   filtres croisés personne/date/lieu/note narrative. C'est le Chantier 4 du plan de refonte
   (`audit_archive/3_PLAN_REFONTE_EDITMIND.md`), voir `docs/TODO.md` pour le détail.
-- **Le module vision** — reconnaissance faciale/plaques sur les rushes muets. Rien n'existe,
-  ni dans l'ancien projet ni ici ; explicitement hors de l'enveloppe budgétaire du plan de
-  refonte (Chantier 7, à traiter comme un projet à part).
+- **La reconnaissance faciale** — dernière des trois fonctions vision voulues, et la seule qui
+  n'existe pas. Elle ne devra jamais rattacher automatiquement : c'est un indice de plus pour
+  l'opérateur, pas une identification. La **description visuelle** et la **lecture des numéros**,
+  elles, existent depuis le 2026-08-11 (voir §5.4 ci-dessous).
 
 ### Dette connue, sciemment reportée (pas un oubli)
 
