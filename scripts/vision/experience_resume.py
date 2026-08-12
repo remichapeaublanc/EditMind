@@ -68,6 +68,71 @@ MODELE = MODELES[MOTEUR]
 # L'ajout FINAL à l'invite v1 pour former la v2. Séparé par deux sauts de ligne.
 # Leur dire AVANT tout timecode, et « sans rien retirer du détail » : on veut
 # savoir si le résumé s'ajoute, pas s'il remplace la description détaillée.
+SUFFIXE = "v2"        # remplace par --suffixe
+INVITE_MODELE = None   # gabarit complet de --invite-complete, s'il est fourni
+
+
+def rendre_gabarit(gabarit: str, file_id: int, host) -> str:
+    """Rend un gabarit d'invite COMPLET, champs de la video substitues.
+
+    Contrairement a --consigne qui ne remplace que le bloc « CE QUE J'ATTENDS »,
+    ce mode remplace la totalite du prompt : contexte de l'evenement compris.
+    C'est ce qu'il faut pour tester un allegement d'ensemble, ou le contexte lui
+    meme est suspecte de fournir au modele le vocabulaire qu'il hallucine.
+
+    Les champs disponibles sont ceux que la production injecte deja :
+    {camera} {camera_type} {date_reelle} {heure_reelle} {phase} {duree_s}
+    """
+    from zoneinfo import ZoneInfo
+    from bench_description import CAMERAS, phase_evenement
+    with get_db(host) as conn:
+        r = conn.execute(
+            """SELECT f.filename, f.camera, f.duration_s, f.shoot_date,
+                      ftr.wall_clock_start
+               FROM files f
+               LEFT JOIN file_timing_resolved ftr ON ftr.file_id = f.id
+               WHERE f.id = %s""", (file_id,)).fetchone()
+    camera = r["camera"] or "inconnue"
+    date_reelle = r["shoot_date"] or ""
+    heure_reelle = ""
+    if r["wall_clock_start"] is not None:
+        paris = r["wall_clock_start"].astimezone(ZoneInfo("Europe/Paris"))
+        date_reelle = date_reelle or paris.strftime("%Y-%m-%d")
+        heure_reelle = paris.strftime("%H:%M")
+    return gabarit.format(
+        camera=camera,
+        camera_type=CAMERAS.get(camera, "type de prise de vue non précisé"),
+        date_reelle=date_reelle, heure_reelle=heure_reelle,
+        phase=phase_evenement(str(date_reelle) if date_reelle else None),
+        duree_s=r["duration_s"])
+
+
+CONSIGNE_REMPLACEE = None  # texte de --consigne, s'il est fourni
+
+
+def construire_v2(invite: str, file_id: int = None, host=None) -> str:
+    """L'invite de la variante testee.
+
+    Deux facons de la fabriquer, et elles ne mesurent pas la meme chose :
+      - par defaut, on AJOUTE un paragraphe a la fin de l'invite de production ;
+      - avec --consigne, on REMPLACE le bloc « CE QUE J'ATTENDS » par un autre.
+
+    Le remplacement laisse intacts le CONTEXTE de l'evenement et les metadonnees
+    du rush : une seule variable change, la consigne elle-meme. C'est ce qu'il
+    faut pour departager une consigne lourde d'une consigne legere sans que le
+    reste du prompt vienne brouiller la comparaison.
+    """
+    if INVITE_MODELE is not None:
+        return rendre_gabarit(INVITE_MODELE, file_id, host)
+    if CONSIGNE_REMPLACEE is None:
+        return invite + "\n\n" + PARAGRAPHE
+    marqueur = "CE QUE J'ATTENDS"
+    coupe = invite.find(marqueur)
+    if coupe == -1:
+        raise RuntimeError("bloc « CE QUE J'ATTENDS » introuvable dans l'invite")
+    return invite[:coupe] + CONSIGNE_REMPLACEE.strip() + "\n"
+
+
 PARAGRAPHE = (
     "Commence ta réponse par une phrase de synthèse qui dit, en une ou deux "
     "phrases, ce que montre l'ensemble de la vidéo : le lieu, ce qui s'y passe, "
@@ -176,7 +241,7 @@ def _archiver(file_id: int, invite: str, reponse: dict, texte: str) -> None:
     dossier = DOSSIER_VISION / "_experience_resume"
     dossier.mkdir(parents=True, exist_ok=True)
     tampon = datetime.now().astimezone().strftime("%Y%m%d-%H%M%S")
-    base = dossier / f"{file_id}__v2__{tampon}"
+    base = dossier / f"{file_id}__{SUFFIXE}__{tampon}"
     json.dump({"file_id": file_id, "invite": invite, "reponse_api": reponse},
               open(f"{base}.json", "w"), ensure_ascii=False, indent=2)
     if texte:
@@ -188,11 +253,40 @@ def main(argv=None) -> int:
                                 formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("--limite", type=int, default=20,
                    help="nombre de rushes à traiter, répartis sur la plage de durées")
+    p.add_argument("--consigne", default=None,
+                   help="fichier de consigne qui REMPLACE le bloc « CE QUE J'ATTENDS » "
+                        "au lieu d'ajouter un paragraphe a la fin. Sert a tester une "
+                        "consigne allegee sans toucher au CONTEXTE ni aux metadonnees "
+                        "du rush : une seule variable change.")
+    p.add_argument("--invite-complete", default=None,
+                   help="gabarit remplacant la TOTALITE du prompt (contexte compris). "
+                        "Champs substitues : {camera} {camera_type} {date_reelle} "
+                        "{heure_reelle} {phase} {duree_s}.")
+    p.add_argument("--file-ids", nargs="*", type=int, default=None,
+                   help="restreindre a ces rushes au lieu d'un echantillon par duree")
+    p.add_argument("--suffixe", default="v2",
+                   help="marqueur dans le nom des fichiers d'archive (defaut : v2)")
     p.add_argument("--a-blanc", action="store_true",
                    help="montre l'échantillon retenu et l'invite v2, sans aucun appel")
     p.add_argument("--host", default=None,
                    help="hôte PostgreSQL (sinon PG_HOST de l'environnement)")
     a = p.parse_args(argv)
+
+    global SUFFIXE, CONSIGNE_REMPLACEE, INVITE_MODELE
+    SUFFIXE = a.suffixe
+    if a.invite_complete:
+        chemin = (a.invite_complete if os.path.isabs(a.invite_complete)
+                  else os.path.join(_ICI, a.invite_complete))
+        if not os.path.exists(chemin):
+            sys.exit(f"gabarit introuvable : {chemin}")
+        INVITE_MODELE = open(chemin, encoding="utf-8").read()
+        print(f"invite COMPLÈTE remplacée par : {chemin}")
+    if a.consigne:
+        chemin = a.consigne if os.path.isabs(a.consigne) else os.path.join(_ICI, a.consigne)
+        if not os.path.exists(chemin):
+            sys.exit(f"consigne introuvable : {chemin}")
+        CONSIGNE_REMPLACEE = open(chemin, encoding="utf-8").read()
+        print(f"consigne remplacée par : {chemin}")
 
     with get_db(a.host) as conn:
         lignes = conn.execute(SQL_RUSHES, (MOTEUR,)).fetchall()
@@ -204,7 +298,18 @@ def main(argv=None) -> int:
         images = _images_du_rush(r["file_id"])
         if images:
             candidats.append({"ligne": r, "images": images})
-    selection = _etaler(candidats, a.limite)
+    # --file-ids prime sur l'échantillonnage par durée : quand on cherche à
+    # départager des prompts sur la LECTURE DES NUMÉROS, un échantillon étalé
+    # sur les durées est du gaspillage — quatorze des vingt rushes n'en portent
+    # aucun. On vise alors directement ceux qui en ont montré.
+    if a.file_ids:
+        voulus = set(a.file_ids)
+        selection = [c for c in candidats if c["ligne"]["file_id"] in voulus]
+        manquants = voulus - {c["ligne"]["file_id"] for c in selection}
+        if manquants:
+            print(f"⚠ sans images sur disque, ignorés : {sorted(manquants)}")
+    else:
+        selection = _etaler(candidats, a.limite)
 
     if a.a_blanc:
         print(f"{len(candidats)} rushes avec images sur disque ; "
@@ -217,7 +322,7 @@ def main(argv=None) -> int:
             prep = preparer(conn, {"file_id": selection[0]["ligne"]["file_id"],
                                    "moteur": MOTEUR})
         print("\n── INVITE v2 (v1 + paragraphe final) ──")
-        print(prep["invite"] + "\n\n" + PARAGRAPHE)
+        print(construire_v2(prep["invite"], selection[0]["ligne"]["file_id"], a.host))
         return 0
 
     api_key = os.environ.get("GOOGLE_API_KEY", "").strip()
@@ -234,7 +339,7 @@ def main(argv=None) -> int:
         try:
             with get_db(a.host) as conn:
                 prep = preparer(conn, {"file_id": file_id, "moteur": MOTEUR})
-            invite_v2 = prep["invite"] + "\n\n" + PARAGRAPHE
+            invite_v2 = construire_v2(prep["invite"], file_id, a.host)
 
             debit.attendre(len(c["images"]))
             parties, _ = _parties({"images": c["images"], "invite": invite_v2})

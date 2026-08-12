@@ -503,6 +503,36 @@ redémarrage du web n'interrompt pas une passe de plusieurs jours (éprouvé sur
 redémarrages). Boucle dans `scripts/vision/worker.py`, une file et des fils **par moteur** —
 les traiter en séquence repoussait toute la contre-analyse après plusieurs jours de passe.
 
+**Réglage de la contre-analyse Gemini — établi le 2026-08-12, à ne pas défaire.**
+C'est la meilleure description obtenue tous modèles et tous réglages confondus depuis le début du
+projet. Trois paramètres, et les trois comptent :
+
+1. **`mediaResolution: MEDIA_RESOLUTION_HIGH`** — 264 jetons par image au lieu de 66. Le réglage
+   `LOW` avait été retenu pour Gemma, dont le plafond de 16 000 jetons/minute l'impose ; l'avoir
+   laissé s'appliquer à Gemini (125 000 jetons/minute) bridait sa seule force. Mesuré sur un même
+   rush : 3 498 jetons vidéo en `LOW` contre 13 992 en `HIGH`, et le passage de « une plaque
+   illisible » à la lecture exacte `EB 481 ZZ`, plus une rangée de huit dossards en arrière-plan
+   (77, 46, 23, 63, 02, 52, puis 26 et 19 signalés incertains) qu'aucun réglage n'avait vue.
+2. **Un prompt OUVERT, sans contexte de course** (`prompt_gemini_ouvert.txt`). Le prompt dirigé
+   qui demandait de « relever tout ce qui est écrit » produisait des marques plausibles mais
+   absentes de l'image (O'NEAL, EXAN, TRIUMPH) : armer le modèle d'un vocabulaire de moto revient
+   à lui fournir de quoi halluciner dans le domaine. Un test antérieur sans aucun contexte avait
+   d'ailleurs reconnu une Ducati Desert-X, que la version dirigée ne voyait plus.
+3. **La vidéo native**, pas les images extraites — c'est ce qui donne à Gemini une matière
+   différente de celle de Gemma, sans quoi sa contre-analyse ne peut que répéter.
+
+**Trois règles de débit, apprises à nos dépens le 2026-08-12 :**
+- **Jamais plus d'une requête par minute** vers Gemini.
+- **`video_metadata.fps` calculé pour tenir sous 125 000 jetons par requête.** À 264 jetons par
+  image et une image par seconde, un rush de 5 min consomme 81 000 jetons — les deux tiers du
+  budget d'une minute — et un rush de 35 min en demanderait 556 000, structurellement impossible.
+  Les 47 rushes du corpus dépassant le quart d'heure ne peuvent passer qu'à cadence réduite.
+- **Tout appel Gemini, d'où qu'il vienne, doit passer par le compteur partagé `vision_quota`.**
+  Le dépassement du 2026-08-12 (22 appels pour 20 autorisés) vient de scripts d'expérience qui
+  appelaient l'API sans s'y déclarer : le compteur affichait 12 pendant que le vrai total montait
+  à 22. Le RPD se remet à zéro **à minuit heure du Pacifique** (réinitialisation fixe, vérifiée
+  dans la documentation Google), et les requêtes refusées en 429 ne semblent PAS y être comptées.
+
 **Trois règles issues de la campagne de mesures** (119 appels, détail dans `docs/TODO_VISION.md`) :
 1. **Horodater chaque image** `[MM:SS]` dans la requête. Sans cela, l'erreur de timecode va de
    39 à 100 % sur les rushes longs ; avec, elle tombe à 1 %. L'instant envoyé doit être celui

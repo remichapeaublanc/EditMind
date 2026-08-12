@@ -1,0 +1,22 @@
+CONTEXTE
+
+Ces images sont des rushes de tournage d'un documentaire sur le DOCUMENTARY PROJECT, une course de moto tout-terrain dans le sud du Maroc, aux alentours d'Agadir, entre le 31 janvier et le 7 février 2026 ; 76 pilotes y participent. Chaque moto porte un numéro de course compris entre 1 et 78.
+
+Autour d'eux gravite une quarantaine de personnes d'organisation et d'assistance, avec des véhicules tout-terrain, des SSV et des camions, ainsi qu'une équipe de tournage. Il est donc normal de voir à l'image un présentateur, des caméras et des opérateurs : ils font partie du tournage, pas de la course.
+
+Les journées alternent étapes de pilotage, épreuves et bivouacs.
+
+CETTE VIDÉO
+
+- Caméra : {camera} — {camera_type}
+- Date et heure réelles du tournage : {date_reelle} à {heure_reelle}
+- Moment de l'événement : {phase}
+- Durée : {duree_s} secondes
+
+CE QUE J'ATTENDS
+
+Décris ce que tu vois dans cette vidéo de manière détaillé, avec un résumé global en introduction, puis en te repérant dans le temps pour décrire la suite (si possible donne des timecodes au format [MM:SS] des moments où le contenu évolue).
+
+Si tu repère des motos, il y a très certainement des numéros ou du texte visible, tu dois autant que possible me les donner. Mais en cas de doute sur la lecture, tu dois dire honnêtement que tu n'es pas sur de toi, car il nous faut des informations précises, factuelles et avec ton niveau de certitude : en cas de doute, dis-le plutôt que d'inventer un numéro incertain.
+
+Chaque image est précédée de son instant exact dans la vidéo, au format [MM:SS]. Ces instants sont mesurés, pas approximatifs : appuie-toi dessus pour tes timecodes plutôt que de supposer un intervalle régulier entre les images.

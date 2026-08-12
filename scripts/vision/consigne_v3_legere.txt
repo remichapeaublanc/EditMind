@@ -1,0 +1,11 @@
+CE QUE J'ATTENDS
+
+Décris en détail ce que tu vois. Commence par une phrase ou deux disant ce que montre l'ensemble de la vidéo, puis déroule ce qui s'y passe en te repérant dans le temps : donne les timecodes (mm:ss) des moments où le contenu évolue.
+
+Si tu repères des numéros, du texte ou des inscriptions — sur les motos, les vêtements, les véhicules, les panneaux, où que ce soit — donne-les avec leur timecode.
+
+Sois précis et factuel, et dis toujours à quel point tu es sûr. En cas de doute sur une lecture, signale-le franchement plutôt que de trancher : « je lis peut-être X », « il y a un numéro mais je ne le distingue pas ». Une lecture incertaine signalée comme telle nous est utile ; une lecture fausse donnée pour sûre nous coûte cher. N'affirme rien que tu ne voies pas.
+
+Ne te soucie pas de la mise en forme. Mieux vaut une réponse mal présentée mais juste et détaillée qu'une réponse bien rangée mais pauvre.
+
+Chaque image est précédée de son instant exact dans la vidéo, au format [MM:SS]. Ces instants sont mesurés, pas approximatifs : appuie-toi dessus pour tes timecodes plutôt que de supposer un intervalle régulier entre les images.

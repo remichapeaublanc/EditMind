@@ -44,6 +44,7 @@ sys.path.insert(0, _ICI)
 
 from editmind_client import get_db  # noqa: E402  (règle n°1 du projet)
 from bench_description import (MODELES, televerser, appeler,  # noqa: E402
+                               attendre_creneau,
                                texte_reponse)  # réutilisés, jamais recopiés
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -51,7 +52,14 @@ from bench_description import (MODELES, televerser, appeler,  # noqa: E402
 # ─────────────────────────────────────────────────────────────────────────────
 
 MODELE = "gemini-3.6-flash"   # le seul moteur de cette expérience
-PROMPT_CHEMIN = os.path.join(_ICI, "prompt_gemini_specialise.txt")
+# Deux prompts existent, et le choix compte plus que le proxy :
+#   - `prompt_gemini_specialise.txt` : très directif, demande de relever TOUT ce
+#     qui est écrit. Il donne beaucoup de matière mais invite le modèle à remplir
+#     une liste — d'où des marques plausibles mais absentes de l'image (O'NEAL,
+#     EXAN, TRIUMPH), constatées par Rémi sur les rushes 1480 et 1238.
+#   - `prompt_gemini_ouvert.txt` : léger, sans aucun contexte de course de moto,
+#     pour ne pas armer le modèle d'un vocabulaire qu'il pourrait halluciner.
+PROMPT_DEFAUT = "prompt_gemini_specialise.txt"
 
 # Les archives vivent sous le dossier de données du module vision, mais dans un
 # sous-dossier séparé : pas question de les laisser se mêler aux analyses de
@@ -96,12 +104,17 @@ def cle_api() -> str:
     return valeur
 
 
+NOM_PROMPT = PROMPT_DEFAUT      # remplacé par --prompt
+BUDGET = "MEDIA_RESOLUTION_LOW"  # remplacé par --budget
+
+
 def charger_invite() -> str:
     # Lu au démarrage, une fois : c'est la matière textuelle de l'expérience,
     # on ne la recopie pas dans ce code pour qu'il n'y ait qu'une source de vérité.
-    if not os.path.exists(PROMPT_CHEMIN):
-        sys.exit(f"prompt spécialisé absent : {PROMPT_CHEMIN}")
-    return open(PROMPT_CHEMIN, encoding="utf-8").read()
+    chemin = os.path.join(_ICI, NOM_PROMPT)
+    if not os.path.exists(chemin):
+        sys.exit(f"prompt absent : {chemin}")
+    return open(chemin, encoding="utf-8").read()
 
 
 def recuperer_rush(file_id: int) -> dict:
@@ -269,7 +282,18 @@ def traiter(file_id: int, infos: dict, branche: str, invite: str, api_key: str,
     parties = [{"file_data": {"mime_type": fichier["mimeType"],
                               "file_uri": fichier["uri"]}},
                {"text": invite}]
-    reponse, duree_appel = appeler(MODELES[MODELE], parties, api_key)
+    # Attendre son créneau AVANT de partir. En MEDIA_RESOLUTION_HIGH une vidéo de
+    # cinq minutes pèse 81 000 jetons — les deux tiers du budget d'une minute :
+    # quatre envois en rafale dépassent le plafond et récoltent des 429. Le
+    # limiteur de `bench_description` tient déjà la fenêtre glissante, on s'en sert.
+    # L'estimation (264 jetons par image, 1 image/s) vient de la mesure réelle :
+    # 13 992 jetons pour 52,8 s, 81 048 pour 307 s.
+    attendre_creneau(MODELES[MODELE],
+                     int(infos["duree_s"] * (264 if BUDGET.endswith("HIGH") else 66)) + 2000)
+    reponse, duree_appel = appeler(MODELES[MODELE], parties, api_key, BUDGET)
+    MODELES[MODELE].horodatages.append(
+        (time.time(),
+         (reponse or {}).get("usageMetadata", {}).get("totalTokenCount", 0)))
 
     # ─ archivage : preuve brute (json) + texte lisible seul (txt)
     texte = texte_reponse(reponse) or ""
@@ -279,6 +303,10 @@ def traiter(file_id: int, infos: dict, branche: str, invite: str, api_key: str,
         "file_id": file_id, "branche": branche, "camera_source": infos["filename"],
         "source_video": chemin, "qp": qp, "taille_source_octets": taille,
         "duree_encodage_s": round(encodage, 1), "duree_appel_s": round(duree_appel, 1),
+        # Le nom du prompt et le budget d'image sont les DEUX variables qui ont
+        # le plus pesé sur les résultats : sans eux dans l'archive, deux séries
+        # d'essais deviennent impossibles à départager après coup.
+        "prompt_fichier": NOM_PROMPT, "budget_image": BUDGET,
         "invite": invite, "reponse_api": reponse,
     }, open(base + ".json", "w"), ensure_ascii=False, indent=2)
     if texte:
@@ -322,11 +350,26 @@ def main(argv=None) -> int:
                    help="branches à exécuter (a = l'existant, gratuit, jamais lancé ici)")
     p.add_argument("--a-blanc", action="store_true",
                    help="montre ce qui serait fait sans encoder ni appeler l'API")
+    p.add_argument("--prompt", default=PROMPT_DEFAUT,
+                   help="fichier de prompt dans scripts/vision/ "
+                        "(defaut : prompt_gemini_specialise.txt)")
+    p.add_argument("--budget", default="low", choices=["low", "medium", "high"],
+                   help="detail par image envoye au modele. LOW = 66 jetons par "
+                        "image : c'est le reglage de Gemma, impose par son plafond "
+                        "de 16 000 jetons/minute. Gemini en accepte 250 000 et n'a "
+                        "que 20 requetes/jour — le brider a LOW gaspille sa seule "
+                        "force. Mesure : 3 498 jetons video pour 52,8 s, soit "
+                        "exactement 1 image/s a 66 jetons.")
     p.add_argument("--max-appels", type=int, default=10,
                    help="plafond d'appels API pour cette exécution (quota 20/jour)")
     a = p.parse_args(argv)
 
+    global NOM_PROMPT, BUDGET
+    NOM_PROMPT = a.prompt
+    BUDGET = f"MEDIA_RESOLUTION_{a.budget.upper()}"
+
     invite = charger_invite()
+    print(f"prompt : {NOM_PROMPT}   |   détail par image : {BUDGET}")
 
     rushes = []
     for fid in a.file_ids:

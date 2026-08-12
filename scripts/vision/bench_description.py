@@ -224,7 +224,13 @@ class Modele:
 
 
 MODELES = {
-    "gemini-3.6-flash": Modele("gemini-3.6-flash", "gemini", rpm=5, rpd=20, tpm=250_000),
+    # tpm corrigé de 250 000 à 125 000 le 2026-08-12 : le tableau de bord Google
+    # affiche « 81k/125K TPM ». La valeur trop haute a fait envoyer quatre vidéos
+    # en rafale (~143 000 jetons en moins d'une minute) et provoqué des 429 —
+    # attribués à tort au plafond journalier, alors que celui-ci indiquait 2/20.
+    # À 264 jetons par image en MEDIA_RESOLUTION_HIGH, une vidéo de 5 minutes
+    # consomme 81 000 jetons : les deux tiers du budget d'une minute, à elle seule.
+    "gemini-3.6-flash": Modele("gemini-3.6-flash", "gemini", rpm=5, rpd=20, tpm=125_000),
     "gemini-3.5-flash-lite": Modele("gemini-3.5-flash-lite", "gemini", rpm=15, rpd=500, tpm=250_000),
     "gemma-4-31b-it": Modele("gemma-4-31b-it", "gemma", rpm=30, rpd=14_400, tpm=16_000),
 }

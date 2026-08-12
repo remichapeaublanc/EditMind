@@ -455,3 +455,70 @@ Rémi (« une aide, pas une vérité ») à tenir fermement.
 **2026-08-11** — Ouverture du chantier. État des lieux chiffré en base, archéologie des
 tentatives précédentes (perdues avec le Mac vendu), Phase 0 clôturée sur décision de Rémi. Plan en
 quatre phases arrêté, priorité donnée à la description visuelle.
+
+---
+
+## RÉGLAGES DE PRODUCTION VALIDÉS LE 2026-08-12 (soir)
+
+### Gemma — prompt v5, validé par Rémi
+
+Fichier : `scripts/vision/prompt_v5_complet.txt`. Gabarit complet (contexte + métadonnées du rush
++ consigne), champs substitués par rush : `{camera} {camera_type} {date_reelle} {heure_reelle}
+{phase} {duree_s}`.
+
+Ce qui a été retiré du prompt de production précédent, sans perte mesurée : le déroulé jour par
+jour de l'événement, la liste des dix marques de motos, les quatre catégories de cylindrée, la
+mention de fiabilité de l'heure, et la phrase « ces informations sont vérifiées ». 470 mots → 300.
+
+**La phrase qui fait la différence**, et elle est de Rémi :
+
+> « Si tu repère des motos, il y a très certainement des numéros ou du texte visible, tu dois
+> autant que possible me les donner. »
+
+Mesuré sur 6 rushes dont la vérité terrain est vérifiée à l'œil, **deux tirages par condition** :
+
+| | numéros réels trouvés (union de 2 tirages) | valeurs inventées |
+|---|---|---|
+| v4 (« tu peux me les donner ») | 5 / 7 | 0 |
+| **v5 (« il y a très certainement… tu dois »)** | **7 / 7** | **0** |
+
+Le gain n'est pas du bruit : sur `VID_20260201_075154.mp4`, v4 ne voyait jamais le 21 sur deux
+tirages, v5 le trouve dans les deux.
+
+**Pourquoi cette formulation n'induit PAS d'hallucination**, alors que le prompt Gemini spécialisé
+en produisait (O'NEAL, EXAN, TRIUMPH sur des rushes qui n'en portaient pas) : elle est
+**conditionnée à la présence de motos** (« si tu repères des motos »). Elle n'amorce pas dans le
+vide. Le prompt Gemini, lui, demandait de tout relever sans condition — d'où des marques
+plausibles fabriquées. La nuance est fine et elle est décisive : **conditionner l'attente, ne
+jamais la poser d'emblée.**
+
+### Le bruit entre deux exécutions identiques — à connaître avant toute comparaison
+
+Deux exécutions du MÊME prompt, sur les MÊMES images, avec le MÊME modèle, ont donné
+**5 numéros puis 3**. L'écart entre deux tirages identiques est donc **plus grand que l'écart
+mesuré entre deux prompts différents**. Toute comparaison de prompts sur un seul tirage mesure
+du hasard. Règle : **au moins deux tirages par condition avant de conclure quoi que ce soit sur
+la lecture des numéros.**
+
+### Deux passes et union des lectures — documenté, mis de côté
+
+L'union de trois tirages retrouvait les 6 numéros du corpus de test alors qu'aucun tirage seul
+n'en avait plus de 5. Deux passes avec union des lectures augmenteraient donc mécaniquement la
+détection, qui est la priorité n°1 du produit.
+
+**Écarté pour l'instant** (décision de Rémi, 2026-08-12) : le budget est de 5 jours pour traiter
+les 6 567 rushes, et une seconde passe doublerait le temps. Restreindre la seconde passe aux
+rushes où la première a vu un numéro ne garantit rien — un rush dont la première passe n'a rien
+vu est justement celui où une seconde passe aurait de la valeur.
+
+**Mais le parallélisme change ce calcul.** Débit observé : 68 rushes/h, soit un rush toutes les
+53 s, alors qu'un appel Gemma dure 41,6 s en moyenne — le goulot est le **fil consommateur
+unique**, pas le quota. Le plafond réel est le TPM : 64 images × 66 jetons + marge ≈ 5 700 jetons
+par requête, soit **2,8 requêtes par minute sous les 16 000 jetons/minute**, soit ~168 rushes/h.
+Il y a donc de la marge pour **deux fils consommateurs Gemma**, ce qui approcherait le plafond
+TPM et doublerait le débit — rendant deux passes réalisables dans le même budget de 5 jours.
+
+Reste la question de la fusion, non tranchée : deux analyses du même rush avec le même moteur et
+la même version de prompt violeraient la contrainte `UNIQUE (file_id, moteur, prompt_version)`.
+Deux pistes : suffixer la version (`v5-passe1`, `v5-passe2`) et fusionner les observations à la
+lecture, ou garder les deux descriptions et n'unir que les `vision_observations`.
