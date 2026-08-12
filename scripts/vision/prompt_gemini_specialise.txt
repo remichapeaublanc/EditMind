@@ -1,0 +1,35 @@
+CONTEXTE
+
+Cette vidéo est un rush de tournage d'un documentaire sur le Documentary Project, une course de moto tout-terrain disputée dans le sud du Maroc, aux alentours d'Agadir, entre le 23 janvier et le 8 février 2026.
+
+79 pilotes y participent. Chaque moto porte un numéro de course peint ou collé, et conserve par ailleurs sa plaque d'immatriculation d'origine. Ce sont majoritairement des trails d'aventure équipés pour l'autonomie (Suzuki, BMW, Yamaha, Kove, KTM, CF Moto, Triumph, Aprilia, Honda, Voge).
+
+Autour des pilotes gravite une quarantaine de personnes d'organisation et d'assistance, avec des véhicules tout-terrain, des SSV et des camions, ainsi qu'une équipe de tournage. Des véhicules et des motos étrangers à la course peuvent apparaître à l'image : ils portent leurs propres numéros ou plaques, qui n'ont rien à voir avec l'épreuve.
+
+CE QUE J'ATTENDS DE TOI
+
+Une autre analyse a déjà décrit le déroulé général de cette vidéo. Ne le refais pas : ne raconte pas la scène, ne décris pas le paysage, ne résume pas l'action.
+
+Ta tâche est exclusivement la LECTURE DES DÉTAILS FINS. Passe la vidéo au peigne fin et relève tout ce qui est écrit ou chiffré :
+
+1. Les numéros de course sur les motos (sur la plaque avant, les flancs, le casque, la combinaison).
+2. Les plaques d'immatriculation, avec leur pays si tu peux le déterminer.
+3. Tout texte lisible : marque et modèle de moto, nom ou prénom sur une combinaison, inscription sur un maillot, un sac, un camion, un panneau, un drapeau, un dossard.
+4. Tout autre détail chiffré ou écrit qui pourrait servir à identifier une personne, une machine ou un lieu.
+
+COMMENT RÉPONDRE
+
+Une ligne par lecture, dans l'ordre chronologique, sous cette forme :
+
+[MM:SS] type — valeur — certitude — où c'est écrit
+
+où `type` vaut : numéro de course, plaque, inscription, ou autre ;
+et `certitude` vaut : certain, probable, ou incertain.
+
+Prends le temps de revenir sur un détail quand il réapparaît plus tard sous un meilleur angle : un numéro illisible au premier passage devient parfois évident ensuite. Dans ce cas, donne le timecode où il est le mieux lisible.
+
+DEUX RÈGLES ABSOLUES
+
+N'invente jamais. Si tu ne parviens pas à lire un caractère, écris ce que tu vois avec un point d'interrogation à la place du caractère manquant (par exemple « 7? ») plutôt que de compléter par une valeur vraisemblable.
+
+Sois franc sur ton incertitude. Une lecture marquée « incertain » a de la valeur pour nous ; une lecture fausse présentée comme certaine nous coûte cher. Si tu ne relèves rien de lisible dans cette vidéo, dis-le simplement.

@@ -600,6 +600,10 @@ def producteur(cfg: Controle, moteur: str) -> None:
                 cfg.retirer_en_cours(job["id"])
                 journal("ignoré", job["id"], f"durée {info['duree_s']:.2f}s < 1s")
                 continue
+            # Un jumeau déjà analysé ? On recopie au lieu de rappeler le modèle.
+            if recopier_du_jumeau(cfg.host, job, info):
+                cfg.retirer_en_cours(job["id"])
+                continue
             lot, mode = extraire(info["chemin"], info["n_attendu"], info["duree_s"],
                                  str(DOSSIER_VISION / str(info["file_id"]) / "images"))
             if cfg.arret.is_set():       # on ne met pas en file ce qu'on n'enverra pas
@@ -611,6 +615,83 @@ def producteur(cfg: Controle, moteur: str) -> None:
         except Exception as e:
             echouer_job(cfg.host, job, moteur, str(e))
             cfg.retirer_en_cours(job["id"])
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# Jumeaux : recopier plutôt que rappeler le modèle
+# ─────────────────────────────────────────────────────────────────────────────
+
+SQL_JUMEAU = """
+SELECT a.id, a.file_id
+FROM vision_analyses a
+JOIN files jumeau ON jumeau.id = a.file_id
+JOIN files moi    ON moi.id = %s
+WHERE a.moteur = %s AND a.prompt_version = %s
+  AND jumeau.id <> moi.id
+  AND jumeau.filename = moi.filename
+  AND jumeau.file_size_bytes IS NOT NULL
+  AND jumeau.file_size_bytes = moi.file_size_bytes
+ORDER BY a.id
+LIMIT 1
+"""
+
+
+def recopier_du_jumeau(host, job: dict, info: dict) -> bool:
+    """Si un fichier identique a déjà été analysé, recopie son analyse.
+
+    Le corpus contient 1 907 copies redondantes réparties en 500 groupes (mesuré),
+    soit près de 29 % des rushes : `IMG_9958.MOV` existe par exemple en trois
+    exemplaires identiques au bit près. Les analyser trois fois coûterait plus
+    d'une journée sur les quatre de la passe complète, pour un texte identique.
+
+    On ne peut pas supprimer ces doublons du corpus — d'autres modules
+    d'EditMind référencent leurs `files.id`. On évite donc seulement de payer le
+    traitement deux fois : **même nom de fichier ET même taille en octets** est
+    un indice suffisamment fort, et `vision_analyses.copie_de` garde la trace du
+    jumeau pour qu'une recopie ne puisse jamais passer pour une analyse réelle.
+
+    Rend True si la recopie a eu lieu (le job est alors terminé).
+    """
+    with get_db(host) as conn:
+        jumeau = conn.execute(SQL_JUMEAU, (info["file_id"], info["moteur"],
+                                           info["prompt_version"])).fetchone()
+        if not jumeau:
+            return False
+
+        nouvelle = conn.execute(
+            """INSERT INTO vision_analyses
+                 (file_id, moteur, prompt_version, description, resume, n_images,
+                  source_images, tokens_entree, tokens_sortie, tokens_pensee,
+                  duree_appel_s, chemin_json, copie_de)
+               SELECT %s, moteur, prompt_version, description, resume, n_images,
+                      source_images, 0, 0, 0, 0, chemin_json, file_id
+               FROM vision_analyses WHERE id = %s
+               RETURNING id""",
+            (info["file_id"], jumeau["id"])).fetchone()
+
+        # Segments et observations sont entièrement dérivés du texte : les
+        # recopier tels quels donne exactement ce qu'une analyse aurait produit.
+        conn.execute(
+            "INSERT INTO vision_segments (analyse_id, file_id, t_debut_s, t_fin_s, texte) "
+            "SELECT %s, %s, t_debut_s, t_fin_s, texte FROM vision_segments "
+            "WHERE analyse_id = %s",
+            (nouvelle["id"], info["file_id"], jumeau["id"]))
+        conn.execute(
+            "INSERT INTO vision_observations (analyse_id, file_id, type, valeur, "
+            "        certitude, t_debut_s, person_id, plausible) "
+            "SELECT %s, %s, type, valeur, certitude, t_debut_s, person_id, plausible "
+            "FROM vision_observations WHERE analyse_id = %s",
+            (nouvelle["id"], info["file_id"], jumeau["id"]))
+
+        conn.execute("UPDATE files SET vision_status='fait' WHERE id=%s",
+                     (info["file_id"],))
+        conn.execute("UPDATE vision_jobs SET statut='fait', fin_le=NOW() WHERE id=%s",
+                     (job["id"],))
+
+    journal("recopié d'un jumeau", job["id"],
+            f"fichier {info['file_id']} ← {jumeau['file_id']}",
+            "(même nom, même taille — aucun appel au modèle)")
+    return True
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -816,14 +897,23 @@ def consommer_un(cfg: Controle, item: dict) -> bool:
         return False
 
     if code != 200:
-        # Tout AUTRE échec sort immédiatement. Pour Gemini (20 appels/jour), on
-        # échoue du premier coup : il ne doit pas handicaper la file pendant
-        # qu'une réponse ratée s'éterniserait. Pour Gemma (14 400 appels/jour),
-        # on garde la reprise exponentielle.
-        definitif = moteur != MOTEUR_GEMMA
+        # Deux natures d'échec, deux traitements.
+        #
+        # 5xx (et erreur réseau, code 0) : le modèle est surchargé ou injoignable,
+        # le rush n'y est pour rien — « HTTP 503, high demand » a frappé les deux
+        # rushes les plus longs du lot de vérification. Au prochain passage il
+        # sera probablement traité correctement : on remet en file avec le report
+        # exponentiel (3 s, 9 s, 27 s, 81 s, 243 s), qui laisse le temps à la
+        # surcharge de retomber sans matraquer l'API.
+        #
+        # 4xx autre qu'un 429 : c'est la requête ou son contenu qui est en cause.
+        # Réessayer ne changerait rien, et sur les 20 appels quotidiens de Gemini
+        # ce serait du gaspillage pur : le rush sort tout de suite, avec son
+        # message réel, relançable à la main depuis l'interface.
+        passager = code == 0 or code >= 500
         echouer_job(cfg.host, {"id": item["job_id"], "file_id": item["file_id"],
                                "tentatives": item.get("tentatives", 0)},
-                    moteur, str(corps), definitif=definitif)
+                    moteur, str(corps), definitif=not passager)
         return False
 
     cfg.consecutifs_429[moteur] = 0     # une réponse est passée : le mur a bougé
