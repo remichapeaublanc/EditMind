@@ -101,6 +101,16 @@ TAILLE_VIVIER = 3
 # Délai d'expiration de l'appel (déjà posé à 240 s dans bench appeler()).
 TIMEOUT_API_S = 240
 
+# Plafond de tokens en sortie. Le banc d'essai travaille à 4 000, valeur sous
+# laquelle toute la campagne de mesures a été menée — on ne la touche pas là-bas.
+# Mais un rush de 35 minutes l'a atteinte en conditions réelles
+# (`finishReason=MAX_TOKENS`, description tronquée à 4 005 caractères) : sur les
+# 47 rushes de plus d'un quart d'heure du corpus, la troncature serait la règle,
+# et ce sont les rushes les plus riches. Sortie moyenne mesurée : 405 tokens,
+# maximum 1 364 — relever le plafond ne coûte donc rien sur l'immense majorité,
+# il évite seulement de couper les rares descriptions longues.
+MAX_TOKENS_SORTIE_WORKER = 8192
+
 DOSSIER_VISION = Path(os.environ.get("VISION_DATA", "/data/vision"))
 
 VIDEO_EXT = {".mp4", ".mov", ".mxf", ".m4v", ".mts", ".m2ts",
@@ -342,7 +352,7 @@ def appeler_une_fois(modele, parties, api_key,
     corps = {
         "contents": [{"parts": parties}],
         "generationConfig": {
-            "maxOutputTokens": MAX_TOKENS_SORTIE,
+            "maxOutputTokens": MAX_TOKENS_SORTIE_WORKER,
             # Indispensable pour Gemma (66 tokens/image au lieu de ~260) ; sans
             # effet sur la vidéo Gemini, déjà à ce budget par défaut.
             "mediaResolution": budget,
