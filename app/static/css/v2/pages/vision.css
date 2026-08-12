@@ -494,10 +494,16 @@
   font-size: var(--fs-sm);
   color: var(--text-2);
   line-height: 1.45;
+  /* Le résumé occupe toute la largeur disponible et se coupe au pixel près,
+     là où la place manque vraiment — le serveur n'impose plus de longueur.
+     `min-width: 0` est indispensable : sans lui, un élément de grille refuse
+     de se réduire sous la largeur de son contenu et la coupure n'a jamais lieu. */
+  min-width: 0;
   display: -webkit-box;
   -webkit-line-clamp: 2;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* L'icône de repli reste sous l'image ; celle-ci se retire seule si elle

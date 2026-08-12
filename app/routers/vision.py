@@ -60,7 +60,12 @@ def _paris(wall_clock_start) -> str | None:
     )
 
 
-def _apercu(description: str, max_len: int = 80) -> str:
+# 400 caractères et non 80 : la troncature VISUELLE revient à la CSS, qui la
+# fait au pixel près selon la largeur réellement disponible chez l'utilisateur
+# (`-webkit-line-clamp`). Couper à 80 côté serveur imposait la même longueur à
+# tout le monde et laissait la moitié de la ligne vide sur un écran large.
+# Le plafond ne sert plus qu'à éviter d'envoyer un pavé dans la liste.
+def _apercu(description: str, max_len: int = 400) -> str:
     """Première phrase utile de la description, en aperçu pour la liste.
 
     Les modèles ouvrent souvent par une formule de politesse (« Voici la
