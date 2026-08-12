@@ -147,8 +147,18 @@ NUMERO = re.compile(
 )
 # Nombre de dossard PRÉCÉDÉ du mot, avec le gras possible autour du chiffre :
 #   `numéro **76**`, `plaque avant numéro **09**`, `n° 76`, `**#76**`, `#09`
+#
+# Deux tolérances ajoutées après une mesure qui a failli induire en erreur :
+#   - « numéro DE COURSE 25 » — des mots peuvent s'intercaler ;
+#   - « le numéro "25" » — le chiffre est souvent entre guillemets, et pas
+#     seulement en gras.
+# Sans elles, une comparaison de prompts a montré les lectures de dossards
+# tomber de 16 à 1, alors que le modèle les avait bel et bien écrites : c'est
+# l'analyseur qui ne les voyait plus, pas le modèle qui avait cessé de lire.
+GUILLEMETS = r"[«»\"'“”‘’]*"
 DOS_PRIM = re.compile(
-    r"(?:num[ée]ros?|dossards?|n\s*[°o]\s*)\s*\**\s*(\d{1,3})(?!:)\s*\**",
+    r"(?:num[ée]ros?|dossards?|n\s*[°o]\s*)(?:\s+de\s+course)?"
+    r"\s*" + GUILLEMETS + r"\s*\**\s*(\d{1,3})(?!:)\s*\**\s*" + GUILLEMETS,
     re.IGNORECASE,
 )
 # Nombre en gras strictement (pas de ponctuation après le chiffre) : gère les
