@@ -11,6 +11,7 @@ Ne touche pas au worker (`scripts/vision/`), qui tourne en production.
 Référence schéma : migrations/007_vision_module.sql.
 """
 
+import os
 import re
 from datetime import datetime, time, timedelta
 from pathlib import Path
@@ -30,6 +31,10 @@ QUOTAS = {
     "gemma-4-31b-it": {"req_min": 30, "tokens_min": 16000, "req_jour": 14400},
     "gemini-3.6-flash": {"req_min": 5, "tokens_min": 250000, "req_jour": 20},
 }
+
+# Racine des images d'analyse conservées sur disque (cf. scripts/vision/worker.py
+# qui écrit dans <VISION_DATA>/<file_id>/images/img_{k:03d}_t{instant}s.jpg).
+VISION_DATA = Path(os.environ.get("VISION_DATA", "/data/vision"))
 
 
 def _iso(value) -> str | None:
@@ -144,6 +149,7 @@ def vision_progress():
             en_attente = comptes.get("en_attente", 0)
             en_cours = comptes.get("en_cours", 0)
             echec = comptes.get("echec", 0)
+            ignore = comptes.get("ignore", 0)
             total = fait + en_attente + en_cours + echec
             pourcentage = round(fait / total * 100, 1) if total else 0.0
             restants = en_attente + en_cours + echec
@@ -163,6 +169,7 @@ def vision_progress():
                     "en_attente": en_attente,
                     "en_cours": en_cours,
                     "echec": echec,
+                    "ignore": ignore,
                 },
                 "total": total,
                 "pourcentage": pourcentage,
@@ -176,10 +183,28 @@ def vision_progress():
                 },
             })
 
+        # --- Activité : dernière analyse écrite, dernier job commencé, en cours ---
+        activite = {
+            "derniere_analyse": _iso(
+                conn.execute(
+                    "SELECT MAX(cree_le) AS m FROM vision_analyses"
+                ).fetchone()["m"]
+            ),
+            "dernier_debut": _iso(
+                conn.execute(
+                    "SELECT MAX(debut_le) AS m FROM vision_jobs"
+                ).fetchone()["m"]
+            ),
+            "en_cours": conn.execute(
+                "SELECT COUNT(*) AS n FROM vision_jobs WHERE statut = 'en_cours'"
+            ).fetchone()["n"],
+        }
+
     return {
         "controle": controle_out,
         "debit_rushes_h": debit,
         "moteurs": moteurs_out,
+        "activite": activite,
     }
 
 
@@ -409,7 +434,7 @@ def vision_analyse(file_id: int):
             raise HTTPException(status_code=404, detail="Rush inconnu")
 
         analyses = conn.execute("""
-            SELECT id, moteur, description, n_images, source_images,
+            SELECT id, moteur, description, resume, n_images, source_images,
                    tokens_entree, tokens_sortie, duree_appel_s,
                    prompt_version, cree_le
             FROM vision_analyses WHERE file_id = ? ORDER BY id
@@ -460,6 +485,7 @@ def vision_analyse(file_id: int):
             "analyse_id": a["id"],
             "moteur": a["moteur"],
             "description": a["description"],
+            "resume": a["resume"],
             "n_images": a["n_images"],
             "source_images": a["source_images"],
             "tokens_entree": a["tokens_entree"],
@@ -497,3 +523,44 @@ def vision_json(analyse_id: int):
             status_code=404, detail=f"Fichier JSON introuvable ({path.name})"
         )
     return FileResponse(str(path), media_type="application/json", filename=path.name)
+
+
+@router.get("/vision/vignette/{file_id}")
+def vision_vignette(file_id: int, t: float | None = Query(default=None)):
+    """Image capturée la plus proche de l'instant `t` (secondes) pour un rush.
+
+    Les captures sont conservées dans <VISION_DATA>/<file_id>/images/ sous le
+    nom `img_{k:03d}_t{instant:07.2f}.jpg` (ex. `img_005_t0005.00.jpg`) —
+    l'instant en secondes est dans le nom de fichier.
+    `file_id` est un entier de chemin FastAPI (aucune traversée possible, le
+    chemin n'est jamais construit depuis une chaîne client).
+    """
+    dossier = VISION_DATA / str(file_id) / "images"
+    if not dossier.is_dir():
+        raise HTTPException(status_code=404, detail="Aucune image pour ce rush")
+
+    candidates = []
+    try:
+        for f in dossier.glob("*.jpg"):
+            m = re.search(r"_t([0-9]+(?:\.[0-9]+)?)\.jpg$", f.name)
+            if m:
+                candidates.append((float(m.group(1)), f))
+    except OSError:
+        raise HTTPException(status_code=404, detail="Impossible de lister les images")
+    if not candidates:
+        raise HTTPException(status_code=404, detail="Aucune image exploitable")
+
+    if t is None:
+        # Sans instant demandé : prise la plus ancienne (déterministe — l'ordre
+        # de glob() est arbitraire, on ne s'appuie jamais dessus).
+        _, meilleur = min(candidates, key=lambda c: c[0])
+    elif len(candidates) == 1:
+        _, meilleur = candidates[0]
+    else:
+        meilleur = min(candidates, key=lambda c: abs(c[0] - t))[1]
+
+    return FileResponse(
+        str(meilleur),
+        media_type="image/jpeg",
+        headers={"Cache-Control": "public, max-age=86400"},
+    )

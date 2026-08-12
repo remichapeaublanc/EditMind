@@ -497,3 +497,83 @@
    échoue, sans laisser de cadre vide. */
 .vs-thumb { position: relative; display: flex; align-items: center; justify-content: center; }
 .vs-thumb img { position: absolute; inset: 0; }
+
+/* ---------------------------------------------------------------------------
+   Ligne d'état "activité" (vision_suivi) : battement de cœur de la boucle.
+   Trois niveaux visuels selon l'écart depuis la dernière analyse écrite.
+   -------------------------------------------------------------------------- */
+.vs-activite-inner {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: var(--sp-3) var(--sp-4);
+  border: 1px solid var(--border);
+  border-left-width: 4px;
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.vs-activite-inner.vs-activite-ok     { border-left-color: var(--ok);     color: var(--ok); }
+.vs-activite-inner.vs-activite-warn   { border-left-color: var(--warn);   color: var(--warn); }
+.vs-activite-inner.vs-activite-danger { border-left-color: var(--danger); color: var(--danger); }
+
+.vs-activite-dot {
+  flex: 0 0 auto;
+  width: 10px;
+  height: 10px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.vs-activite-txt {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--sp-2);
+  font-size: var(--fs-sm);
+  color: var(--text);
+}
+.vs-activite-txt strong { color: var(--text); }
+
+.vs-activite-abs,
+.vs-activite-meta {
+  font-size: var(--fs-xs);
+  color: var(--text-3);
+}
+
+/* ---------------------------------------------------------------------------
+   Résumé global d'une analyse (vision_resultats), en tête du dépliage.
+   -------------------------------------------------------------------------- */
+.vs-resume {
+  padding: var(--sp-3) var(--sp-4);
+  background: var(--surface-3);
+  border-left: 3px solid var(--m-vision);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sm);
+  font-style: italic;
+  color: var(--text-2);
+  line-height: 1.55;
+  word-break: break-word;
+}
+
+/* ---------------------------------------------------------------------------
+   Vignette par segment (vision_resultats) : image à l'instant t_debut_s.
+   La première colonne de la grille est `auto` : quand l'image est masquée
+   (anciens rushes sans images), la colonne se rétracte et le texte se
+   réagenace sans trou.
+   -------------------------------------------------------------------------- */
+.vs-segment {
+  grid-template-columns: auto 64px minmax(0, 1fr);
+}
+.vs-seg-vig {
+  align-self: center;
+  display: block;
+  width: 96px;
+}
+.vs-seg-vig img {
+  display: block;
+  width: 96px;
+  height: auto;
+  max-height: 60px;
+  object-fit: cover;
+  border-radius: var(--r-md);
+}

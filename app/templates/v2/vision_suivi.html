@@ -19,6 +19,9 @@
     </div>
   </div>
 
+  {# --- Activité : dernière analyse écrite (battement de cœur) --- #}
+  <div class="vs-activite" id="vs-activite" hidden></div>
+
   {# --- Contrôle général --- #}
   <div class="v2-card">
     <h2 class="vs-section-title">Traitement</h2>
@@ -88,6 +91,63 @@
   function formatDebit(d) {
     if (d == null || isNaN(d)) return '—';
     return d.toFixed(1) + ' / h';
+  }
+
+  // Heure (fuseau local du téléphone) de la prochaine remise à zéro du quota.
+  function formatResetHeure(q) {
+    var iso = q && q.prochaine_bascule_at;
+    if (!iso) return '';
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return '';
+    return '(à ' + d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) + ')';
+  }
+
+  // Écart entre une date ISO et maintenant, en clair : « il y a 3 minutes ».
+  function formatEcart(iso) {
+    if (!iso) return null;
+    var d = new Date(iso);
+    if (isNaN(d.getTime())) return null;
+    var s = Math.max(0, Math.round((Date.now() - d.getTime()) / 1000));
+    if (s < 60) return 'à l\'instant';
+    var m = Math.floor(s / 60);
+    if (m < 60) return 'il y a ' + m + ' min';
+    var h = Math.floor(m / 60); m = m % 60;
+    if (m === 0) return 'il y a ' + h + ' h';
+    return 'il y a ' + h + ' h ' + m;
+  }
+
+  // Niveau visuel de la ligne d'état : ok / warn / danger.
+  // < 15 min = normal · 15-60 min = attention · > 60 min ou en marche sans
+  // analyse récente = alerte.
+  function niveauActivite(a, c) {
+    var enMarche = c && c.etat === 'en_marche';
+    if (!a || !a.derniere_analyse) return enMarche ? 'danger' : 'warn';
+    var min = Math.max(0, (Date.now() - new Date(a.derniere_analyse).getTime()) / 60000);
+    if (min < 15) return 'ok';
+    if (min <= 60) return 'warn';
+    return 'danger';
+  }
+
+  function buildActivite(a, c) {
+    var el = document.getElementById('vs-activite');
+    el.hidden = !a;
+    if (!a) return;
+    var niveau = niveauActivite(a, c);
+    var ecart = formatEcart(a.derniere_analyse);
+    var abs = a.derniere_analyse ? new Date(a.derniere_analyse).toLocaleString() : 'aucune';
+    var textes = [];
+    textes.push(ecart ? 'Dernière analyse : <strong>' + escapeHtml(ecart) + '</strong>' : 'Dernière analyse : <strong>aucune</strong>');
+    if (ecart) textes.push('<span class="vs-activite-abs">' + escapeHtml(abs) + '</span>');
+    var meta = [];
+    meta.push((a.en_cours || 0) + ' en cours');
+    if (a.dernier_debut) meta.push('début ' + escapeHtml(formatEcart(a.dernier_debut)));
+    el.innerHTML =
+      '<div class="vs-activite-inner vs-activite-' + niveau + '">' +
+        '<span class="vs-activite-dot" aria-hidden="true"></span>' +
+        '<div class="vs-activite-txt">' + textes.join(' ')
+          + (meta.length ? '<span class="vs-activite-meta">' + meta.join(' · ') + '</span>' : '') +
+        '</div>' +
+      '</div>';
   }
 
   var ETAT_LABEL = { en_marche: 'En marche', pause: 'En pause', arrete: 'Arrêté', inconnu: 'Inconnu' };
@@ -175,6 +235,8 @@
       var plaf = (q.plafonds || {}).req_jour;
       var quotaTxt = plaf ? (quse.requetes + ' / ' + plaf + ' requêtes') : '';
       var resetTxt = formatReset(q.temps_bascule_s);
+      var resetHeureTxt = formatResetHeure(q);
+      if (resetHeureTxt) resetTxt = (resetTxt ? resetTxt + ' ' + resetHeureTxt : resetHeureTxt);
       return '<div class="vs-motor">' +
         '<div class="vs-motor-head">' +
           '<span class="vs-motor-name">' + escapeHtml(m.moteur) + '</span>' +
@@ -183,7 +245,7 @@
         '<div class="vs-progress"><div class="vs-progress-fill" style="width:' + pct.toFixed(1) + '%"></div></div>' +
         '<div class="vs-meter-row">' +
           '<span class="vs-meter-left"><span class="vs-meter-percent">' + pct.toFixed(1) + '%</span></span>' +
-          '<span class="vs-meter-left"><span class="v2-mono">' + j.fait + '</span> fait · <span class="v2-mono">' + (j.en_attente || 0) + '</span> attente · <span class="v2-mono">' + (j.en_cours || 0) + '</span> cours · <span class="v2-mono">' + (j.echec || 0) + '</span> échec<span class="sep">·</span>restant&nbsp;<span class="v2-mono">' + escapeHtml(formatHeures(m.temps_restant_h)) + '</span></span>' +
+          '<span class="vs-meter-left"><span class="v2-mono">' + j.fait + '</span> fait · <span class="v2-mono">' + (j.en_attente || 0) + '</span> attente · <span class="v2-mono">' + (j.en_cours || 0) + '</span> cours · <span class="v2-mono">' + (j.echec || 0) + '</span> échec' + ((j.ignore || 0) ? ' · <span class="v2-mono">' + j.ignore + '</span> écartés (&lt; 1 s)' : '') + '<span class="sep">·</span>restant&nbsp;<span class="v2-mono">' + escapeHtml(formatHeures(m.temps_restant_h)) + '</span></span>' +
         '</div>' +
         (quotaTxt || resetTxt ? '<div class="vs-quota">' + quotaTxt + (quotaTxt && resetTxt ? '<span class="sep">·</span>' : '') + resetTxt + '</div>' : '') +
       '</div>';
@@ -255,6 +317,7 @@
       var d = await resp.json();
 
       buildControl(d.controle);
+      buildActivite(d.activite, d.controle);
       buildMotors(d.moteurs);
 
       var gemini = (d.moteurs || []).find(function (m) { return m.moteur === 'gemini-3.6-flash'; });

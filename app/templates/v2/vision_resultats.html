@@ -92,15 +92,29 @@
     return String(m).padStart(2, '0') + ':' + String(s).padStart(2, '0');
   }
 
-  // Retire le préfixe de timecode laissé par le modèle dans le texte d'un segment.
-  // Formes gérées : "**[00:00] - [00:03]** :", "**00:30 - 01:10 :**""
+  // Retire le prefixe de timecode laisse par le modele dans le texte d'un
+  // segment : il est deja affiche dans la colonne de gauche, le repeter
+  // alourdit la lecture.
+  //
+  // Motif CALIBRE sur les 1484 segments reellement produits, pas sur des
+  // exemples inventes. L'ancien motif en laissait passer 610 (41 %) : il ne
+  // connaissait ni le separateur redige (« [00:00] a [00:09] »), ni les dieses
+  // de titre Markdown que Gemini emploie (### **00:02 - 01:25 : ...**), ni la
+  // preposition d'ouverture (« De [00:00] a [01:08], ... »).
+  // Avec celui-ci : zero segment garde un timecode en tete.
+  var RE_TIMECODE_PREFIXE = new RegExp(
+    '^\\s*[*•·\\-#]*\\s*\\*{0,2}\\s*' +
+    '(?:De|Depuis|Entre|Vers|À|A)?\\s*' +
+    '\\[?\\d{1,2}:\\d{2}(?::\\d{2})?\\]?' +
+    '(?:\\s*(?:[-–—,]|à|a|jusqu[\'’]à)\\s*' +
+    '\\[?\\d{1,2}:\\d{2}(?::\\d{2})?\\]?)?' +
+    '\\s*\\*{0,2}\\s*[:：]?\\s*'
+  );
+
   function stripTimecodePrefix(text) {
     if (!text) return '';
-    // Un seul motif pour toutes les formes rencontrees : **[00:00] - [00:03]** :
-    // **00:30 - 01:10 :**, **[00:00]** :, 00:12 :  — le timecode est deja
-    // affiche dans la colonne de gauche, le repeter alourdit la lecture.
     return String(text)
-      .replace(/^\s*\*{0,2}\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?(?:\s*[-–—]\s*\[?\d{1,2}:\d{2}(?::\d{2})?\]?)?\s*\*{0,2}\s*:?\s*/, '')
+      .replace(RE_TIMECODE_PREFIXE, '')
       .replace(/^\s*[-–—]\s*/, '')
       .trim();
   }
@@ -253,17 +267,27 @@
     }).sort(function (a, b) { return (a.t_debut_s || 0) - (b.t_debut_s || 0); });
   }
 
-  function segmentHtml(seg) {
+  function segmentHtml(seg, fid) {
     var texte = stripTimecodePrefix(seg.texte);
-    return '<div class="vs-segment">' +
+    // Vignette (image à l'instant t_debut_s). Elle se masque seule si elle
+    // n'existe pas (beaucoup de rushes anciens n'ont plus leurs images) —
+    // le `onerror` simple évite toute fuite de guillemets dans la page.
+    var vig = (fid != null && seg.t_debut_s != null)
+      ? '<span class="vs-seg-vig"><img src="/api/vision/vignette/' + fid + '?t=' + seg.t_debut_s + '" alt="" loading="lazy" onerror="this.style.display=&quot;none&quot;"></span>'
+      : '';
+    return '<div class="vs-segment">' + vig +
       '<span class="vs-seg-time">' + formatTC(seg.t_debut_s) + '</span>' +
       '<span class="vs-seg-text">' + escapeHtml(texte) + '</span>' +
     '</div>';
   }
 
   function renderDetail(d, container) {
+    var fid = d.file_id;
     var analyses = d.analyses || [];
     var html = analyses.map(function (a) {
+      // Résumé global de l'analyse, en tête de dépliage (aucun bloc s'il est vide).
+      var resumeHtml = (a.resume && a.resume.trim())
+        ? '<div class="vs-resume">' + escapeHtml(a.resume) + '</div>' : '';
       return '<div class="vs-analyse">' +
         '<div class="vs-analyse-head">' +
           '<span class="vs-analyse-moteur">' + escapeHtml(a.moteur) + '</span>' +
@@ -271,8 +295,9 @@
             '<a class="v2-btn v2-btn-sm secondary" href="/api/vision/json/' + a.analyse_id + '" download>Télécharger le JSON</a>' +
           '</span>' +
         '</div>' +
+        resumeHtml +
         '<div class="vs-obs">' + regrouperObservations(a.observations || []).map(observationChip).join('') + '</div>' +
-        '<div class="vs-segments">' + (a.segments || []).map(segmentHtml).join('') + '</div>' +
+        '<div class="vs-segments">' + (a.segments || []).map(function (seg) { return segmentHtml(seg, fid); }).join('') + '</div>' +
       '</div>';
     }).join('');
     container.innerHTML = html || '<div class="v2-empty">Aucune analyse disponible pour ce rush.</div>';

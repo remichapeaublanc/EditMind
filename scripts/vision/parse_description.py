@@ -34,7 +34,13 @@ SEPARATEUR = r"(?:\s*[-–—,]\s*|\s+(?:à|a|jusqu[’']à)\s+|\s*[→>]+\s*)"
 #   `[00:02] - [00:14] : texte`
 #   `**00:00** : texte`                        (repère ponctuel, sans fin)
 SEG_DEBUT = re.compile(
-    r"^\s*(?:[*\u2022\u00B7\-]\s*)*"              # puces / tirets de liste
+    # Puces, tirets de liste, ET di\u00E8ses de titre Markdown : Gemini structure ses
+    # r\u00E9ponses en titres (`### **00:02 - 01:25 : Sommet de la colline**`), que
+    # Gemma n'utilise pas. Sans le `#`, ces blocs n'\u00E9taient pas reconnus et le
+    # premier d'entre eux finissait capt\u00E9 comme r\u00E9sum\u00E9 global.
+    # Le `#` reste EXCLU du motif `NUMERO` plus bas, o\u00F9 il attrapait les titres
+    # et produisait 25 fausses observations sur 283.
+    r"^\s*(?:[*\u2022\u00B7\-#]\s*)*"
     r"\**\s*"                                     # gras ouvrant éventuel
     r"(?:(?:De|Depuis|Entre|Vers|À|A)\s+)?"  # préposition d'ouverture
     + MMSS +
