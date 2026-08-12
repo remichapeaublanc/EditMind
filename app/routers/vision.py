@@ -72,7 +72,22 @@ def _apercu(description: str, max_len: int = 80) -> str:
     if not description:
         return ""
     texte = description.strip().replace("\n", " ")
-    # Préambule du type « Voici la description chronologique des rushes : »
+    # Les modèles empilent DEUX entrées en matière avant leur contenu : une
+    # phrase d'annonce (« Voici une description détaillée des rushes de
+    # tournage. ») puis l'étiquette qu'ils se donnent (« Résumé global »).
+    # L'ancien motif n'écartait qu'un préambule terminé par « : » — or
+    # l'annonce se termine par un POINT. Même règle que `extraire_resume`
+    # dans scripts/vision/parse_description.py, appliquée ici au repli sur
+    # la description quand aucun résumé n'a été extrait.
+    for _ in range(4):
+        avant = texte
+        texte = re.sub(r"^\W*(?:voici|voilà|voila|ci-dessous)\b[^.]{0,200}\.\s*",
+                       "", texte, count=1, flags=re.IGNORECASE)
+        texte = re.sub(r"^\W*(?:résumé\s*(?:global|général|de la vidéo)?"
+                       r"|en résumé|synthèse|description(?:\s+chronologique)?)"
+                       r"\s*[:\-–—]?\s*", "", texte, count=1, flags=re.IGNORECASE)
+        if texte == avant:
+            break
     texte = re.sub(r"^[^.:]{0,90}:\s*", "", texte)
     # Balisage de timecode laissé par le modèle, sous ses différentes formes
     texte = re.sub(r"\*{0,2}\[?\d{1,2}:\d{2}\]?\s*(?:[-–—]\s*\*{0,2}\[?\d{1,2}:\d{2}\]?)?"

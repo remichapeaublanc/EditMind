@@ -602,7 +602,10 @@
 .vs-seg-vig {
   position: relative;
 }
-.vs-seg-enlarge {
+/* Sélecteur volontairement plus spécifique que `.vs-seg-vig img`, qui impose
+   96 px de large et 60 px de haut : à spécificité égale ou moindre, la règle de
+   la petite vignette gagnait et l'agrandissement n'agrandissait rien. */
+.vs-seg-vig img.vs-seg-enlarge {
   display: none;
   position: absolute;
   left: calc(100% + var(--sp-2));
@@ -611,7 +614,8 @@
   width: 480px;
   max-width: 60vw;
   height: auto;
-  object-fit: cover;
+  max-height: none;      /* annule le plafond de 60 px de la petite vignette */
+  object-fit: contain;   /* on veut lire l'image entière, pas la rogner */
   border-radius: var(--r-md);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-lg);
@@ -619,6 +623,6 @@
   z-index: 30;
   pointer-events: none;
 }
-.vs-seg-vig:hover .vs-seg-enlarge {
+.vs-seg-vig:hover img.vs-seg-enlarge {
   display: block;
 }
