@@ -221,8 +221,42 @@ def vision_progress():
                 dict(quota) if quota else {"requetes": 0, "tokens_entree": 0, "tokens_sortie": 0}
             )
 
+            # --- Vivacité de CE moteur ---
+            #
+            # Le 14 août, une panne DNS de quelques secondes a tué les deux fils
+            # de Gemini. Le processus est resté vivant, Gemma a continué deux
+            # jours durant, et le battement de cœur global battait : rien ne
+            # signalait qu'un moteur sur deux était mort. La file Gemini est
+            # passée de 51 à 323 rushes en attente, 40 contre-analyses perdues.
+            #
+            # Le signal qui l'aurait montré n'exige aucune colonne nouvelle :
+            # un moteur qui a du travail en attente, du quota disponible, et qui
+            # n'a rien produit depuis des heures, est en panne. Le seuil est
+            # large pour Gemini, qui ne fait que 20 appels par jour et reste
+            # légitimement silencieux entre deux.
+            derniere = conn.execute(
+                "SELECT MAX(cree_le) AS m FROM vision_analyses WHERE moteur = ?",
+                (m,),
+            ).fetchone()["m"]
+            quota_restant = QUOTAS[m]["req_jour"] - usage["requetes"]
+            silence_h = None
+            if derniere:
+                silence_h = round(
+                    (datetime.now(derniere.tzinfo) - derniere).total_seconds() / 3600, 1
+                )
+            muet = bool(
+                en_attente > 0 and quota_restant > 0
+                and (silence_h is None or silence_h > 3)
+            )
+
             moteurs_out.append({
                 "moteur": m,
+                "sante": {
+                    "derniere_analyse": _iso(derniere),
+                    "silence_h": silence_h,
+                    "quota_restant": quota_restant,
+                    "muet": muet,
+                },
                 "jobs": {
                     "fait": fait,
                     "en_attente": en_attente,

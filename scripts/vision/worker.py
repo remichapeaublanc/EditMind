@@ -263,6 +263,10 @@ class Controle:
         # 429 consécutifs par moteur : sert de filet quand le corps de l'erreur
         # ne permet plus de distinguer plafond par minute et plafond par jour.
         self.consecutifs_429: dict[str, int] = {m: 0 for m in MOTEURS}
+        # Nombre de fois où chaque fil a dû être relevé après une exception.
+        # Zéro partout est l'état normal ; une valeur qui grimpe signale une
+        # panne récurrente qu'il faut aller voir.
+        self.reprises_fils: dict[str, int] = {}
         self.total_traites = 0
         self.verrou_gare = threading.Lock()
         # Une file bornée PAR moteur : les moteurs avancent à leur débit, sans
@@ -1145,9 +1149,45 @@ def surveiller_orphelines(cfg: Controle) -> None:
         recuperer_orphelines(cfg.host)
 
 
+def sous_surveillance(fonction, cfg: Controle, *args) -> None:
+    """Fait tourner un fil de travail en le relevant de ses exceptions.
+
+    POURQUOI, et c'est la panne la plus coûteuse du projet à ce jour : le
+    14 août à 04h00, une résolution DNS momentanément indisponible dans Docker
+    (« could not translate host name "EditMind_DB" ») a levé une
+    `psycopg2.OperationalError` dans deux fils. Sans filet, l'exception remonte,
+    le fil se termine, et **le moteur qu'il servait disparaît pour toujours**.
+
+    Le hasard a voulu que ce soient les deux fils de Gemini. Le processus est
+    resté vivant, Gemma a continué de tourner impeccablement pendant deux jours,
+    le container affichait « Up », le battement de cœur battait — et personne n'a
+    rien vu. Le mécanisme de reprise du quota quotidien, pourtant correct et
+    vérifié en marche la veille, n'a plus jamais été appelé : le fil qui
+    l'appelait n'existait plus. Coût : deux jours pacifiques, soit 40
+    contre-analyses perdues sur la ressource la plus rare du dispositif.
+
+    Une panne réseau de trois secondes ne doit jamais pouvoir tuer un moteur de
+    façon définitive. On rattrape donc tout, on journalise, et on repart après
+    une pause — en comptant les reprises, parce qu'un fil qui redémarre en
+    boucle est un symptôme qu'il faut voir passer dans le journal.
+    """
+    reprises = 0
+    while not cfg.arret.is_set():
+        try:
+            fonction(cfg, *args)
+            return                      # sortie volontaire (arrêt demandé)
+        except Exception as e:
+            reprises += 1
+            cfg.reprises_fils[fonction.__name__] = reprises
+            journal("FIL RELEVE", fonction.__name__, *args,
+                    f"(reprise n°{reprises}) — {type(e).__name__}: {e}")
+            time.sleep(min(5 * reprises, 60))
+
+
 def lancer(cfg: Controle, nb_extracteurs: int = 3) -> None:
     recuperer_orphelines(cfg.host)
-    fils = [threading.Thread(target=surveiller_orphelines, args=(cfg,),
+    fils = [threading.Thread(target=sous_surveillance,
+                             args=(surveiller_orphelines, cfg),
                              daemon=True)]
     # Une file PAR moteur et des fils par moteur : deux moteurs n'avancent plus
     # en séquence. Gemma (le gros du travail) reçoit la plupart des extracteurs,
@@ -1155,10 +1195,11 @@ def lancer(cfg: Controle, nb_extracteurs: int = 3) -> None:
     # quotidien est minuscule).
     for moteur in cfg.moteurs:
         n_extracteurs = nb_extracteurs if moteur == MOTEUR_GEMMA else 1
-        fils += [threading.Thread(target=producteur, args=(cfg, moteur),
-                                  daemon=True)
+        fils += [threading.Thread(target=sous_surveillance,
+                                  args=(producteur, cfg, moteur), daemon=True)
                  for _ in range(n_extracteurs)]
-        fils.append(threading.Thread(target=consommateur, args=(cfg, moteur),
+        fils.append(threading.Thread(target=sous_surveillance,
+                                     args=(consommateur, cfg, moteur),
                                      daemon=True))
     for f in fils:
         f.start()
