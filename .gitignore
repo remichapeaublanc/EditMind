@@ -1,15 +1,30 @@
-# Secrets
+# Secrets & configs locales
 .env
 config/config.yaml
+config/gladia_vocabulary.yaml
 
-# Données locales
+# Données locales & bases de données
 data/
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite3
+*.csv
+*.jsonl
 
-# Python
+# Seeds nominatifs locaux
+scripts/seeds/seed_persons_*.py
+scripts/seeds/seed_operator_claims.py
+
+# Python & builds
 __pycache__/
 *.pyc
 venv/
 .venv/
+build/
+dist/
+*.egg-info/
 
 # Logs
 *.log
@@ -18,9 +33,4 @@ venv/
 .DS_Store
 .idea/
 .vscode/
-
-# NOTE : l'ancien .gitignore d'EditMind_v0 excluait explicitement ingest_diar.py
-# (et d'autres .py) du suivi Git — une erreur grave qui a fait perdre le vrai code
-# de prod hors de tout contrôle de version. Aucune exclusion de fichier .py ici,
-# volontairement.
 .aider*
